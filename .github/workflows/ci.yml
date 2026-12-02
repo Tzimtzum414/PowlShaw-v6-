@@ -1,22 +1,35 @@
-name: CI
+name: ci
 
 on:
   push:
+    branches: [main, "feat/**"]
   pull_request:
 
-permissions:
-  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
-      - run: pnpm build
+      - name: Backup script smoke test
+        run: |
+          node --import ./scripts/ts-run.mjs apps/web/scripts/backup-disaster.ts \
+            --bundle-dir .local-backups/ci \
+            --media-dir .local-storage/ci-media \
+            --date 20260101
+          node --import ./scripts/ts-run.mjs apps/web/scripts/restore-verify.ts \
+            --bundle-dir .local-backups/ci \
+            --work-dir .local-backups/ci-restore

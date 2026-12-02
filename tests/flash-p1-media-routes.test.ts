@@ -1,0 +1,377 @@
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createMemoryDatabase, migrate, type DatabaseHandle } from "../packages/db/src/index.js";
+import {
+  getSessionActor,
+  hashSessionToken,
+  isStaff,
+  readCookie,
+  type SessionActor,
+  type UserRole,
+} from "../apps/web/src/server/auth/session";
+import {
+  isAdminEngagedWithWork,
+  isWorkAuthor,
+  resolveBookMedia,
+  resolveDrawerMedia,
+  resolveLoreMedia,
+  resolveWorkMedia,
+  type MediaDecision,
+} from "../apps/web/src/server/media/access";
+import { mediaDenied, mediaRedirect } from "../apps/web/src/server/media/respond";
+import { LocalStorageProvider } from "../apps/web/src/server/storage/local-storage";
+import { setStorageProvider } from "../apps/web/src/server/storage";
+
+interface MatrixFixture {
+  actors: Record<string, string | null>;
+  cases: Array<{
+    id: string;
+    route: "works" | "lore" | "books" | "drawer";
+    ref: string;
+    file: string;
+    actor: string;
+    expect: "allow" | "deny403" | "deny404";
+  }>;
+}
+
+const now = "2026-01-01T00:00:00.000Z";
+const fixture = JSON.parse(
+  readFileSync(new URL("./fixtures/flash-p1-media-matrix.json", import.meta.url), "utf8"),
+) as MatrixFixture;
+
+describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () => {
+  let handle: DatabaseHandle;
+  const actors = new Map<string, SessionActor>();
+
+  beforeAll(async () => {
+    handle = await createMemoryDatabase();
+    await migrate(handle.client);
+
+    const users: Array<[string, string, UserRole, string]> = [
+      ["author1", "author-1", "member", "active"],
+      ["admin1", "admin-1", "admin", "active"],
+      ["judgeAdmin", "judge-admin", "admin", "active"],
+      ["member1", "member-1", "member", "active"],
+      ["curator1", "curator-1", "curator", "active"],
+      ["outsider", "outsider", "member", "active"],
+      ["suspended1", "suspended-1", "member", "suspended"],
+    ];
+    for (const [id, username, role, status] of users) {
+      await handle.client.execute({
+        sql: "INSERT INTO users (id, username, password_hash, role, status, created_at) VALUES (?, ?, 'x', ?, ?, ?)",
+        args: [id, username, role, status, now],
+      });
+    }
+    await handle.client.execute({
+      sql: "INSERT INTO authors (id, slug, display_name, claimed_by_user_id, created_at) VALUES ('a1','a-1','A One','author1', ?)",
+      args: [now],
+    });
+
+    const works: Array<[string, string, string]> = [
+      ["w-pub", "pub-work", "published"],
+      ["w-draft", "draft-work", "draft"],
+      ["w-review", "review-work", "pending_review"],
+      ["w-sealed", "sealed-work", "submitted_sealed"],
+      ["w-members", "members-work", "members_only"],
+    ];
+    for (const [id, slug, visibility] of works) {
+      await handle.client.execute({
+        sql: "INSERT INTO works (id, slug, title, visibility, created_at) VALUES (?, ?, ?, ?, ?)",
+        args: [id, slug, slug, visibility, now],
+      });
+    }
+    await handle.client.execute({
+      sql: "INSERT INTO work_authors (id, work_id, author_id) VALUES ('wa-draft','w-draft','a1'), ('wa-review','w-review','a1'), ('wa-sealed','w-sealed','a1'), ('wa-members','w-members','a1')",
+      args: [],
+    });
+
+    await handle.client.execute({
+      sql: "INSERT INTO events (id, slug, title, category, created_at) VALUES ('e1','e-1','Event One','powlshaw_main', ?)",
+      args: [now],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO event_tracks (id, event_id, slug, name) VALUES ('t1','e1','main','Main')",
+      args: [],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO event_submissions (id, event_id, track_id, work_id, initial_submitted_at) VALUES ('es1','e1','t1','w-sealed', ?)",
+      args: [now],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO event_judges (id, event_id, user_id, judge_persona_alias, created_at) VALUES ('ej1','e1','judgeAdmin','Judge', ?)",
+      args: [now],
+    });
+
+    const assets: Array<[string, string, string, string, string, number | null, string]> = [
+      ["ma-pub", "work", "w-pub", "pub.webp", "published", null, "active"],
+      ["ma-draft", "work", "w-draft", "draft.webp", "published", null, "active"],
+      ["ma-review", "work", "w-review", "review.webp", "published", null, "active"],
+      ["ma-sealed", "work", "w-sealed", "sealed.webp", "published", null, "active"],
+      ["ma-members", "work", "w-members", "members.webp", "published", null, "active"],
+      ["ma-members-draft", "work", "w-members", "members-draft.webp", "draft_only", null, "active"],
+      ["ma-lore", "lore", "u1", "lore.webp", "published", null, "active"],
+      ["ma-b1-2", "reading_book", "b1", "b1-2.webp", "published", 2, "active"],
+      ["ma-b1-5", "reading_book", "b1", "b1-5.webp", "published", 5, "active"],
+      ["ma-b2", "reading_book", "b2", "b2.webp", "published", null, "active"],
+      ["ma-b3", "reading_book", "b3", "b3.webp", "published", null, "active"],
+      ["ma-drawer", "private_drawer", "member1", "drawer.webp", "published", null, "active"],
+    ];
+    for (const [id, ownerType, ownerId, fileName, scope, chapterIndex, status] of assets) {
+      await handle.client.execute({
+        sql: `INSERT INTO media_assets
+                (id, owner_type, owner_id, file_name, storage_key, mime_type, byte_size, sha256,
+                 scope, chapter_index, status, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 'image/webp', 10, 'sha', ?, ?, ?, ?, ?)`,
+        args: [
+          id,
+          ownerType,
+          ownerId,
+          fileName,
+          `cas/${ownerType}/${fileName}`,
+          scope,
+          chapterIndex,
+          status,
+          now,
+          now,
+        ],
+      });
+    }
+
+    await handle.client.execute({
+      sql: "INSERT INTO lore_universes (id, slug, name, created_at) VALUES ('u1','u-1','Universe One', ?)",
+      args: [now],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO site_settings (key, value_json, updated_at) VALUES ('lore.mode', '\"hidden\"', ?)",
+      args: [now],
+    });
+
+    const books: Array<[string, string, string, string]> = [
+      ["b1", "b-1", "active", "enrolled_only"],
+      ["b2", "b-2", "concluded", "concluded_members_readonly"],
+      ["b3", "b-3", "taken_down", "enrolled_only"],
+    ];
+    for (const [id, slug, status, accessMode] of books) {
+      await handle.client.execute({
+        sql: `INSERT INTO reading_books
+                (id, slug, title, book_author, status, access_mode, copyright_basis, uploaded_by_id, created_at)
+              VALUES (?, ?, 'Book', 'Author', ?, ?, 'licensed', 'member1', ?)`,
+        args: [id, slug, status, accessMode, now],
+      });
+    }
+    await handle.client.execute({
+      sql: `INSERT INTO reading_enrollments
+              (id, book_id, user_id, last_chapter_index, spoiler_lock_enabled, enrolled_at, updated_at)
+            VALUES ('en1','b1','member1',2,1, ?, ?)`,
+      args: [now, now],
+    });
+
+    for (const [key, username] of Object.entries(fixture.actors)) {
+      if (username === null) continue;
+      const row = users.find(([id]) => id === username);
+      if (!row) throw new Error(`unknown fixture actor: ${username}`);
+      actors.set(key, { id: row[0], username: row[1], role: row[2], status: "active" });
+    }
+  });
+
+  afterAll(async () => {
+    setStorageProvider(undefined);
+    handle.client.close();
+  });
+
+  async function decide(entry: MatrixFixture["cases"][number]): Promise<MediaDecision> {
+    const actor = actors.get(entry.actor) ?? null;
+    switch (entry.route) {
+      case "works":
+        return resolveWorkMedia(handle.client, { workRef: entry.ref, fileName: entry.file, actor });
+      case "lore":
+        return resolveLoreMedia(handle.client, {
+          universeId: entry.ref,
+          fileName: entry.file,
+          actor,
+        });
+      case "books":
+        return resolveBookMedia(handle.client, { bookId: entry.ref, fileName: entry.file, actor });
+      case "drawer":
+        return resolveDrawerMedia(handle.client, {
+          userId: entry.ref,
+          fileName: entry.file,
+          actor,
+        });
+    }
+  }
+
+  it("defines at least 30 authorization cases", () => {
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(30);
+    expect(new Set(fixture.cases.map((entry) => entry.id)).size).toBe(fixture.cases.length);
+  });
+
+  it("covers all four media routes", () => {
+    expect(new Set(fixture.cases.map((entry) => entry.route))).toEqual(
+      new Set(["works", "lore", "books", "drawer"]),
+    );
+  });
+
+  for (const entry of fixture.cases) {
+    it(`${entry.id}: ${entry.route} ${entry.ref}/${entry.file} as ${entry.actor} -> ${entry.expect}`, async () => {
+      const decision = await decide(entry);
+      if (entry.expect === "allow") {
+        expect(decision.allow).toBe(true);
+        if (decision.allow) expect(decision.storageKey).toContain(entry.file);
+      } else {
+        expect(decision.allow).toBe(false);
+        if (!decision.allow) expect(decision.status).toBe(entry.expect === "deny403" ? 403 : 404);
+      }
+    });
+  }
+
+  it("exposes author and engaged-admin lookups used by the policy", async () => {
+    expect(await isWorkAuthor(handle.client, "w-sealed", "author1")).toBe(true);
+    expect(await isWorkAuthor(handle.client, "w-sealed", "member1")).toBe(false);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "judgeAdmin")).toBe(true);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "admin1")).toBe(false);
+  });
+
+  it("follows lore.mode: teaser blocks non-staff, public_open allows everyone", async () => {
+    for (const mode of ["teaser_gray_test", "public_open"]) {
+      await handle.client.execute({
+        sql: "UPDATE site_settings SET value_json = ? WHERE key = 'lore.mode'",
+        args: [JSON.stringify(mode)],
+      });
+      const anon = await resolveLoreMedia(handle.client, {
+        universeId: "u1",
+        fileName: "lore.webp",
+        actor: null,
+      });
+      const member = await resolveLoreMedia(handle.client, {
+        universeId: "u1",
+        fileName: "lore.webp",
+        actor: actors.get("member") ?? null,
+      });
+      const curator = await resolveLoreMedia(handle.client, {
+        universeId: "u1",
+        fileName: "lore.webp",
+        actor: actors.get("curator") ?? null,
+      });
+      expect(curator.allow).toBe(true);
+      if (mode === "teaser_gray_test") {
+        expect(anon.allow).toBe(false);
+        expect(member.allow).toBe(false);
+      } else {
+        expect(anon.allow).toBe(true);
+        expect(member.allow).toBe(true);
+      }
+    }
+    await handle.client.execute({
+      sql: "UPDATE site_settings SET value_json = '\"hidden\"' WHERE key = 'lore.mode'",
+      args: [],
+    });
+  });
+
+  it("denies missing lore assets even when the universe is public", async () => {
+    await handle.client.execute({
+      sql: "UPDATE site_settings SET value_json = '\"public_open\"' WHERE key = 'lore.mode'",
+      args: [],
+    });
+    const missing = await resolveLoreMedia(handle.client, {
+      universeId: "u1",
+      fileName: "nope.webp",
+      actor: null,
+    });
+    expect(missing).toMatchObject({ allow: false, status: 404 });
+    await handle.client.execute({
+      sql: "UPDATE site_settings SET value_json = '\"hidden\"' WHERE key = 'lore.mode'",
+      args: [],
+    });
+  });
+});
+
+describe("session verification", () => {
+  let handle: DatabaseHandle;
+  beforeAll(async () => {
+    handle = await createMemoryDatabase();
+    await migrate(handle.client);
+    await handle.client.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, status, created_at) VALUES ('u1','one','x','member','active', ?), ('u2','two','x','member','suspended', ?)",
+      args: [now, now],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES ('s1','u1', ?, '2099-01-01T00:00:00.000Z', ?), ('s2','u2', ?, '2099-01-01T00:00:00.000Z', ?), ('s3','u1', ?, '2020-01-01T00:00:00.000Z', ?)",
+      args: [
+        hashSessionToken("valid-token"),
+        now,
+        hashSessionToken("suspended-token"),
+        now,
+        hashSessionToken("expired-token"),
+        now,
+      ],
+    });
+  });
+  afterAll(() => handle.client.close());
+
+  it("resolves a valid session against the database", async () => {
+    expect(await getSessionActor(handle.client, "valid-token")).toEqual({
+      id: "u1",
+      username: "one",
+      role: "member",
+      status: "active",
+    });
+  });
+
+  it("rejects missing, expired and suspended sessions", async () => {
+    expect(await getSessionActor(handle.client, null)).toBeNull();
+    expect(await getSessionActor(handle.client, "expired-token")).toBeNull();
+    expect(await getSessionActor(handle.client, "suspended-token")).toBeNull();
+  });
+
+  it("parses cookies and hashes tokens as sha256", () => {
+    expect(readCookie("a=1; ps_session=abc%3Ddef; b=2", "ps_session")).toBe("abc=def");
+    expect(readCookie(null, "ps_session")).toBeNull();
+    expect(hashSessionToken("x")).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("detects staff roles", () => {
+    expect(isStaff({ id: "u1", username: "one", role: "admin", status: "active" })).toBe(true);
+    expect(isStaff({ id: "u1", username: "one", role: "curator", status: "active" })).toBe(true);
+    expect(isStaff({ id: "u1", username: "one", role: "member", status: "active" })).toBe(false);
+    expect(isStaff(null)).toBe(false);
+  });
+});
+
+describe("media responses", () => {
+  let root: string;
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "powlshaw-respond-"));
+    setStorageProvider(new LocalStorageProvider(root, "test-secret"));
+  });
+  afterAll(async () => {
+    setStorageProvider(undefined);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("denies with the exact status and a JSON error", async () => {
+    const response = mediaDenied({ allow: false, status: 403, reason: "forbidden" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "forbidden" });
+    expect(mediaDenied({ allow: false, status: 404, reason: "not_found" }).status).toBe(404);
+  });
+
+  it("redirects 307 to a signed URL with private no-store headers", async () => {
+    const response = await mediaRedirect(
+      { allow: true, storageKey: "cas/work/x.webp", fileName: "x.webp" },
+      new Request("http://localhost/api/media/works/pub-work/x.webp"),
+    );
+    expect(response.status).toBe(307);
+    expect(response.headers.get("cache-control")).toContain("private");
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(response.headers.get("pragma")).toBe("no-cache");
+    expect(response.headers.get("vary")).toBe("Cookie");
+    const location = response.headers.get("location") ?? "";
+    expect(location).toContain("/api/internal/local-r2/media/cas/work/x.webp");
+    expect(location).toContain("sig=");
+    expect(location.startsWith("http://localhost/")).toBe(true);
+  });
+});

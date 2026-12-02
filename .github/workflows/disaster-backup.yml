@@ -1,0 +1,95 @@
+name: disaster-backup
+
+on:
+  schedule:
+    # 03:00 Asia/Shanghai (UTC+8) every day.
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: disaster-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_READONLY_AUTH_TOKEN }}
+      AGE_PUBLIC_KEY: ${{ secrets.AGE_PUBLIC_KEY }}
+      BACKUP_CAS_HMAC_KEY: ${{ secrets.BACKUP_CAS_HMAC_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET_STAGING: ${{ secrets.R2_BUCKET_STAGING }}
+      R2_BUCKET_MEDIA: ${{ secrets.R2_BUCKET_MEDIA }}
+      R2_BUCKET_BACKUPS: ${{ secrets.R2_BUCKET_BACKUPS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install archive tools
+        run: sudo apt-get update && sudo apt-get install -y age zstd rclone
+      - name: Export, encrypt and archive 50 tables
+        env:
+          DATE_KEY: ${{ env.DATE_KEY }}
+        run: |
+          DATE_KEY="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          node --import ./scripts/ts-run.mjs apps/web/scripts/backup-disaster.ts \
+            --date "$DATE_KEY"
+          echo "DATE_KEY=$DATE_KEY" >> "$GITHUB_ENV"
+      - name: Upload manifest and artifact to the backups bucket
+        env:
+          RCLONE_CONFIG_R2BACKUPS_TYPE: s3
+          RCLONE_CONFIG_R2BACKUPS_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2BACKUPS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2BACKUPS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2BACKUPS_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RCLONE_CONFIG_R2BACKUPS_ACL: private
+        run: |
+          rclone copyto ".local-backups/bundles/$DATE_KEY/manifest.json" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/manifest-$DATE_KEY.json"
+          shopt -s nullglob
+          artifacts=(.local-backups/disaster-$DATE_KEY.tar.*)
+          test "${#artifacts[@]}" -gt 0
+          for artifact in "${artifacts[@]}"; do
+            rclone copyto "$artifact" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/$(basename "$artifact")"
+          done
+
+  cleanup:
+    needs: backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      CLEANUP_SECRET: ${{ secrets.CLEANUP_SECRET }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET_STAGING: ${{ secrets.R2_BUCKET_STAGING }}
+      R2_BUCKET_MEDIA: ${{ secrets.R2_BUCKET_MEDIA }}
+      R2_BUCKET_BACKUPS: ${{ secrets.R2_BUCKET_BACKUPS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the day's backup before deleting anything
+        run: |
+          DATE_KEY="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          node --import ./scripts/ts-run.mjs apps/web/scripts/cleanup-expired.ts --date "$DATE_KEY"

@@ -1,0 +1,268 @@
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  casObjectKey,
+  restoreDisasterBundle,
+  verifyDailyBackup,
+  writeDisasterBundle,
+} from "../apps/web/src/server/backup/bundle";
+import { runCleanupExpired } from "../apps/web/src/server/backup/cleanup";
+import { LocalStorageProvider } from "../apps/web/src/server/storage/local-storage";
+import { createDatabase } from "../packages/db/src/client";
+import { migrate } from "../packages/db/src/migrate";
+
+const NOW = new Date("2026-12-03T00:00:00.000Z");
+const DATE_KEY = "20261203";
+const OLD = "2024-01-01T00:00:00.000Z";
+const RECENT = "2026-12-02T00:00:00.000Z";
+
+async function makeDir(prefix: string): Promise<string> {
+  return mkdtemp(join(tmpdir(), prefix));
+}
+
+type AsyncClient = Awaited<ReturnType<typeof createDatabase>>["client"];
+
+async function openDb(name: string): Promise<{ client: AsyncClient; path: string }> {
+  const dir = await makeDir("powlshaw-backup-db-");
+  const path = join(dir, name);
+  const handle = await createDatabase({ url: "file:" + path.replaceAll("\\", "/") });
+  await migrate(handle.client);
+  return { client: handle.client, path };
+}
+
+async function seedCore(client: AsyncClient): Promise<void> {
+  await client.execute({
+    sql: "INSERT INTO users (id, username, password_hash, role, status, created_at) VALUES (?, ?, 'hash', 'member', 'active', ?)",
+    args: ["u1", "u1", NOW.toISOString()],
+  });
+  await client.execute({
+    sql: "INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES ('s-old', 'u1', ?, ?, ?)",
+    args: ["hash-old", OLD, OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO invite_codes (id, code, created_by_id, batch_label, max_uses, used_count, expires_at, created_at) VALUES ('i-old', 'INV-OLD', 'u1', 'batch', 1, 1, ?, ?)",
+    args: [OLD, OLD],
+  });
+  await client.execute({
+    sql: "UPDATE users SET reset_token_hash = 'reset', reset_expires_at = ? WHERE id = 'u1'",
+    args: [OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO auth_rate_limits (scope_key, failure_count, window_started_at, updated_at) VALUES ('ip:1', 3, ?, ?)",
+    args: [OLD, OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO action_rate_limits (scope_key, action_type, hit_count, window_started_at, expires_at, updated_at) VALUES ('a:1', 'work_save', 2, ?, ?, ?)",
+    args: [OLD, OLD, OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO notifications (id, recipient_user_id, type, actor_display, target_type, target_id, target_url, read_at, created_at) VALUES ('n-old-read', 'u1', 'work_reviewed', 'x', 'work', 'w1', '/works/x', ?, ?)",
+    args: [OLD, OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO notifications (id, recipient_user_id, type, actor_display, target_type, target_id, target_url, read_at, created_at) VALUES ('n-old-unread', 'u1', 'work_reviewed', 'x', 'work', 'w1', '/works/x', NULL, ?)",
+    args: [OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO notifications (id, recipient_user_id, type, actor_display, target_type, target_id, target_url, read_at, created_at) VALUES ('n-fresh', 'u1', 'work_reviewed', 'x', 'work', 'w1', '/works/x', NULL, ?)",
+    args: [RECENT],
+  });
+  await client.execute({
+    sql: "INSERT INTO media_assets (id, owner_type, owner_id, file_name, storage_key, mime_type, byte_size, sha256, status, created_at, updated_at) VALUES ('m-old', 'work', 'w1', 'old.png', 'works/w1/old.png', 'image/png', 3, 'sha', 'staged', ?, ?)",
+    args: [OLD, OLD],
+  });
+  await client.execute({
+    sql: "INSERT INTO media_assets (id, owner_type, owner_id, file_name, storage_key, mime_type, byte_size, sha256, status, created_at, updated_at) VALUES ('m-fresh', 'work', 'w1', 'fresh.png', 'works/w1/fresh.png', 'image/png', 3, 'sha', 'staged', ?, ?)",
+    args: [RECENT, RECENT],
+  });
+}
+
+async function makeMedia(mediaDir: string): Promise<void> {
+  await mkdir(join(mediaDir, "works/w1"), { recursive: true });
+  await writeFile(join(mediaDir, "works/w1/pic.png"), Buffer.from([1, 2, 3, 4]));
+}
+
+async function publishBackup(
+  provider: LocalStorageProvider,
+  bundleDir: string,
+  artifactName = `disaster-${DATE_KEY}.tar.zst.age`,
+): Promise<void> {
+  const artifact = Buffer.from("backup-artifact-bytes");
+  await writeFile(join(bundleDir, artifactName), artifact);
+  const { createHash } = await import("node:crypto");
+  const manifest = JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8"));
+  manifest.artifact = {
+    name: artifactName,
+    sha256: createHash("sha256").update(artifact).digest("hex"),
+    bytes: artifact.byteLength,
+    codec: "zstd",
+    encrypted: true,
+  };
+  await writeFile(join(bundleDir, "manifest.json"), JSON.stringify(manifest));
+  await provider.putObject(
+    "backups",
+    `manifest-${DATE_KEY}.json`,
+    new Uint8Array(Buffer.from(JSON.stringify(manifest))),
+    { contentType: "application/json" },
+  );
+  await provider.putObject("backups", artifactName, new Uint8Array(artifact), {
+    contentType: "application/octet-stream",
+  });
+}
+
+describe("disaster bundle roundtrip", () => {
+  it("dumps all 50 tables and restores a database plus media with zero FK violations", async () => {
+    const source = await openDb("source.db");
+    await seedCore(source.client);
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const mediaDir = await makeDir("powlshaw-media-");
+    const restoreMedia = await makeDir("powlshaw-restore-media-");
+    await makeMedia(mediaDir);
+
+    const written = await writeDisasterBundle({
+      client: source.client,
+      bundleDir,
+      mediaDir,
+      now: NOW,
+    });
+    expect(written.manifest.tables).toHaveLength(50);
+    expect(written.manifest.media).toHaveLength(1);
+    expect(written.manifest.media[0]?.casKey).toBe(
+      casObjectKey(written.manifest.media[0]?.sha256 ?? "", "powlshaw-local-backup-cas-key"),
+    );
+    source.client.close();
+
+    const restore = await openDb("restored.db");
+    const report = await restoreDisasterBundle({
+      bundleDir,
+      databaseUrl: "file:" + restore.path.replaceAll("\\", "/"),
+      mediaDir: restoreMedia,
+    });
+    restore.client.close();
+    expect(report.errors).toEqual([]);
+    expect(report.ok).toBe(true);
+    expect(report.fkViolations).toBe(0);
+    expect(report.ftsAvailable).toBe(true);
+    expect(report.expectedTables).toBe(50);
+    expect(report.tables["users"]).toBe(1);
+    expect(report.tables["sessions"]).toBe(1);
+    expect(report.tables["notifications"]).toBe(3);
+    expect(report.mediaVerified).toBe(1);
+    expect(new Uint8Array(await readFile(join(restoreMedia, "works/w1/pic.png")))).toEqual(
+      new Uint8Array([1, 2, 3, 4]),
+    );
+  });
+
+  it("fails restore verification when a bundled media file is tampered with", async () => {
+    const source = await openDb("source.db");
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const mediaDir = await makeDir("powlshaw-media-");
+    const restoreMedia = await makeDir("powlshaw-restore-media-");
+    await makeMedia(mediaDir);
+    await writeDisasterBundle({ client: source.client, bundleDir, mediaDir, now: NOW });
+    source.client.close();
+    await writeFile(join(bundleDir, "media/works/w1/pic.png"), Buffer.from("tampered"));
+
+    const restore = await openDb("restored.db");
+    const report = await restoreDisasterBundle({
+      bundleDir,
+      databaseUrl: "file:" + restore.path.replaceAll("\\", "/"),
+      mediaDir: restoreMedia,
+    });
+    restore.client.close();
+    expect(report.ok).toBe(false);
+    expect(report.mediaFailed).toHaveLength(1);
+  });
+});
+
+describe("cleanup backup gate", () => {
+  it("refuses to clean when the daily artifact is missing", async () => {
+    const db = await openDb("cleanup.db");
+    await seedCore(db.client);
+    const storageDir = await makeDir("powlshaw-storage-");
+    const provider = new LocalStorageProvider(storageDir);
+    const result = await runCleanupExpired({ client: db.client, provider, now: NOW });
+    expect(result.ok).toBe(false);
+    expect(result.gate.reason).toBe("manifest_missing");
+    const sessions = await db.client.execute("SELECT count(*) AS c FROM sessions");
+    expect(Number(sessions.rows[0]?.["c"])).toBe(1);
+    const settings = await db.client.execute(
+      "SELECT count(*) AS c FROM site_settings WHERE key = 'backup.last_verified_at'",
+    );
+    expect(Number(settings.rows[0]?.["c"])).toBe(0);
+    db.client.close();
+  });
+
+  it("verifies its own backup, then deletes only expired rows and staged media", async () => {
+    const db = await openDb("cleanup.db");
+    await seedCore(db.client);
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const mediaDir = await makeDir("powlshaw-media-");
+    await mkdir(join(mediaDir, "works/w1"), { recursive: true });
+    await writeFile(join(mediaDir, "works/w1/old.png"), Buffer.from([9]));
+    const written = await writeDisasterBundle({ client: db.client, bundleDir, mediaDir, now: NOW });
+    expect(written.manifest.tables).toHaveLength(50);
+
+    const storageDir = await makeDir("powlshaw-storage-");
+    const provider = new LocalStorageProvider(storageDir);
+    await publishBackup(provider, bundleDir);
+    await provider.putObject("media", "works/w1/old.png", new Uint8Array([9]), {
+      contentType: "image/png",
+    });
+
+    const verified = await verifyDailyBackup({ provider, dateKey: DATE_KEY });
+    expect(verified.ok).toBe(true);
+    expect(verified.reason).toBe("verified");
+
+    const result = await runCleanupExpired({
+      client: db.client,
+      provider,
+      now: NOW,
+      dateKey: DATE_KEY,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.deleted["sessions"]).toBe(1);
+    expect(result.deleted["invite_codes"]).toBe(1);
+    expect(result.deleted["reset_tokens"]).toBe(1);
+    expect(result.deleted["auth_rate_limits"]).toBe(1);
+    expect(result.deleted["action_rate_limits"]).toBe(1);
+    expect(result.deleted["notifications_read_180d"]).toBe(1);
+    expect(result.deleted["notifications_unread_365d"]).toBe(1);
+    expect(result.deleted["media_assets_staged"]).toBe(1);
+
+    const remainingSessions = await db.client.execute("SELECT count(*) AS c FROM sessions");
+    expect(Number(remainingSessions.rows[0]?.["c"])).toBe(0);
+    const remainingMedia = await db.client.execute("SELECT id FROM media_assets ORDER BY id");
+    expect(remainingMedia.rows.map((row) => row["id"])).toEqual(["m-fresh"]);
+    const settings = await db.client.execute(
+      "SELECT value_json FROM site_settings WHERE key = 'backup.last_verified_at'",
+    );
+    expect(JSON.parse(String(settings.rows[0]?.["value_json"]))).toBe(NOW.toISOString());
+    expect(await provider.headObject("media", "works/w1/old.png")).toBeNull();
+    db.client.close();
+  });
+
+  it("rejects a manifest whose artifact checksum does not match", async () => {
+    const storageDir = await makeDir("powlshaw-storage-");
+    const provider = new LocalStorageProvider(storageDir);
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const db = await openDb("source.db");
+    const mediaDir = await makeDir("powlshaw-media-");
+    await writeDisasterBundle({ client: db.client, bundleDir, mediaDir, now: NOW });
+    db.client.close();
+    await publishBackup(provider, bundleDir);
+    const manifest = JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8"));
+    manifest.artifact.sha256 = "0".repeat(64);
+    await provider.putObject(
+      "backups",
+      `manifest-${DATE_KEY}.json`,
+      new Uint8Array(Buffer.from(JSON.stringify(manifest))),
+      { contentType: "application/json" },
+    );
+    const result = await verifyDailyBackup({ provider, dateKey: DATE_KEY });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("artifact_checksum_mismatch");
+  });
+});
