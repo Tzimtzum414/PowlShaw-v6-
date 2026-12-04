@@ -173,8 +173,14 @@ export async function processUploadJob(jobId: string, deps: ProcessDeps): Promis
   } catch (error) {
     const message = error instanceof Error ? error.message : "upload processing failed";
     if (writtenKey) await deps.storage.deleteObject("media", writtenKey).catch(() => undefined);
-    await failUploadJob(deps.client, jobId, fence, message, now()).catch(() => undefined);
-    await deps.storage.deleteObject("staging", job.stagingKey).catch(() => undefined);
+    const failed = await failUploadJob(deps.client, jobId, fence, message, now()).catch(
+      () => false,
+    );
+    // Only the worker that won the terminal transition may delete the staging
+    // object; a fenced-out worker must not destroy the new worker's input.
+    if (failed) {
+      await deps.storage.deleteObject("staging", job.stagingKey).catch(() => undefined);
+    }
     return { status: "failed", jobId, error: message };
   }
 }

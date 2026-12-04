@@ -4,8 +4,6 @@ import { getDatabase } from "../../../../../../../packages/db/src/client";
 import { runCleanupExpired } from "../../../../server/backup/cleanup";
 import { getStorageProvider } from "../../../../server/storage";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 export const maxDuration = 300;
 
 function secureEquals(left: string, right: string): boolean {

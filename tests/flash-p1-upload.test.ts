@@ -384,8 +384,13 @@ describe("upload_jobs lease and fencing token", () => {
     });
     expect(await claimUploadJob(handle.client, id, now)).toEqual({
       claimed: false,
-      reason: "lease_active",
+      reason: "attempts_exhausted",
     });
+    const terminal = await handle.client.execute({
+      sql: "SELECT status FROM upload_jobs WHERE id = ?",
+      args: [id],
+    });
+    expect(terminal.rows[0]?.["status"]).toBe("failed");
   });
 
   it("reports terminal and missing jobs distinctly", async () => {

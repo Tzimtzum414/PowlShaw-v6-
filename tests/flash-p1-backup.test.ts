@@ -1,13 +1,17 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  casFileName,
   casObjectKey,
+  materializeCasPool,
+  resolveRestoreMediaTarget,
   restoreDisasterBundle,
   verifyDailyBackup,
   writeDisasterBundle,
 } from "../apps/web/src/server/backup/bundle";
+import { generateAgeIdentity } from "../apps/web/src/server/backup/crypto";
 import { runCleanupExpired } from "../apps/web/src/server/backup/cleanup";
 import { LocalStorageProvider } from "../apps/web/src/server/storage/local-storage";
 import { createDatabase } from "../packages/db/src/client";
@@ -175,6 +179,57 @@ describe("disaster bundle roundtrip", () => {
     expect(report.ok).toBe(false);
     expect(report.mediaFailed).toHaveLength(1);
   });
+
+  it("restores media from the encrypted CAS pool after plaintext media is deleted", async () => {
+    const source = await openDb("source.db");
+    await seedCore(source.client);
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const mediaDir = await makeDir("powlshaw-media-");
+    const casDir = await makeDir("powlshaw-cas-");
+    const restoreMedia = await makeDir("powlshaw-cas-restore-media-");
+    await makeMedia(mediaDir);
+    const written = await writeDisasterBundle({
+      client: source.client,
+      bundleDir,
+      mediaDir,
+      now: NOW,
+    });
+    source.client.close();
+
+    const { identity, recipient } = generateAgeIdentity();
+    const pool = await materializeCasPool({
+      bundleDir,
+      casDir,
+      manifest: written.manifest,
+      recipient,
+    });
+    expect(pool.objects).toBe(1);
+    await rm(join(bundleDir, "media"), { recursive: true, force: true });
+
+    const restore = await openDb("restored.db");
+    const report = await restoreDisasterBundle({
+      bundleDir,
+      casDir,
+      identity,
+      databaseUrl: "file:" + restore.path.replaceAll("\\", "/"),
+      mediaDir: restoreMedia,
+    });
+    restore.client.close();
+    expect(report.ok).toBe(true);
+    expect(report.mediaVerified).toBe(1);
+    expect(new Uint8Array(await readFile(join(restoreMedia, "works/w1/pic.png")))).toEqual(
+      new Uint8Array([1, 2, 3, 4]),
+    );
+  });
+
+  it("rejects traversal in manifest media and CAS keys", async () => {
+    const root = await makeDir("powlshaw-media-guard-");
+    expect(() => resolveRestoreMediaTarget(root, "../escape.png")).toThrow(/unsafe/);
+    expect(() => resolveRestoreMediaTarget(root, "works/../../escape.png")).toThrow(/unsafe/);
+    expect(() => casFileName("cas/../evil.age")).toThrow(/unsafe/);
+    expect(() => casFileName(`cas/nested/${"a".repeat(64)}.age`)).toThrow(/unsafe/);
+    expect(() => casFileName(`other/${"a".repeat(64)}.age`)).toThrow(/unsafe/);
+  });
 });
 
 describe("cleanup backup gate", () => {
@@ -215,6 +270,7 @@ describe("cleanup backup gate", () => {
     const verified = await verifyDailyBackup({ provider, dateKey: DATE_KEY });
     expect(verified.ok).toBe(true);
     expect(verified.reason).toBe("verified");
+    expect(verified.manifestSha256).toMatch(/^[0-9a-f]{64}$/);
 
     const result = await runCleanupExpired({
       client: db.client,
@@ -264,5 +320,42 @@ describe("cleanup backup gate", () => {
     const result = await verifyDailyBackup({ provider, dateKey: DATE_KEY });
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("artifact_checksum_mismatch");
+  });
+
+  it("hashes artifacts above the former 5 MiB cap and records the manifest digest", async () => {
+    const storageDir = await makeDir("powlshaw-storage-");
+    const provider = new LocalStorageProvider(storageDir);
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const mediaDir = await makeDir("powlshaw-media-");
+    const db = await openDb("source.db");
+    await writeDisasterBundle({ client: db.client, bundleDir, mediaDir, now: NOW });
+    db.client.close();
+
+    const artifact = Buffer.alloc(6 * 1024 * 1024, 7);
+    const { createHash } = await import("node:crypto");
+    const artifactName = `disaster-${DATE_KEY}.tar.zst.age`;
+    const artifactSha256 = createHash("sha256").update(artifact).digest("hex");
+    const manifest = JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8"));
+    manifest.artifact = {
+      name: artifactName,
+      sha256: artifactSha256,
+      bytes: artifact.byteLength,
+      codec: "zstd",
+      encrypted: true,
+    };
+    await provider.putObject(
+      "backups",
+      `manifest-${DATE_KEY}.json`,
+      new Uint8Array(Buffer.from(JSON.stringify(manifest))),
+      { contentType: "application/json" },
+    );
+    await provider.putObject("backups", artifactName, new Uint8Array(artifact), {
+      contentType: "application/octet-stream",
+    });
+
+    const result = await verifyDailyBackup({ provider, dateKey: DATE_KEY });
+    expect(result.ok).toBe(true);
+    expect(result.artifactSha256).toBe(artifactSha256);
+    expect(result.manifestSha256).toMatch(/^[0-9a-f]{64}$/);
   });
 });

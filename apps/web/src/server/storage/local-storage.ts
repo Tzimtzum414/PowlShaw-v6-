@@ -1,10 +1,14 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   assertSafeKey,
+  PRIVATE_MEDIA_CACHE_CONTROL,
   type BucketName,
+  type PresignGetOptions,
   type PresignOptions,
+  type ObjectDigest,
   type PutOptions,
   type StorageProvider,
   type StoredObject,
@@ -18,15 +22,28 @@ export function storageSigningSecret(): string {
   return process.env["STORAGE_SIGNING_SECRET"] ?? "powlshaw-local-storage-secret";
 }
 
+function signingPayload(
+  bucket: string,
+  key: string,
+  method: "GET" | "PUT",
+  expiresAt: number,
+  overrides?: PresignGetOptions,
+): string {
+  const base = `${bucket}:${key}:${method}:${expiresAt}`;
+  if (overrides?.responseCacheControl === undefined && overrides?.range === undefined) return base;
+  return `${base}:${overrides.responseCacheControl ?? ""}:${overrides.range ?? ""}`;
+}
+
 export function signStoragePayload(
   secret: string,
   bucket: string,
   key: string,
   method: "GET" | "PUT",
   expiresAt: number,
+  overrides?: PresignGetOptions,
 ): string {
   return createHmac("sha256", secret)
-    .update(`${bucket}:${key}:${method}:${expiresAt}`)
+    .update(signingPayload(bucket, key, method, expiresAt, overrides))
     .digest("hex");
 }
 
@@ -38,12 +55,20 @@ export function verifyStorageSignature(input: {
   expiresAt: number;
   signature: string;
   nowSeconds?: number;
+  overrides?: PresignGetOptions;
 }): { ok: true } | { ok: false; reason: "expired" | "invalid" } {
   const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
   if (!Number.isFinite(input.expiresAt) || input.expiresAt < now)
     return { ok: false, reason: "expired" };
   const expected = Buffer.from(
-    signStoragePayload(input.secret, input.bucket, input.key, input.method, input.expiresAt),
+    signStoragePayload(
+      input.secret,
+      input.bucket,
+      input.key,
+      input.method,
+      input.expiresAt,
+      input.overrides,
+    ),
     "hex",
   );
   let provided: Buffer;
@@ -103,6 +128,20 @@ export class LocalStorageProvider implements StorageProvider {
     }
   }
 
+  async hashObject(bucket: BucketName, key: string): Promise<ObjectDigest | null> {
+    try {
+      const hash = createHash("sha256");
+      let byteSize = 0;
+      for await (const chunk of createReadStream(this.pathFor(bucket, key))) {
+        hash.update(chunk);
+        byteSize += chunk.length;
+      }
+      return { byteSize, sha256: hash.digest("hex") };
+    } catch {
+      return null;
+    }
+  }
+
   async headObject(bucket: BucketName, key: string): Promise<{ byteSize: number } | null> {
     try {
       const info = await stat(this.pathFor(bucket, key));
@@ -121,20 +160,51 @@ export class LocalStorageProvider implements StorageProvider {
     key: string,
     method: "GET" | "PUT",
     expiresInSeconds: number,
+    options: PresignGetOptions = {},
   ): string {
     const expiresAt = Math.floor(Date.now() / 1000) + Math.max(1, Math.min(expiresInSeconds, 3600));
     const safeKey = assertSafeKey(key);
-    const signature = signStoragePayload(this.secret, bucket, safeKey, method, expiresAt);
+    const responseCacheControl =
+      method === "GET" && bucket === "media"
+        ? PRIVATE_MEDIA_CACHE_CONTROL
+        : options.responseCacheControl;
+    let overrides: PresignGetOptions | undefined;
+    if (responseCacheControl !== undefined || options.range !== undefined) {
+      overrides = {};
+      if (responseCacheControl !== undefined) {
+        overrides.responseCacheControl = responseCacheControl;
+      }
+      if (options.range !== undefined) overrides.range = options.range;
+    }
+    const signature = signStoragePayload(
+      this.secret,
+      bucket,
+      safeKey,
+      method,
+      expiresAt,
+      overrides,
+    );
     const encoded = safeKey
       .split("/")
       .map((part) => encodeURIComponent(part))
       .join("/");
-    const query = new URLSearchParams({ expires: String(expiresAt), sig: signature });
-    return `/api/internal/local-r2/${bucket}/${encoded}?${query.toString()}`;
+    const queryParts = [`expires=${expiresAt}`, `sig=${signature}`];
+    if (responseCacheControl !== undefined) {
+      queryParts.push(`response-cache-control=${encodeURIComponent(responseCacheControl)}`);
+    }
+    if (options.range !== undefined) {
+      queryParts.push(`range=${encodeURIComponent(options.range)}`);
+    }
+    return `/api/internal/local-r2/${bucket}/${encoded}?${queryParts.join("&")}`;
   }
 
-  async signGetUrl(bucket: BucketName, key: string, expiresInSeconds: number): Promise<string> {
-    return this.buildUrl(bucket, key, "GET", expiresInSeconds);
+  async signGetUrl(
+    bucket: BucketName,
+    key: string,
+    expiresInSeconds: number,
+    options?: PresignGetOptions,
+  ): Promise<string> {
+    return this.buildUrl(bucket, key, "GET", expiresInSeconds, options);
   }
 
   async signPutUrl(bucket: BucketName, key: string, options: PresignOptions): Promise<string> {

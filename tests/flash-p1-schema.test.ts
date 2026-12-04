@@ -1,3 +1,6 @@
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { TABLE_NAMES } from "@powlshaw/contracts";
 import { createMemoryDatabase, migrate } from "../packages/db/src/index.js";
@@ -28,7 +31,11 @@ describe("T-1.1 schema + migrations", () => {
   });
 
   it("applies every migration file in sorted order", () => {
-    expect(applied).toEqual(["0000_wandering_human_fly.sql", "0001_search_documents_fts.sql"]);
+    expect(applied).toEqual([
+      "0000_wandering_human_fly.sql",
+      "0001_search_documents_fts.sql",
+      "0002_preserve_fts_sentence_token.sql",
+    ]);
   });
 
   it("is idempotent: a second migrate() applies nothing", async () => {
@@ -37,6 +44,34 @@ describe("T-1.1 schema + migrations", () => {
       "SELECT filename FROM __powlshaw_migrations ORDER BY filename",
     );
     expect(ledger.rows.map((row) => String(row["filename"]))).toEqual(applied);
+  });
+
+  it("upgrades a populated 0001 index without changing its rowids or payload", async () => {
+    const legacy = await createMemoryDatabase();
+    const dir = await mkdtemp(join(tmpdir(), "powlshaw-fts-upgrade-"));
+    try {
+      for (const file of ["0000_wandering_human_fly.sql", "0001_search_documents_fts.sql"]) {
+        const source = new URL("../packages/db/src/migrations/" + file, import.meta.url);
+        await copyFile(source, join(dir, file));
+      }
+      await migrate(legacy.client, dir);
+      await legacy.client.execute(
+        "INSERT INTO search_documents_fts (rowid, body_bigram_tokens) VALUES (42, '帕 _s_ 尔克')",
+      );
+      await expect(migrate(legacy.client)).resolves.toEqual([
+        "0002_preserve_fts_sentence_token.sql",
+      ]);
+      const result = await legacy.client.execute({
+        sql: "SELECT rowid, body_bigram_tokens FROM search_documents_fts WHERE search_documents_fts MATCH ?",
+        args: ['"_s_"'],
+      });
+      expect(result.rows.map((row) => [row["rowid"], row["body_bigram_tokens"]])).toEqual([
+        [42, "帕 _s_ 尔克"],
+      ]);
+    } finally {
+      legacy.client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("keeps PRAGMA foreign_keys enabled after migration", async () => {

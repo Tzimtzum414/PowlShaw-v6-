@@ -1,9 +1,6 @@
 import { NextResponse } from "next/server";
 import { checkHealthFromSingleton, type HealthReport } from "../../../server/health";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
-
 export function healthResponse(report: HealthReport): NextResponse {
   return NextResponse.json(report, { status: report.status === "ok" ? 200 : 503 });
 }

@@ -2,11 +2,9 @@ import { after, NextResponse } from "next/server";
 import { getDatabase } from "../../../../../server/db";
 import { resolveActor } from "../../../../../server/auth/session";
 import { getStorageProvider } from "../../../../../server/storage";
+import { authorizeUploadTarget } from "../../../../../server/uploads/authorize";
 import { getUploadJob } from "../../../../../server/uploads/lease";
 import { processUploadJob } from "../../../../../server/uploads/pipeline";
-
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 /** 01 §4 R4 — commit returns 202 immediately; processing runs after the response. */
 export async function POST(request: Request): Promise<Response> {
@@ -30,6 +28,22 @@ export async function POST(request: Request): Promise<Response> {
   }
   if (job.status === "committed" || job.status === "failed") {
     return NextResponse.json({ error: "already_terminal", status: job.status }, { status: 409 });
+  }
+  // Re-check at commit time: authorisation may have changed since presign.
+  const authorization = await authorizeUploadTarget(
+    handle.client,
+    actor,
+    job.purpose as Parameters<typeof authorizeUploadTarget>[2],
+    job.targetEntityId,
+  );
+  if (!authorization.ok) {
+    const status =
+      authorization.reason === "target_required"
+        ? 400
+        : authorization.reason === "target_not_found"
+          ? 404
+          : 403;
+    return NextResponse.json({ error: authorization.reason }, { status });
   }
 
   const storage = getStorageProvider();

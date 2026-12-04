@@ -22,6 +22,7 @@ export async function claimUploadJob(
   now = new Date(),
 ): Promise<ClaimResult> {
   const iso = now.toISOString();
+  const cutoff = leaseCutoff(now);
   const update = await client.execute({
     sql: `UPDATE upload_jobs
              SET status = 'processing',
@@ -29,29 +30,40 @@ export async function claimUploadJob(
                  attempt_count = attempt_count + 1,
                  updated_at = ?
            WHERE id = ?
+             AND attempt_count < ?
              AND (status = 'pending_upload'
-                  OR (status = 'processing'
-                      AND processing_started_at IS NOT NULL
-                      AND processing_started_at < ?
-                      AND attempt_count < ?))`,
-    args: [iso, iso, jobId, leaseCutoff(now), MAX_UPLOAD_ATTEMPTS],
+                  OR (status = 'processing' AND processing_started_at < ?))
+           RETURNING attempt_count`,
+    args: [iso, iso, jobId, MAX_UPLOAD_ATTEMPTS, cutoff],
   });
-  if (update.rowsAffected !== 1) {
-    const row = await client.execute({
-      sql: "SELECT status FROM upload_jobs WHERE id = ?",
-      args: [jobId],
-    });
-    if (row.rows.length === 0) return { claimed: false, reason: "not_found" };
-    const status = String(row.rows[0]?.["status"]);
-    if (status === "processing") return { claimed: false, reason: "lease_active" };
-    if (status === "pending_upload") return { claimed: false, reason: "attempts_exhausted" };
-    return { claimed: false, reason: "terminal" };
-  }
-  const row = await client.execute({
-    sql: "SELECT attempt_count FROM upload_jobs WHERE id = ?",
+  // Read the token from the claiming statement, not a later worker's version of the row.
+  const claimed = update.rows[0];
+  if (claimed) return { claimed: true, attemptCount: Number(claimed["attempt_count"]) };
+
+  const result = await client.execute({
+    sql: "SELECT status, attempt_count, processing_started_at FROM upload_jobs WHERE id = ?",
     args: [jobId],
   });
-  return { claimed: true, attemptCount: Number(row.rows[0]?.["attempt_count"] ?? 0) };
+  const job = result.rows[0];
+  if (!job) return { claimed: false, reason: "not_found" };
+  if (job["status"] === "processing") {
+    const startedAt = job["processing_started_at"];
+    const expired = typeof startedAt === "string" && startedAt <= cutoff;
+    const exhausted = Number(job["attempt_count"]) >= MAX_UPLOAD_ATTEMPTS;
+    if (expired && exhausted) {
+      // Terminal, not merely busy: no worker may ever take this job over again.
+      await client.execute({
+        sql: `UPDATE upload_jobs
+                 SET status = 'failed', error_message = 'attempts_exhausted', updated_at = ?
+               WHERE id = ? AND status = 'processing' AND attempt_count >= ?`,
+        args: [iso, jobId, MAX_UPLOAD_ATTEMPTS],
+      });
+      return { claimed: false, reason: "attempts_exhausted" };
+    }
+    return { claimed: false, reason: "lease_active" };
+  }
+  if (job["status"] === "pending_upload") return { claimed: false, reason: "attempts_exhausted" };
+  return { claimed: false, reason: "terminal" };
 }
 
 export async function renewUploadLease(

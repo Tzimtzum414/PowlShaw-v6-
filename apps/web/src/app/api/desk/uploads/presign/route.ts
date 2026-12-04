@@ -2,14 +2,12 @@ import { NextResponse } from "next/server";
 import { getDatabase } from "../../../../../server/db";
 import { resolveActor } from "../../../../../server/auth/session";
 import { getStorageProvider } from "../../../../../server/storage";
+import { authorizeUploadTarget } from "../../../../../server/uploads/authorize";
 import {
   createUploadJob,
   isUploadPurpose,
   UploadJobInputError,
 } from "../../../../../server/uploads/jobs";
-
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 const PRESIGN_TTL_SECONDS = 900;
 
@@ -30,6 +28,16 @@ export async function POST(request: Request): Promise<Response> {
   const targetEntityId = typeof body["targetEntityId"] === "string" ? body["targetEntityId"] : null;
   if (!isUploadPurpose(purpose) || expectedMime.length === 0 || !Number.isFinite(declaredBytes)) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+  }
+  const authorization = await authorizeUploadTarget(handle.client, actor, purpose, targetEntityId);
+  if (!authorization.ok) {
+    const status =
+      authorization.reason === "target_required"
+        ? 400
+        : authorization.reason === "target_not_found"
+          ? 404
+          : 403;
+    return NextResponse.json({ error: authorization.reason }, { status });
   }
 
   try {

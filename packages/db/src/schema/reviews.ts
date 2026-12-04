@@ -7,9 +7,9 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
-import { authors, users } from "./identity.js";
-import { eventJudges, eventSubmissions, eventTracks, events } from "./events.js";
-import { works } from "./works.js";
+import { authors, users } from "./identity";
+import { eventJudges, eventSubmissions, eventTracks, events } from "./events";
+import { works } from "./works";
 
 /** 06 §5.1 reviews */
 export const reviews = sqliteTable(

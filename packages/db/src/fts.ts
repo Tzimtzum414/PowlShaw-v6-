@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import type { PowlshawDatabase } from "./client.js";
+import type { PowlshawDatabase } from "./client";
 
 export const SEARCH_DOCUMENTS_FTS = "search_documents_fts";
 
@@ -12,7 +12,7 @@ export const CREATE_SEARCH_DOCUMENTS_FTS_SQL = `CREATE VIRTUAL TABLE IF NOT EXIS
   title_bigram_tokens,
   body_seg_tokens,
   body_bigram_tokens,
-  tokenize = 'unicode61'
+  tokenize = 'unicode61 tokenchars ''_'''
 )`;
 
 export async function ensureFtsTable(db: PowlshawDatabase): Promise<void> {

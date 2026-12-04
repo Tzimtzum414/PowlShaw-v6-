@@ -1,8 +1,8 @@
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
-import { authors, users } from "./identity.js";
-import { works } from "./works.js";
+import { authors, users } from "./identity";
+import { works } from "./works";
 
 /** 05 §5.1 events */
 export const events = sqliteTable(

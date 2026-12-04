@@ -1,6 +1,6 @@
 import { desc } from "drizzle-orm";
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { users } from "./identity.js";
+import { users } from "./identity";
 
 /** 09 §5.1 bulletins */
 export const bulletins = sqliteTable(

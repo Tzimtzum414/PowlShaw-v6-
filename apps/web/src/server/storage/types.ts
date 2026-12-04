@@ -24,6 +24,27 @@ export interface PresignOptions {
   contentType?: string;
 }
 
+/**
+ * 01 §5.7 change 4 — private media byte responses (including range responses) must never be
+ * cached by a browser or an intermediary.
+ */
+export const PRIVATE_MEDIA_CACHE_CONTROL = "private, no-store";
+
+export interface PresignGetOptions {
+  /**
+   * Response cache policy signed into the GET. Private media pins
+   * PRIVATE_MEDIA_CACHE_CONTROL regardless of this value.
+   */
+  responseCacheControl?: string;
+  /** Optional fixed byte range for the signed GET; the cache policy always survives. */
+  range?: string;
+}
+
+export interface ObjectDigest {
+  byteSize: number;
+  sha256: string;
+}
+
 export interface StorageProvider {
   readonly mode: "local" | "r2";
   putObject(
@@ -34,8 +55,18 @@ export interface StorageProvider {
   ): Promise<StoredObject>;
   getObject(bucket: BucketName, key: string): Promise<Uint8Array | null>;
   headObject(bucket: BucketName, key: string): Promise<{ byteSize: number } | null>;
+  /**
+   * Optional streaming digest. Ops that must hash large backup artifacts use this
+   * when available and fall back to getObject() only for lightweight providers.
+   */
+  hashObject?(bucket: BucketName, key: string): Promise<ObjectDigest | null>;
   deleteObject(bucket: BucketName, key: string): Promise<void>;
-  signGetUrl(bucket: BucketName, key: string, expiresInSeconds: number): Promise<string>;
+  signGetUrl(
+    bucket: BucketName,
+    key: string,
+    expiresInSeconds: number,
+    options?: PresignGetOptions,
+  ): Promise<string>;
   signPutUrl(bucket: BucketName, key: string, options: PresignOptions): Promise<string>;
 }
 

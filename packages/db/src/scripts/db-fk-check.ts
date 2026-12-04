@@ -1,13 +1,16 @@
 /**
  * db-fk-check — rebuilds a throwaway database from migrations/*.sql and asserts
  * the P1 schema invariants (50 TABLE_NAMES, FTS5 virtual table, FK integrity).
- * Run with: node scripts/db-fk-check.mjs [--url <libsql-url>] [--keep]
+ * Run with: node scripts/db-fk-check.mjs [--url <libsql-url>] [--keep] [--print-temp-dir]
  */
-import { createClient } from "@libsql/client";
+import { createClient, type Client } from "@libsql/client";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import v8 from "node:v8";
+import vm from "node:vm";
 
 export const EXPECTED_TABLES = [
   "action_rate_limits",
@@ -65,6 +68,9 @@ export const EXPECTED_TABLES = [
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
 const BREAKPOINT = "--> statement-breakpoint";
 
+/** Backoff between removal attempts while Windows still holds the database file open. */
+const REMOVAL_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1200, 1600] as const;
+
 interface CheckReport {
   tables: string[];
   foreignKeyViolations: number;
@@ -78,23 +84,52 @@ function splitStatements(sql: string): string[] {
     .filter((chunk) => chunk.length > 0);
 }
 
-export async function applyMigrations(url: string, dir = MIGRATIONS_DIR): Promise<string[]> {
+/**
+ * libSQL keeps the local database's native connection — and therefore the
+ * Windows file handle — alive until the JS wrapper is garbage collected, even
+ * after `client.close()`. Registering every client lets teardown release them
+ * all before the temp directory is removed, including clients whose own caller
+ * threw before reaching its `finally`.
+ */
+const openClients = new Set<Client>();
+
+function openClient(url: string): Client {
   const client = createClient({ url });
-  const files = readdirSync(dir)
-    .filter((name) => name.endsWith(".sql"))
-    .sort();
-  for (const file of files) {
-    for (const statement of splitStatements(readFileSync(join(dir, file), "utf8"))) {
-      await client.execute(statement);
-    }
-  }
-  await client.execute("PRAGMA foreign_keys = ON");
+  openClients.add(client);
+  return client;
+}
+
+function closeClient(client: Client): void {
+  openClients.delete(client);
   client.close();
-  return files;
+}
+
+function closeOpenClients(): void {
+  for (const client of [...openClients]) {
+    closeClient(client);
+  }
+}
+
+export async function applyMigrations(url: string, dir = MIGRATIONS_DIR): Promise<string[]> {
+  const client = openClient(url);
+  try {
+    const files = readdirSync(dir)
+      .filter((name) => name.endsWith(".sql"))
+      .sort();
+    for (const file of files) {
+      for (const statement of splitStatements(readFileSync(join(dir, file), "utf8"))) {
+        await client.execute(statement);
+      }
+    }
+    await client.execute("PRAGMA foreign_keys = ON");
+    return files;
+  } finally {
+    closeClient(client);
+  }
 }
 
 export async function checkDatabase(url: string): Promise<CheckReport> {
-  const client = createClient({ url });
+  const client = openClient(url);
   try {
     const fk = await client.execute("PRAGMA foreign_keys");
     if (Number(fk.rows[0]?.["foreign_keys"]) !== 1) {
@@ -120,7 +155,53 @@ export async function checkDatabase(url: string): Promise<CheckReport> {
     }
     return { tables, foreignKeyViolations: violations.rows.length, integrity: integrityValue };
   } finally {
-    client.close();
+    closeClient(client);
+  }
+}
+
+/**
+ * Windows reports the temp directory as locked until the native database object
+ * is finalized, so ask V8 to collect now instead of waiting for an idle GC. The
+ * CLI runs without `--expose-gc`, hence the throwaway VM context; when code
+ * generation from strings is unavailable the bounded retry below still covers a
+ * late release.
+ */
+function collectGarbage(): void {
+  try {
+    v8.setFlagsFromString("--expose-gc");
+    const gc = vm.runInNewContext("gc") as () => void;
+    gc();
+  } catch {
+    // Best effort only: the retry loop treats a missing collector as slowness.
+  }
+}
+
+function isTransientRemovalCode(code: string | undefined): boolean {
+  return code === "EBUSY" || code === "EPERM" || code === "ENOTEMPTY";
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Removes the throwaway database directory, retrying transient Windows locks. */
+async function removeTempDir(dir: string): Promise<void> {
+  collectGarbage();
+  // Let napi finalizers run before the first attempt; otherwise every attempt
+  // can fail even though the handle is already unreachable.
+  await sleep(0);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const delay = REMOVAL_RETRY_DELAYS_MS[attempt];
+      const code = (error as NodeJS.ErrnoException).code;
+      if (delay === undefined || !isTransientRemovalCode(code)) {
+        throw error;
+      }
+      await sleep(delay);
+    }
   }
 }
 
@@ -129,10 +210,25 @@ async function main(): Promise<void> {
   const urlIndex = args.indexOf("--url");
   const explicitUrl = urlIndex >= 0 ? args[urlIndex + 1] : undefined;
   const keep = args.includes("--keep");
-  const dir = mkdtempSync(join(tmpdir(), "powlshaw-fk-"));
-  const url = explicitUrl ?? `file:${join(dir, "check.db").replace(/\\/g, "/")}`;
+  const printTempDir = args.includes("--print-temp-dir");
+
+  let tempDir: string | undefined;
+  let url: string;
+  if (explicitUrl === undefined) {
+    tempDir = mkdtempSync(join(tmpdir(), "powlshaw-fk-"));
+    url = `file:${join(tempDir, "check.db").replace(/\\/g, "/")}`;
+    // Test-only hook: --keep prints the database URL, never the directory.
+    if (printTempDir) {
+      console.log(`db:fk-check — temp dir ${tempDir}`);
+    }
+  } else {
+    url = explicitUrl;
+  }
+
+  let checkError: unknown;
+  let checkFailed = false;
   try {
-    if (!explicitUrl) {
+    if (tempDir !== undefined) {
       const files = await applyMigrations(url);
       console.log(`db:fk-check — applied ${files.length} migration file(s)`);
     }
@@ -140,18 +236,32 @@ async function main(): Promise<void> {
     console.log(
       `db:fk-check — ${report.tables.length} tables, FTS5 ok, ${report.foreignKeyViolations} FK violation(s), integrity ${report.integrity}`,
     );
-  } finally {
-    if (!explicitUrl && !keep) {
-      // libsql may hold the Windows file handle for a tick after close().
-      try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-      } catch {
-        console.warn(`db:fk-check — could not remove temp dir ${dir} (ignored)`);
+  } catch (error) {
+    checkError = error;
+    checkFailed = true;
+  }
+
+  // Release every libSQL handle before deleting the directory, even when a step
+  // above threw before its own finally block could run.
+  closeOpenClients();
+
+  if (tempDir !== undefined && !keep) {
+    try {
+      await removeTempDir(tempDir);
+    } catch (error) {
+      if (!checkFailed) {
+        // A failed check stays the primary error; a teardown failure alone must
+        // still fail the run instead of being warned away.
+        throw error;
       }
+      console.warn(`db:fk-check — could not remove temp dir ${tempDir}: ${describeError(error)}`);
     }
-    if (keep) {
-      console.log(`db:fk-check — kept database at ${url}`);
-    }
+  }
+  if (keep) {
+    console.log(`db:fk-check — kept database at ${url}`);
+  }
+  if (checkFailed) {
+    throw checkError;
   }
 }
 

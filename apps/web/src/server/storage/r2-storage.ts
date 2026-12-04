@@ -9,7 +9,10 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
   assertSafeKey,
+  PRIVATE_MEDIA_CACHE_CONTROL,
   type BucketName,
+  type ObjectDigest,
+  type PresignGetOptions,
   type PresignOptions,
   type PutOptions,
   type StorageProvider,
@@ -100,6 +103,24 @@ export class R2StorageProvider implements StorageProvider {
     }
   }
 
+  async hashObject(bucket: BucketName, key: string): Promise<ObjectDigest | null> {
+    try {
+      const result = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucketName(bucket), Key: assertSafeKey(key) }),
+      );
+      if (!result.Body) return null;
+      const hash = createHash("sha256");
+      let byteSize = 0;
+      for await (const chunk of result.Body as unknown as AsyncIterable<Uint8Array>) {
+        hash.update(chunk);
+        byteSize += chunk.length;
+      }
+      return { byteSize, sha256: hash.digest("hex") };
+    } catch {
+      return null;
+    }
+  }
+
   async headObject(bucket: BucketName, key: string): Promise<{ byteSize: number } | null> {
     try {
       const result = await this.client.send(
@@ -117,12 +138,28 @@ export class R2StorageProvider implements StorageProvider {
     );
   }
 
-  async signGetUrl(bucket: BucketName, key: string, expiresInSeconds: number): Promise<string> {
-    return getSignedUrl(
-      this.client,
-      new GetObjectCommand({ Bucket: this.bucketName(bucket), Key: assertSafeKey(key) }),
-      { expiresIn: Math.min(expiresInSeconds, 3600) },
-    );
+  /**
+   * 01 §5.7 change 4 — the byte response, not the 307, carries the policy: the cache directive
+   * is signed into the GET for private media and survives any range override.
+   */
+  async signGetUrl(
+    bucket: BucketName,
+    key: string,
+    expiresInSeconds: number,
+    options: PresignGetOptions = {},
+  ): Promise<string> {
+    const responseCacheControl =
+      bucket === "media" ? PRIVATE_MEDIA_CACHE_CONTROL : options.responseCacheControl;
+    const command = new GetObjectCommand({
+      Bucket: this.bucketName(bucket),
+      Key: assertSafeKey(key),
+      ...(responseCacheControl ? { ResponseCacheControl: responseCacheControl } : {}),
+      ...(options.range ? { Range: options.range } : {}),
+    });
+    return getSignedUrl(this.client, command, {
+      expiresIn: Math.min(expiresInSeconds, 3600),
+      ...(options.range ? { signableHeaders: new Set(["range"]) } : {}),
+    });
   }
 
   async signPutUrl(bucket: BucketName, key: string, options: PresignOptions): Promise<string> {

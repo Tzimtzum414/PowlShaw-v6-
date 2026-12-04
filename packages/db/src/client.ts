@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient, type Client } from "@libsql/client";
 import { drizzle, type LibSQLDatabase } from "drizzle-orm/libsql";
-import * as schema from "./schema/index.js";
+import * as schema from "./schema/index";
 
 /** 01 §4 R3 — exact PRAGMA order, applied to every fresh connection. */
 export const SQLITE_PRAGMAS = [

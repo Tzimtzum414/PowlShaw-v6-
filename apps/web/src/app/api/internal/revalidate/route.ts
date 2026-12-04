@@ -4,9 +4,6 @@ import { NextResponse } from "next/server";
 import { getDatabase } from "../../../../../../../packages/db/src/client";
 import { drainPendingTags } from "../../../../server/cache/pending-tags";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
-
 function secureEquals(left: string, right: string): boolean {
   const a = Buffer.from(left, "utf8");
   const b = Buffer.from(right, "utf8");

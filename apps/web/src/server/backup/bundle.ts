@@ -1,16 +1,18 @@
 import { createHash, createHmac } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { TABLE_NAMES, type TableName } from "@powlshaw/contracts";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { createDatabase, migrate } from "../../../../../packages/db/src/index";
 import { assertSafeKey, type StorageProvider } from "../storage/types";
+import { ageDecrypt, ageEncrypt } from "./crypto";
 
 export const BACKUP_FORMAT = "powlshaw-disaster-manifest";
 export const BACKUP_FORMAT_VERSION = 1;
 export const BACKUP_HASH_ALGORITHM = "sha256";
 export const BACKUP_ARTIFACT_MIME = "application/octet-stream";
-export const MAX_CLEANUP_HASH_BYTES = 5 * 1024 * 1024;
+const CAS_KEY_PREFIX = "cas/";
+const CAS_FILE_PATTERN = /^[0-9a-f]{64}\.age$/u;
 
 const TABLE_SET = new Set<string>(TABLE_NAMES);
 
@@ -69,7 +71,29 @@ function sha256Hex(bytes: Uint8Array): string {
 
 export function casObjectKey(plainSha256: string, hmacKey: string): string {
   const digest = createHmac("sha256", hmacKey).update(plainSha256).digest("hex");
-  return `cas/${digest}.age`;
+  return `${CAS_KEY_PREFIX}${digest}.age`;
+}
+
+/** Rejects manifest CAS keys that are not exactly cas/<64 hex>.age. */
+export function casFileName(casKey: string): string {
+  const safe = assertSafeKey(casKey);
+  if (!safe.startsWith(CAS_KEY_PREFIX)) throw new Error(`unsafe CAS key: ${casKey}`);
+  const fileName = basename(safe);
+  if (safe !== `${CAS_KEY_PREFIX}${fileName}` || !CAS_FILE_PATTERN.test(fileName)) {
+    throw new Error(`unsafe CAS key: ${casKey}`);
+  }
+  return fileName;
+}
+
+/** Resolves a restore target below mediaDir and refuses path traversal. */
+export function resolveRestoreMediaTarget(mediaDir: string, storageKey: string): string {
+  const safe = assertSafeKey(storageKey);
+  const root = resolve(mediaDir);
+  const target = resolve(root, safe);
+  if (target === root || !target.startsWith(root + sep)) {
+    throw new Error(`unsafe media storage key: ${storageKey}`);
+  }
+  return target;
 }
 
 /** 01 §R8 — daily backup names use Beijing calendar days. */
@@ -110,15 +134,24 @@ export async function dumpDatabase(
   client: LibsqlClient,
   now: Date = new Date(),
 ): Promise<DatabaseDump> {
+  // One read snapshot for all 50 tables, so FK-linked rows cannot be torn
+  // between two table reads while uploads are landing.
+  const tx = await client.transaction("read");
   const tables: TableDump[] = [];
-  for (const name of TABLE_NAMES) {
-    const result = await client.execute(`SELECT rowid AS __rowid, * FROM ${quoteIdentifier(name)}`);
-    const rows = result.rows.map((row) => {
-      const encoded: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
-      return encoded;
-    });
-    tables.push({ name, rows });
+  try {
+    for (const name of TABLE_NAMES) {
+      const result = await tx.execute(`SELECT rowid AS __rowid, * FROM ${quoteIdentifier(name)}`);
+      const rows = result.rows.map((row) => {
+        const encoded: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(row)) encoded[key] = encodeValue(value);
+        return encoded;
+      });
+      tables.push({ name, rows });
+    }
+    await tx.commit();
+  } catch (error) {
+    await tx.rollback().catch(() => undefined);
+    throw error;
   }
   return { formatVersion: BACKUP_FORMAT_VERSION, capturedAt: now.toISOString(), tables };
 }
@@ -234,17 +267,70 @@ export async function finalizeManifest(
   return manifest;
 }
 
+export interface MaterializeCasInput {
+  bundleDir: string;
+  casDir: string;
+  manifest: DisasterManifest;
+  recipient: string;
+}
+
+/**
+ * 01 §R8 — the recoverable media pool is the encrypted CAS objects, not the
+ * plaintext copies used to build the artifact. Each unique casKey is sealed
+ * once so restore never needs the plaintext bundle on disk.
+ */
+export async function materializeCasPool(
+  input: MaterializeCasInput,
+): Promise<{ objects: number; bytes: number }> {
+  const bundleDir = resolve(input.bundleDir);
+  const casDir = resolve(input.casDir);
+  await mkdir(casDir, { recursive: true });
+  const sources = new Map<string, { storageKey: string; sha256: string; bytes: number }>();
+  for (const entry of input.manifest.media) {
+    const fileName = casFileName(entry.casKey);
+    const existing = sources.get(fileName);
+    if (existing && existing.sha256 !== entry.sha256) {
+      throw new Error(`CAS key collision for ${entry.casKey}`);
+    }
+    if (!existing) {
+      sources.set(fileName, {
+        storageKey: assertSafeKey(entry.storageKey),
+        sha256: entry.sha256,
+        bytes: entry.bytes,
+      });
+    }
+  }
+  let bytesTotal = 0;
+  for (const [fileName, source] of sources) {
+    const plaintext = new Uint8Array(
+      await readFile(join(bundleDir, "media", assertSafeKey(source.storageKey))),
+    );
+    if (plaintext.byteLength !== source.bytes || sha256Hex(plaintext) !== source.sha256) {
+      throw new Error(`media checksum mismatch while sealing ${source.storageKey}`);
+    }
+    const sealed = ageEncrypt(plaintext, input.recipient);
+    await writeFile(join(casDir, fileName), sealed);
+    bytesTotal += sealed.byteLength;
+  }
+  return { objects: sources.size, bytes: bytesTotal };
+}
+
 export interface RestoreInput {
   bundleDir: string;
   databaseUrl: string;
   mediaDir: string;
   cleanMediaDir?: boolean;
+  /** Directory of cas/<digest>.age objects; when set, restore never reads plaintext media. */
+  casDir?: string;
+  /** age identity used to decrypt casDir objects. */
+  identity?: string;
 }
 
 /** Empty-database / empty-bucket drill used by restore-verify.ts and P1/P7 tests. */
 export async function restoreDisasterBundle(input: RestoreInput): Promise<RestoreReport> {
   const bundleDir = resolve(input.bundleDir);
   const mediaDir = resolve(input.mediaDir);
+  const casDir = input.casDir ? resolve(input.casDir) : null;
   const errors: string[] = [];
   const manifest = JSON.parse(
     await readFile(join(bundleDir, "manifest.json"), "utf8"),
@@ -261,7 +347,23 @@ export async function restoreDisasterBundle(input: RestoreInput): Promise<Restor
       errors: ["unsupported manifest format"],
     };
   }
-  const dump = JSON.parse(await readFile(join(bundleDir, "database.json"), "utf8")) as DatabaseDump;
+  const databaseBytes = new Uint8Array(await readFile(join(bundleDir, "database.json")));
+  if (
+    manifest.databaseBytes !== databaseBytes.byteLength ||
+    sha256Hex(databaseBytes) !== manifest.databaseSha256
+  ) {
+    return {
+      ok: false,
+      tables: {},
+      expectedTables: TABLE_NAMES.length,
+      fkViolations: 0,
+      mediaVerified: 0,
+      mediaFailed: [],
+      ftsAvailable: false,
+      errors: ["database dump checksum mismatch"],
+    };
+  }
+  const dump = JSON.parse(Buffer.from(databaseBytes).toString("utf8")) as DatabaseDump;
   if (dump.tables.length !== TABLE_NAMES.length)
     errors.push(`table count mismatch: ${dump.tables.length}`);
 
@@ -320,6 +422,21 @@ export async function restoreDisasterBundle(input: RestoreInput): Promise<Restor
       ftsAvailable = false;
       errors.push("fts5 query failed");
     }
+    // 01 R8 — every live media reference must resolve to a bundled object
+    // with the recorded SHA-256, not merely to a file that happens to exist.
+    const referenced = await client.execute(
+      "SELECT storage_key, sha256 FROM media_assets WHERE status = 'active'",
+    );
+    const bundled = new Map(manifest.media.map((entry) => [entry.storageKey, entry.sha256]));
+    for (const row of referenced.rows) {
+      const key = String(row["storage_key"]);
+      const expected = bundled.get(key);
+      if (!expected) {
+        errors.push(`referenced media missing from bundle: ${key}`);
+      } else if (expected !== String(row["sha256"])) {
+        errors.push(`referenced media checksum differs: ${key}`);
+      }
+    }
   } catch (error) {
     errors.push(error instanceof Error ? error.message : String(error));
   } finally {
@@ -330,9 +447,18 @@ export async function restoreDisasterBundle(input: RestoreInput): Promise<Restor
   const mediaFailed: string[] = [];
   for (const entry of manifest.media) {
     try {
-      const bytes = new Uint8Array(await readFile(join(bundleDir, "media", entry.storageKey)));
+      const storageKey = assertSafeKey(entry.storageKey);
+      let bytes: Uint8Array;
+      if (casDir) {
+        if (!input.identity) throw new Error("CAS restore requires an age identity");
+        const sealed = new Uint8Array(await readFile(join(casDir, casFileName(entry.casKey))));
+        bytes = new Uint8Array(ageDecrypt(sealed, input.identity));
+      } else {
+        bytes = new Uint8Array(await readFile(join(bundleDir, "media", storageKey)));
+      }
+      if (bytes.byteLength !== entry.bytes) throw new Error("byte size mismatch");
       if (sha256Hex(bytes) !== entry.sha256) throw new Error("sha256 mismatch");
-      const target = join(mediaDir, entry.storageKey);
+      const target = resolveRestoreMediaTarget(mediaDir, storageKey);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, bytes);
       mediaVerified += 1;
@@ -362,6 +488,8 @@ export interface BackupGateResult {
   artifactKey: string;
   manifestKey: string;
   artifactSha256: string | null;
+  /** Digest of the exact manifest bytes read by this gate; evidence only (no signature yet). */
+  manifestSha256?: string;
   manifest: DisasterManifest | null;
 }
 
@@ -369,10 +497,8 @@ export interface BackupGateResult {
 export async function verifyDailyBackup(input: {
   provider: StorageProvider;
   dateKey: string;
-  maxHashBytes?: number;
 }): Promise<BackupGateResult> {
   const artifactKey = `disaster-${input.dateKey}.tar.zst.age`;
-  const fallbackKey = `disaster-${input.dateKey}.tar.gz`;
   const manifestKey = `manifest-${input.dateKey}.json`;
   const manifestHead = await input.provider.headObject("backups", manifestKey);
   if (!manifestHead || manifestHead.byteSize <= 0) {
@@ -396,6 +522,17 @@ export async function verifyDailyBackup(input: {
       manifest: null,
     };
   }
+  if (manifestHead.byteSize !== manifestBytes.byteLength) {
+    return {
+      ok: false,
+      reason: "manifest_size_mismatch",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest: null,
+    };
+  }
+  const manifestSha256 = sha256Hex(manifestBytes);
   let manifest: DisasterManifest;
   try {
     manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as DisasterManifest;
@@ -430,10 +567,19 @@ export async function verifyDailyBackup(input: {
     };
   }
 
-  const key =
-    (manifest.artifact?.name ?? (await input.provider.headObject("backups", artifactKey)))
-      ? artifactKey
-      : fallbackKey;
+  // A manifest that does not name a concrete artifact proves nothing about
+  // the backup, so the gate refuses instead of synthesising a key.
+  if (!manifest.artifact || manifest.artifact.bytes <= 0 || !manifest.artifact.sha256) {
+    return {
+      ok: false,
+      reason: "artifact_not_recorded",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  const key = manifest.artifact.name.length > 0 ? manifest.artifact.name : artifactKey;
   const head = await input.provider.headObject("backups", key);
   if (!head || head.byteSize <= 0) {
     return {
@@ -445,38 +591,59 @@ export async function verifyDailyBackup(input: {
       manifest,
     };
   }
-  const expectedSha = manifest.artifact?.sha256 ?? null;
-  let actualSha: string | null = null;
-  if (expectedSha && head.byteSize <= (input.maxHashBytes ?? MAX_CLEANUP_HASH_BYTES)) {
-    const bytes = await input.provider.getObject("backups", key);
-    if (!bytes) {
-      return {
-        ok: false,
-        reason: "artifact_unreadable",
-        artifactKey: key,
-        manifestKey,
-        artifactSha256: null,
-        manifest,
-      };
-    }
-    actualSha = sha256Hex(bytes);
-    if (actualSha !== expectedSha) {
-      return {
-        ok: false,
-        reason: "artifact_checksum_mismatch",
-        artifactKey: key,
-        manifestKey,
-        artifactSha256: actualSha,
-        manifest,
-      };
-    }
+  if (head.byteSize !== manifest.artifact.bytes) {
+    return {
+      ok: false,
+      reason: "artifact_size_mismatch",
+      artifactKey: key,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  const expectedSha = manifest.artifact.sha256;
+  const digest = input.provider.hashObject
+    ? await input.provider.hashObject("backups", key)
+    : await input.provider
+        .getObject("backups", key)
+        .then((bytes) => (bytes ? { byteSize: bytes.byteLength, sha256: sha256Hex(bytes) } : null));
+  if (!digest) {
+    return {
+      ok: false,
+      reason: "artifact_unreadable",
+      artifactKey: key,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  if (digest.byteSize !== head.byteSize) {
+    return {
+      ok: false,
+      reason: "artifact_size_mismatch",
+      artifactKey: key,
+      manifestKey,
+      artifactSha256: digest.sha256,
+      manifest,
+    };
+  }
+  if (digest.sha256 !== expectedSha) {
+    return {
+      ok: false,
+      reason: "artifact_checksum_mismatch",
+      artifactKey: key,
+      manifestKey,
+      artifactSha256: digest.sha256,
+      manifest,
+    };
   }
   return {
     ok: true,
     reason: "verified",
     artifactKey: key,
     manifestKey,
-    artifactSha256: actualSha ?? expectedSha,
+    artifactSha256: digest.sha256,
+    manifestSha256,
     manifest,
   };
 }

@@ -1,11 +1,13 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Client } from "@libsql/client";
 
 const BREAKPOINT = "--> statement-breakpoint";
 export const MIGRATIONS_LEDGER = "__powlshaw_migrations";
 
-export const DEFAULT_MIGRATIONS_DIR = fileURLToPath(new URL("./migrations", import.meta.url));
+// Resolve through dirname so Turbopack does not statically trace the migrations folder.
+export const DEFAULT_MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "migrations");
 
 export function splitMigrationStatements(sql: string): string[] {
   return sql
@@ -42,13 +44,19 @@ export async function migrate(client: Client, dir = DEFAULT_MIGRATIONS_DIR): Pro
   for (const file of files) {
     if (done.has(file)) continue;
     const sql = readFileSync(`${dir}/${file}`, "utf8");
-    for (const statement of splitMigrationStatements(sql)) {
-      await client.execute(statement);
-    }
-    await client.execute({
+    const statements = splitMigrationStatements(sql);
+    const markApplied = {
       sql: `INSERT INTO ${MIGRATIONS_LEDGER} (filename, applied_at) VALUES (?, ?)`,
       args: [file, new Date().toISOString()],
-    });
+    };
+    if (/^-- powlshaw:atomic\r?\n/.test(sql)) {
+      // Table rebuilds must commit together with their ledger entry.
+      await client.batch([...statements, markApplied], "write");
+    } else {
+      // The bootstrap migrations include PRAGMAs that are only effective outside a transaction.
+      for (const statement of statements) await client.execute(statement);
+      await client.execute(markApplied);
+    }
     applied.push(file);
   }
   // Migrations may toggle foreign_keys; always restore the production invariant.

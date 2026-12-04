@@ -1,5 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import { authors, users } from "./identity.js";
+import { authors, users } from "./identity";
 
 /** 07 §5.1 margin_bubbles — I-11 three target types */
 export const marginBubbles = sqliteTable(

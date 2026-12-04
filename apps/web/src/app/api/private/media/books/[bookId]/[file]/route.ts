@@ -4,9 +4,6 @@ import { resolveActor } from "../../../../../../../server/auth/session";
 import { resolveBookMedia } from "../../../../../../../server/media/access";
 import { mediaDenied, mediaRedirect } from "../../../../../../../server/media/respond";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
-
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ bookId: string; file: string }> },

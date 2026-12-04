@@ -2,9 +2,6 @@ import { NextResponse } from "next/server";
 import { getDatabase } from "../../../../../server/db";
 import { resolveActor } from "../../../../../server/auth/session";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
-
 export async function GET(
   request: Request,
   context: { params: Promise<{ jobId: string }> },

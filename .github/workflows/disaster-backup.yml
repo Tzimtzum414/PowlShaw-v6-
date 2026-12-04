@@ -48,7 +48,7 @@ jobs:
           node --import ./scripts/ts-run.mjs apps/web/scripts/backup-disaster.ts \
             --date "$DATE_KEY"
           echo "DATE_KEY=$DATE_KEY" >> "$GITHUB_ENV"
-      - name: Upload manifest and artifact to the backups bucket
+      - name: Upload manifest, artifact and incremental CAS pool to the backups bucket
         env:
           RCLONE_CONFIG_R2BACKUPS_TYPE: s3
           RCLONE_CONFIG_R2BACKUPS_PROVIDER: Cloudflare
@@ -64,6 +64,12 @@ jobs:
           for artifact in "${artifacts[@]}"; do
             rclone copyto "$artifact" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/$(basename "$artifact")"
           done
+          # The CLI materializes cas/<hmac>.age next to the date bundles. Content-addressed
+          # names and --immutable make this an incremental upload of only new objects.
+          CAS_DIR=".local-backups/bundles/cas"
+          test -d "$CAS_DIR"
+          rclone copy "$CAS_DIR" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/cas" \
+            --immutable --checksum --retries 5 --low-level-retries 10
 
   cleanup:
     needs: backup

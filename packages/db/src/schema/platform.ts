@@ -1,5 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import { users } from "./identity.js";
+import { users } from "./identity";
 
 /** 01 §5.1 site_settings */
 export const siteSettings = sqliteTable("site_settings", {
