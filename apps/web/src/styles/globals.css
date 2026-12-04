@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./generated-fonts.css";
+@import "./generated-textures.css";
 
 html {
   scrollbar-gutter: stable;
@@ -8,6 +10,14 @@ html {
   font-family: var(--font-body-serif);
   font-size: 17px;
   line-height: 1.92;
+  font-feature-settings:
+    "kern" 1,
+    "liga" 1,
+    "onum" 1,
+    "chws" 1;
+  text-spacing-trim: trim-start;
+  hanging-punctuation: allow-end;
+  text-autospace: normal;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -49,7 +59,122 @@ body {
   text-decoration-skip-ink: none;
 }
 
+/* Prose Hyperlinks & Blockquotes (`02 §R1.4, §R3.2`, `D64`) */
+.ps-prose a {
+  color: var(--accent-indigo-ink);
+  text-decoration: underline 1px color-mix(in oklab, currentColor 45%, transparent);
+  text-underline-offset: 0.2em;
+  transition: text-decoration-color var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-prose a:hover {
+  text-decoration: underline 2px currentColor;
+}
+
+.ps-prose blockquote {
+  margin-block: var(--lh);
+  margin-inline: 2em 0;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-marginalia);
+  font-size: var(--font-marginalia-size);
+  line-height: 1.75;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 639px) {
+  .ps-prose blockquote {
+    margin-inline-start: 1.5em;
+  }
+}
+
+/* Mutually exclusive CJK paragraph modes (`02 §R0`, `D64`) */
+.ps-prose[data-paragraph-mode="cjk_indent"] p {
+  margin-block: 0;
+  text-indent: 2em;
+}
+
+.ps-prose[data-paragraph-mode="modern_block"] p {
+  margin-block: 0 var(--lh);
+  text-indent: 0;
+}
+
+/* Inner-Book Washi Frame Pre-Baked Seamless AVIF Tile (`02 §3.1`, Redline #3, zero feTurbulence) */
+.ps-washi-frame {
+  position: relative;
+  background-color: var(--bg-washi-frame);
+  isolation: isolate;
+}
+
+.ps-washi-frame::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--washi-grain-image);
+  background-repeat: repeat;
+  background-size: 256px 256px;
+  mix-blend-mode: multiply;
+  opacity: var(--washi-grain-opacity);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ps-washi-frame::before {
+    mix-blend-mode: screen;
+  }
+}
+
+:root[data-theme="dark"] .ps-washi-frame::before {
+  mix-blend-mode: screen;
+}
+
+/* System reading chrome stays 100% solid opaque without grain bleed (`02 §3.1, §R6`) */
+.ps-system-ui {
+  background-color: var(--bg-washi-frame);
+}
+
+/* Expand BookShellFrame outer wrapper automatically when hosting a 3-column reading workbench (`02 §3.2`) */
+.ps-book-main:has([data-workbench="three-column"]) {
+  max-width: 1360px;
+}
+
+.ps-book-main-sheet:has(> [data-workbench="three-column"]) {
+  background-color: transparent;
+  border-width: 0;
+  padding: 0;
+}
+
+/* Pixel-snapped Orthogonal Track & Faction Glyphs (`02 §R1.2`, `D60`) */
+.ps-glyph-size {
+  width: clamp(6px, 0.42em, 9px);
+  height: clamp(6px, 0.42em, 9px);
+  width: round(nearest, clamp(6px, 0.42em, 9px), 1px);
+  height: round(nearest, clamp(6px, 0.42em, 9px), 1px);
+}
+
+/* Functional Square-Miter Icons & Cartographer 0.5px High-DPI Rule (`02 §R5, §R9`) */
+.ps-engraved-icon {
+  stroke-width: 1.5px;
+}
+
+.ps-cartography-fine {
+  stroke-width: 1px;
+  opacity: 0.65;
+}
+
+@media (min-resolution: 2dppx) {
+  .ps-engraved-icon {
+    stroke-width: 1.25px;
+  }
+  .ps-cartography-fine {
+    stroke-width: 0.5px;
+    opacity: 1;
+  }
+}
+
 /* Prologue Dual-Hairline Interlocking GateFrameButton (`02 §5.1.1`, `D66`, Scheme B) */
+>>>>>>> 52f5239 (feat(ui): build font subsets, etchings pipeline, design tokens, primitives and specimen pages)
 .ps-gate-btn {
   --gate-stroke: var(--ink-primary);
   position: relative;
@@ -151,4 +276,183 @@ body {
 
 .ps-gate-btn:active .ps-gate-diamond {
   color: currentColor;
+}
+
+/* WorkIndexRow Hover Bar & Title Nudge (`02 §R4`, `D62`) */
+.ps-work-row::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 2px;
+  background-color: var(--ink-primary);
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-work-row:hover::before {
+  opacity: 1;
+}
+
+.ps-work-row-title {
+  display: inline-block;
+  transition: transform var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-work-row:hover .ps-work-row-title {
+  transform: translateX(2px);
+}
+
+/* Eliminate duplicate 2px rule when a SectionRule or masthead immediately precedes ControlStrip (`02 §R4`, `D62`) */
+.ps-section-rule:has(+ [data-control-strip]),
+.ps-masthead-band:has(+ [data-control-strip]) {
+  border-bottom-width: 0 !important;
+  border-top-width: 0 !important;
+}
+
+/* Inline Heimu Spoiler Block (`02 §R1.4`) */
+.ps-block-heimu {
+  background-color: var(--heimu-bg);
+  color: var(--heimu-bg);
+  padding-inline: 0.18em;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-hover) var(--ease-editorial),
+    color var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-block-heimu:hover,
+.ps-block-heimu:focus-visible,
+.ps-block-heimu[data-revealed="true"] {
+  background-color: var(--heimu-revealed-bg);
+  color: var(--ink-primary);
+}
+
+/* ProseFigure Smart Dark Softening & Line-Art Paperization (`02 §R4`, `D61`) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])
+    .ps-prose-figure
+    img:is([data-bright], [data-dim]):not([data-no-dim]):not([data-paperize]) {
+    filter: brightness(0.88) contrast(0.95);
+  }
+  :root:not([data-theme="light"]) .ps-prose-figure img[data-paperize] {
+    filter: invert(1) hue-rotate(180deg);
+    mix-blend-mode: screen;
+  }
+}
+
+:root[data-theme="dark"]
+  .ps-prose-figure
+  img:is([data-bright], [data-dim]):not([data-no-dim]):not([data-paperize]) {
+  filter: brightness(0.88) contrast(0.95);
+}
+
+.ps-prose-figure img[data-paperize] {
+  mix-blend-mode: multiply;
+}
+
+:root[data-theme="dark"] .ps-prose-figure img[data-paperize] {
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: screen;
+}
+
+/* Native Modal `<dialog>`, Drawer & Popover Anchor Containment (`modern-web-guidance` `dialog` + `02 §R6`) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: color-mix(in oklab, var(--ink-primary) 34%, transparent);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.ps-paper-drawer[open] {
+  display: flex;
+}
+
+@supports (position-area: block-end) {
+  [popover] {
+    inset: auto;
+    margin: 0;
+  }
+}
+
+/* Work-Skin Canvas Isolation Guard (`02 §R4, §R6`) */
+.work-skin-canvas {
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
+  background-color: var(--ws-paper);
+  color: var(--ws-ink);
+}
+
+/* Four Ritual Moments & View Transitions (`02 §R6`, `D26`, `D41`, `D66`) */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(.ps-bird-morph) {
+  animation-duration: var(--dur-bird-return);
+  animation-timing-function: var(--ease-editorial);
+}
+
+@keyframes ps-stamp-settle {
+  from {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ps-unmask-wipe {
+  from {
+    clip-path: inset(0 0 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 100%);
+  }
+}
+
+@keyframes ps-digit-roll {
+  from {
+    opacity: 0;
+    transform: translateY(0.55em);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ps-ritual-stamp {
+  animation: ps-stamp-settle var(--dur-stamp) var(--ease-editorial) both;
+}
+
+.ps-ritual-unmask-bar {
+  animation: ps-unmask-wipe var(--dur-unmask) var(--ease-editorial) forwards;
+}
+
+.ps-ritual-digit {
+  display: inline-block;
+  animation: ps-digit-roll var(--dur-flip-digit) var(--ease-editorial) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    transition-duration: 0s !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+    animation-duration: 0s !important;
+  }
 }

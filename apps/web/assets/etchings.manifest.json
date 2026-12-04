@@ -1,0 +1,164 @@
+{
+  "etchings": [
+    {
+      "name": "armillary",
+      "sourceFile": "armillary.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 85,
+        "height": 100
+      }
+    },
+    {
+      "name": "fern-moon",
+      "sourceFile": "fern-moon.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 56,
+        "height": 100
+      }
+    },
+    {
+      "name": "orrery",
+      "sourceFile": "orrery.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 54,
+        "height": 100
+      }
+    },
+    {
+      "name": "owl",
+      "sourceFile": "owl.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 55,
+        "height": 100
+      }
+    },
+    {
+      "name": "compass",
+      "sourceFile": "compass.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 168,
+        "height": 100
+      }
+    },
+    {
+      "name": "herbarium",
+      "sourceFile": "herbarium.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 119,
+        "height": 100
+      }
+    },
+    {
+      "name": "alembic",
+      "sourceFile": "alembic.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 148,
+        "height": 100
+      }
+    },
+    {
+      "name": "cabinet",
+      "sourceFile": "cabinet.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 81,
+        "height": 100
+      }
+    },
+    {
+      "name": "hourglass",
+      "sourceFile": "hourglass.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 67,
+        "height": 100
+      }
+    },
+    {
+      "name": "comet",
+      "sourceFile": "comet.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 39,
+        "height": 100
+      }
+    },
+    {
+      "name": "reserve-shiqing",
+      "sourceFile": "reserve-shiqing.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 77,
+        "height": 100
+      }
+    },
+    {
+      "name": "reserve-tenghuang",
+      "sourceFile": "reserve-tenghuang.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 36,
+        "height": 100
+      }
+    },
+    {
+      "name": "reserve-tuorong",
+      "sourceFile": "reserve-tuorong.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 103,
+        "height": 100
+      }
+    },
+    {
+      "name": "reserve-canglv",
+      "sourceFile": "reserve-canglv.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 57,
+        "height": 100
+      }
+    },
+    {
+      "name": "reserve-jiangzi",
+      "sourceFile": "reserve-jiangzi.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 50,
+        "height": 100
+      }
+    },
+    {
+      "name": "reserve-zheshi",
+      "sourceFile": "reserve-zheshi.png",
+      "cropBox": {
+        "left": 4,
+        "top": 4,
+        "width": 168,
+        "height": 100
+      }
+    }
+  ]
+}

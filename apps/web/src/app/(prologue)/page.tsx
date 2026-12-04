@@ -1,6 +1,9 @@
+import { ViewTransition } from "react";
 import type { Metadata } from "next";
 import { PROLOGUE_EPIGRAPH_INIT_SCRIPT, PROLOGUE_EPIGRAPH_LEAD } from "@powlshaw/contracts";
+import { BrandMark } from "@/components/primitives/BrandMark";
 import { GateFrameButton } from "@/components/primitives/GateFrameButton";
+import { ThemeToggleButton } from "@/components/primitives/ThemeToggleButton";
 import { DEFAULT_EPIGRAPH_POOL, SITE_COPY } from "@/config/site-copy";
 
 export const metadata: Metadata = {
@@ -23,30 +26,32 @@ export default function ProloguePage() {
 
   return (
     <main className="flex min-h-dvh flex-col justify-between px-6 py-6 sm:px-10">
-      <div className="flex justify-end font-[family-name:var(--font-ui)] text-[0.8rem] font-medium tracking-[0.02em] text-[var(--ink-muted)]">
-        <span title={copy.themeSwitchAriaLabel}>
-          [ {copy.themeLightLabel} / {copy.themeDarkLabel} ]
-        </span>
+      <div className="flex justify-end">
+        <ThemeToggleButton variant="prologue" />
       </div>
 
       <section className="mx-auto flex w-full max-w-[38rem] flex-col items-center text-center">
-        <div
-          role="img"
-          aria-label={copy.sealAriaLabel}
-          className="mb-[var(--spacing-h)] h-12 w-12 bg-[var(--ink-primary)] sm:h-14 sm:w-14"
-          style={{ clipPath: "circle(50% at 50% 50%)" }}
-        />
+        <div className="mb-[var(--spacing-h)] scale-[0.86] sm:scale-100">
+          <BrandMark
+            size={56}
+            enableViewTransition
+            interactiveHover={false}
+            ariaLabel={copy.sealAriaLabel}
+          />
+        </div>
 
-        <h1 className="m-0 font-[family-name:var(--font-display-serif)] text-[1.95rem] font-normal tracking-[0.03em] text-[var(--ink-primary)]">
-          <span>{copy.brandTitle}</span>{" "}
-          <span
-            lang="en"
-            className="tracking-[0.06em]"
-            style={{ fontVariantCaps: "all-small-caps" }}
-          >
-            {copy.brandLatin}
-          </span>
-        </h1>
+        <ViewTransition name="ps-brand-wordmark" share="ps-bird-morph" default="none">
+          <h1 className="m-0 w-fit font-[family-name:var(--font-display-serif)] text-[1.95rem] font-normal tracking-[0.03em] text-[var(--ink-primary)]">
+            <span>{copy.brandTitle}</span>{" "}
+            <span
+              lang="en"
+              className="tracking-[0.06em]"
+              style={{ fontVariantCaps: "all-small-caps" }}
+            >
+              {copy.brandLatin}
+            </span>
+          </h1>
+        </ViewTransition>
 
         <p
           id="ps-epigraph"
@@ -80,7 +85,7 @@ export default function ProloguePage() {
 
         <nav
           aria-label={copy.brandSubtitle}
-          className="mt-[var(--spacing-h)] flex flex-col items-center gap-[var(--spacing-h)]"
+          className="mt-[var(--spacing-h)] flex flex-col items-center gap-[var(--spacing-h)] sm:flex-row sm:gap-6"
         >
           <GateFrameButton href="/home" variant="primary" birdReturnTransition>
             {copy.primaryActionLabel}
