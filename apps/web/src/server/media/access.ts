@@ -51,7 +51,11 @@ export async function isWorkAuthor(
   return result.rows.length > 0;
 }
 
-/** True when the admin is a judge or participant of an event containing the work. */
+/**
+ * True when the admin is a judge of an event containing the work. V6 keeps
+ * `event_judges` as a live relation; `event_participations` is a D73 dormant
+ * table and must never be consulted for authorization.
+ */
 export async function isAdminEngagedWithWork(
   client: LibsqlClient,
   workId: string,
@@ -60,10 +64,9 @@ export async function isAdminEngagedWithWork(
   const result = await client.execute({
     sql: `SELECT 1 AS ok FROM event_submissions es
            WHERE es.work_id = ?
-             AND (EXISTS (SELECT 1 FROM event_judges ej WHERE ej.event_id = es.event_id AND ej.user_id = ?)
-               OR EXISTS (SELECT 1 FROM event_participations ep WHERE ep.event_id = es.event_id AND ep.user_id = ?))
+             AND EXISTS (SELECT 1 FROM event_judges ej WHERE ej.event_id = es.event_id AND ej.user_id = ?)
            LIMIT 1`,
-    args: [workId, userId, userId],
+    args: [workId, userId],
   });
   return result.rows.length > 0;
 }

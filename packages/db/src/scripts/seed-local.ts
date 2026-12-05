@@ -5,22 +5,15 @@
  */
 import { randomBytes, scryptSync } from "node:crypto";
 import { createClient } from "@libsql/client";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { migrate } from "../migrate.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../../..");
 const MIGRATIONS_DIR = join(HERE, "..", "migrations");
-const BREAKPOINT = "--> statement-breakpoint";
 const NOW = new Date().toISOString();
-
-function splitStatements(sql: string): string[] {
-  return sql
-    .split(BREAKPOINT)
-    .map((chunk) => chunk.trim())
-    .filter((chunk) => chunk.length > 0);
-}
 
 function hashPassword(password: string): string {
   const salt = randomBytes(16);
@@ -41,26 +34,8 @@ async function main(): Promise<void> {
     if (!existsSync(join(MIGRATIONS_DIR, "0000_wandering_human_fly.sql"))) {
       throw new Error("migrations are missing; run drizzle-kit generate first");
     }
-    await client.execute(
-      "CREATE TABLE IF NOT EXISTS __powlshaw_migrations (filename TEXT PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
-    );
-    const done = new Set(
-      (await client.execute("SELECT filename FROM __powlshaw_migrations")).rows.map((row) =>
-        String(row["filename"]),
-      ),
-    );
-    for (const file of readdirSync(MIGRATIONS_DIR)
-      .filter((name) => name.endsWith(".sql"))
-      .sort()) {
-      if (done.has(file)) continue;
-      for (const statement of splitStatements(readFileSync(join(MIGRATIONS_DIR, file), "utf8"))) {
-        await client.execute(statement);
-      }
-      await client.execute({
-        sql: "INSERT INTO __powlshaw_migrations (filename, applied_at) VALUES (?, ?)",
-        args: [file, NOW],
-      });
-    }
+    // Single atomic entry point shared with migrate(), db:fk-check and tests.
+    await migrate(client, MIGRATIONS_DIR);
 
     const password = process.env["POWLSHAW_SEED_PASSWORD"] ?? "powlshaw-local-dev";
     await client.execute({

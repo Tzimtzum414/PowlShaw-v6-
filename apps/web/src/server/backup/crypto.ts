@@ -12,7 +12,23 @@ import {
   type KeyObject,
 } from "node:crypto";
 
-/** Minimal pure-Node implementation of the age v1 file format (X25519 recipient). */
+/**
+ * Pure-Node implementation of the standard age v1 file format (X25519
+ * recipient, no armor, no passphrase), interoperable with the reference
+ * implementation:
+ *
+ *   age-encryption.org/v1
+ *   -> X25519 <unpadded base64 ephemeral share>
+ *   <unpadded base64 ChaCha20-Poly1305 wrapped file key>
+ *   --- <unpadded base64 header HMAC>
+ *   <16-byte payload nonce><STREAM chunks>
+ *
+ * Stanza key   = HKDF-SHA256(X25519(ephemeral, recipient), share||recipient, "age-encryption.org/v1/X25519")
+ * File key     = 16 random bytes, wrapped with ChaCha20-Poly1305 and an all-zero 12-byte nonce
+ * Header MAC   = HMAC-SHA256(HKDF-SHA256(fileKey, "", "header"), header-without-MAC)
+ * Payload key  = HKDF-SHA256(fileKey, payloadNonce, "payload")
+ * STREAM nonce = 11-byte big-endian counter || 0x01 on the last chunk
+ */
 const AGE_INTRO = "age-encryption.org/v1";
 const CHUNK_SIZE = 64 * 1024;
 const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -127,8 +143,17 @@ function rawPrivate(key: KeyObject): Buffer {
   return Buffer.from(der).subarray(-32);
 }
 
-function hkdf(ikm: Buffer, info: string): Buffer {
-  return Buffer.from(hkdfSync("sha256", ikm, Buffer.alloc(0), Buffer.from(info, "utf8"), 32));
+function hkdf(ikm: Buffer, salt: Buffer, info: string): Buffer {
+  return Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from(info, "utf8"), 32));
+}
+
+/** age uses RFC 4648 base64 without padding everywhere in the header. */
+function b64(bytes: Buffer): string {
+  return bytes.toString("base64").replace(/=+$/, "");
+}
+
+function b64decode(value: string): Buffer {
+  return Buffer.from(value, "base64");
 }
 
 function seal(key: Buffer, nonce: Buffer, plaintext: Buffer): Buffer {
@@ -146,6 +171,7 @@ function open(key: Buffer, nonce: Buffer, sealed: Buffer): Buffer {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
+/** 11-byte big-endian counter in bytes 0..10, last-chunk flag in byte 11. */
 function streamNonce(counter: bigint, last: boolean): Buffer {
   const nonce = Buffer.alloc(12);
   let value = counter;
@@ -211,65 +237,101 @@ export function normalizeAgeIdentity(input: string): string {
   throw new Error("no AGE-SECRET-KEY identity found");
 }
 
+function wrapFileKey(
+  fileKey: Buffer,
+  shared: Buffer,
+  ephemeralShare: Buffer,
+  recipientRaw: Buffer,
+): Buffer {
+  const salt = Buffer.concat([ephemeralShare, recipientRaw]);
+  const wrapKey = hkdf(shared, salt, "age-encryption.org/v1/X25519");
+  return seal(wrapKey, Buffer.alloc(12), fileKey);
+}
+
 export function ageEncrypt(plaintext: Uint8Array, recipient: string): Buffer {
   const recipientRaw = decodeRecipient(recipient);
   const ephemeral = generateKeyPairSync("x25519");
+  const share = rawPublic(ephemeral.publicKey);
   const shared = diffieHellman({
     privateKey: ephemeral.privateKey,
     publicKey: publicKeyFromRaw(recipientRaw),
   });
   const fileKey = randomBytes(16);
-  const wrapKey = hkdf(shared, "age-encryption.org/v1/X25519");
-  const wrapped = seal(wrapKey, Buffer.alloc(12), fileKey);
-  const stanza =
-    "-> X25519 " +
-    rawPublic(ephemeral.publicKey).toString("base64") +
-    "\n" +
-    wrapped.toString("base64") +
-    "\n";
-  const headerNoMac = Buffer.from(AGE_INTRO + "\n" + stanza + "---", "utf8");
-  const headerKey = hkdf(fileKey, "header");
-  const mac = createHmac("sha256", headerKey).update(headerNoMac).digest();
-  const header = Buffer.concat([
-    headerNoMac,
-    Buffer.from(" " + mac.toString("base64") + "\n", "utf8"),
-  ]);
-  const payloadKey = hkdf(fileKey, "payload");
-  return Buffer.concat([header, streamEncrypt(payloadKey, Buffer.from(plaintext))]);
+  const wrapped = wrapFileKey(fileKey, shared, share, recipientRaw);
+  const stanza = `-> X25519 ${b64(share)}\n${b64(wrapped)}\n`;
+  const headerNoMac = Buffer.from(`${AGE_INTRO}\n${stanza}---`, "utf8");
+  const mac = createHmac("sha256", hkdf(fileKey, Buffer.alloc(0), "header"))
+    .update(headerNoMac)
+    .digest();
+  const header = Buffer.concat([headerNoMac, Buffer.from(` ${b64(mac)}\n`, "utf8")]);
+  const payloadNonce = randomBytes(16);
+  const payloadKey = hkdf(fileKey, payloadNonce, "payload");
+  return Buffer.concat([header, payloadNonce, streamEncrypt(payloadKey, Buffer.from(plaintext))]);
+}
+
+interface Stanza {
+  args: string[];
+  body: Buffer;
+}
+
+function parseStanzas(text: string): Stanza[] {
+  const stanzas: Stanza[] = [];
+  let current: { args: string[]; lines: Buffer[] } | null = null;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("-> ")) {
+      if (current) stanzas.push({ args: current.args, body: Buffer.concat(current.lines) });
+      current = { args: line.slice(3).split(" "), lines: [] };
+    } else if (current && line.length > 0) {
+      current.lines.push(b64decode(line));
+    }
+  }
+  if (current) stanzas.push({ args: current.args, body: Buffer.concat(current.lines) });
+  return stanzas;
 }
 
 export function ageDecrypt(ciphertext: Uint8Array, identity: string): Buffer {
   const bytes = Buffer.from(ciphertext);
-  const intro = Buffer.from(AGE_INTRO + "\n", "utf8");
+  const intro = Buffer.from(`${AGE_INTRO}\n`, "utf8");
   if (!bytes.subarray(0, intro.length).equals(intro)) throw new Error("not an age v1 file");
   const marker = bytes.indexOf(Buffer.from("--- "), intro.length);
   if (marker < 0) throw new Error("age header is truncated");
   const macLineEnd = bytes.indexOf(10, marker);
   if (macLineEnd < 0) throw new Error("age header is truncated");
   const headerNoMac = bytes.subarray(0, marker + 3);
-  const mac = Buffer.from(bytes.subarray(marker + 4, macLineEnd).toString("utf8"), "base64");
-
-  const stanzaText = bytes.subarray(intro.length, marker).toString("utf8");
-  const lines = stanzaText.split("\n").filter((line) => line.length > 0);
-  if (lines.length !== 2) throw new Error("unsupported age header");
-  const args = lines[0]!.split(" ");
-  if (args[0] !== "->" || args[1] !== "X25519" || args.length !== 3) {
-    throw new Error("unsupported age stanza");
-  }
-  const ephemeral = Buffer.from(args[2]!, "base64");
-  const wrapped = Buffer.from(lines[1]!, "base64");
+  const mac = b64decode(bytes.subarray(marker + 4, macLineEnd).toString("utf8"));
+  const stanzas = parseStanzas(bytes.subarray(intro.length, marker).toString("utf8"));
 
   const secret = decodeIdentity(normalizeAgeIdentity(identity));
-  const shared = diffieHellman({
-    privateKey: privateKeyFromRaw(secret),
-    publicKey: publicKeyFromRaw(ephemeral),
-  });
-  const wrapKey = hkdf(shared, "age-encryption.org/v1/X25519");
-  const fileKey = open(wrapKey, Buffer.alloc(12), wrapped);
+  const privateKey = privateKeyFromRaw(secret);
+  const recipientRaw = rawPublic(createPublicKey(privateKey));
 
-  const expectedMac = createHmac("sha256", hkdf(fileKey, "header")).update(headerNoMac).digest();
+  let fileKey: Buffer | null = null;
+  for (const stanza of stanzas) {
+    if (stanza.args.length !== 2 || stanza.args[0] !== "X25519") continue;
+    const share = b64decode(stanza.args[1]!);
+    if (share.length !== 32 || stanza.body.length !== 32) continue;
+    const shared = diffieHellman({ privateKey, publicKey: publicKeyFromRaw(share) });
+    const wrapKey = hkdf(
+      shared,
+      Buffer.concat([share, recipientRaw]),
+      "age-encryption.org/v1/X25519",
+    );
+    try {
+      fileKey = open(wrapKey, Buffer.alloc(12), stanza.body);
+      break;
+    } catch {
+      // Try the next X25519 stanza.
+    }
+  }
+  if (fileKey === null) throw new Error("no X25519 stanza matched the identity");
+
+  const expectedMac = createHmac("sha256", hkdf(fileKey, Buffer.alloc(0), "header"))
+    .update(headerNoMac)
+    .digest();
   if (mac.length !== expectedMac.length || !timingSafeEqual(mac, expectedMac)) {
     throw new Error("age header MAC mismatch");
   }
-  return streamDecrypt(hkdf(fileKey, "payload"), bytes.subarray(macLineEnd + 1));
+  const rest = bytes.subarray(macLineEnd + 1);
+  if (rest.length < 16) throw new Error("age payload is truncated");
+  return streamDecrypt(hkdf(fileKey, rest.subarray(0, 16), "payload"), rest.subarray(16));
 }

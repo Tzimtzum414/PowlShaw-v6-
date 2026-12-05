@@ -28,3 +28,12 @@ export function resolveV6StaticRedirect(pathname: string, search: string): strin
 export function isRetiredLabSubpath(pathname: string): boolean {
   return pathname.startsWith("/lab/");
 }
+
+/**
+ * D73: the lore media endpoints were removed with the deferred lab stack.
+ * Only the exact prefix and its children retire — `/api/media/lorex` stays a
+ * normal (unmatched) app route instead of silently widening the 404 surface.
+ */
+export function isRetiredLoreMediaPath(pathname: string): boolean {
+  return pathname === "/api/media/lore" || pathname.startsWith("/api/media/lore/");
+}

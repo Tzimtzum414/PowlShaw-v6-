@@ -32,7 +32,7 @@ export async function claimUploadJob(
            WHERE id = ?
              AND attempt_count < ?
              AND (status = 'pending_upload'
-                  OR (status = 'processing' AND processing_started_at < ?))
+                  OR (status = 'processing' AND processing_started_at <= ?))
            RETURNING attempt_count`,
     args: [iso, iso, jobId, MAX_UPLOAD_ATTEMPTS, cutoff],
   });
@@ -52,13 +52,17 @@ export async function claimUploadJob(
     const exhausted = Number(job["attempt_count"]) >= MAX_UPLOAD_ATTEMPTS;
     if (expired && exhausted) {
       // Terminal, not merely busy: no worker may ever take this job over again.
-      await client.execute({
+      // The same statement re-checks the fence token and the expiry condition, so
+      // a concurrent renewal after the SELECT can never be marked failed.
+      const terminal = await client.execute({
         sql: `UPDATE upload_jobs
                  SET status = 'failed', error_message = 'attempts_exhausted', updated_at = ?
-               WHERE id = ? AND status = 'processing' AND attempt_count >= ?`,
-        args: [iso, jobId, MAX_UPLOAD_ATTEMPTS],
+               WHERE id = ? AND status = 'processing' AND attempt_count = ?
+                 AND processing_started_at <= ?`,
+        args: [iso, jobId, MAX_UPLOAD_ATTEMPTS, cutoff],
       });
-      return { claimed: false, reason: "attempts_exhausted" };
+      if (terminal.rowsAffected === 1) return { claimed: false, reason: "attempts_exhausted" };
+      return { claimed: false, reason: "lease_active" };
     }
     return { claimed: false, reason: "lease_active" };
   }

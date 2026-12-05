@@ -671,3 +671,149 @@ describe("brightness measurement (Rec.709)", () => {
     expect(processed.bytes.byteLength).toBeGreaterThan(0);
   });
 });
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, "utf8");
+    const crc = crc32(entry.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(entry.data.byteLength, 18);
+    local.writeUInt32LE(entry.data.byteLength, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, Buffer.from(entry.data));
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(entry.data.byteLength, 20);
+    central.writeUInt32LE(entry.data.byteLength, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += 30 + name.length + entry.data.byteLength;
+  }
+  const centralBuffer = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuffer.byteLength, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return new Uint8Array(Buffer.concat([...locals, centralBuffer, eocd]));
+}
+
+function sampleEpub(): Uint8Array {
+  const enc = (value: string) => new TextEncoder().encode(value);
+  return buildStoredZip([
+    { name: "mimetype", data: enc("application/epub+zip") },
+    {
+      name: "META-INF/container.xml",
+      data: enc(
+        '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+      ),
+    },
+    {
+      name: "OEBPS/content.opf",
+      data: enc(
+        '<?xml version="1.0"?><package><manifest>' +
+          '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' +
+          '<item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>' +
+          '<item id="pic" href="pic.png" media-type="image/png"/>' +
+          '</manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>',
+      ),
+    },
+    {
+      name: "OEBPS/ch1.xhtml",
+      data: enc(
+        "<html><head><title>一</title></head><body><h1>第一章</h1><p>你好 world</p>" +
+          '<script>alert(1)</script><img src="pic.png" alt="图"/></body></html>',
+      ),
+    },
+    { name: "OEBPS/ch2.xhtml", data: enc("<html><body><h2>第二章</h2><p>继续</p></body></html>") },
+    { name: "OEBPS/pic.png", data: pngBytes() },
+  ]);
+}
+
+describe("processUploadJob reading book (07 §4 R2)", () => {
+  let handle: DatabaseHandle;
+  let root: string;
+  let storage: LocalStorageProvider;
+  beforeAll(async () => {
+    handle = await createMemoryDatabase();
+    await migrate(handle.client);
+    await handle.client.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, status, created_at) VALUES ('u-admin','admin','x','admin','active','2026-01-01T00:00:00.000Z')",
+    });
+    await handle.client.execute({
+      sql: `INSERT INTO reading_books
+              (id, slug, title, book_author, copyright_basis, uploaded_by_id, created_at)
+            VALUES ('rb1','book-1','书','作者','club_internal_study','u-admin','2026-01-01T00:00:00.000Z')`,
+    });
+    root = await mkdtemp(join(tmpdir(), "powlshaw-epub-"));
+    storage = new LocalStorageProvider(root, "test-secret");
+  });
+  afterAll(async () => {
+    handle.client.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("splits chapters, indexes illustrations, and never stores the package", async () => {
+    const bytes = sampleEpub();
+    const job = await createUploadJob(handle.client, {
+      uploaderUserId: "u-admin",
+      purpose: "reading_book",
+      targetEntityId: "rb1",
+      expectedMime: "application/epub+zip",
+      declaredBytes: bytes.byteLength,
+    });
+    await storage.putObject("staging", job.stagingKey, bytes, {
+      contentType: "application/epub+zip",
+    });
+    const outcome = await processUploadJob(job.jobId, { client: handle.client, storage });
+    expect(outcome.status).toBe("committed");
+
+    const chapters = await handle.client.execute({
+      sql: "SELECT * FROM reading_chapters WHERE book_id = 'rb1' ORDER BY chapter_index",
+    });
+    expect(chapters.rows.length).toBe(2);
+    expect(chapters.rows[0]?.["title"]).toBe("第一章");
+    const html = String(chapters.rows[0]?.["sanitized_html"]);
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain('src="pic.png"');
+    expect(html).toMatch(/src="\/api\/private\/media\/books\/rb1\/[0-9a-f-]{36}\.webp"/);
+    expect(Number(chapters.rows[0]?.["word_count"])).toBeGreaterThan(0);
+
+    const assets = await handle.client.execute({
+      sql: "SELECT * FROM media_assets WHERE owner_type = 'reading_book' AND owner_id = 'rb1'",
+    });
+    expect(assets.rows.length).toBe(1);
+    expect(assets.rows[0]?.["chapter_index"]).toBe(1);
+    expect(assets.rows[0]?.["scope"]).toBe("published");
+    expect(assets.rows[0]?.["mime_type"]).toBe("image/webp");
+    expect(assets.rows.some((row) => String(row["mime_type"]).includes("epub"))).toBe(false);
+
+    const book = await handle.client.execute({
+      sql: "SELECT total_chapters FROM reading_books WHERE id = 'rb1'",
+    });
+    expect(book.rows[0]?.["total_chapters"]).toBe(2);
+    expect(await storage.getObject("staging", job.stagingKey)).toBeNull();
+  });
+});

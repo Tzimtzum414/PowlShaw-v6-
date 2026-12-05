@@ -267,13 +267,53 @@ export async function collectMedia(
   return { entries, files };
 }
 
+/** Object source used by the daily job: production must read the R2 media bucket. */
+export interface MediaSource {
+  get(storageKey: string): Promise<Uint8Array | null>;
+}
+
 export interface WriteBundleInput {
   client: LibsqlClient;
   bundleDir: string;
-  mediaDir: string;
+  /** Local development fallback. Ignored when mediaSource is provided. */
+  mediaDir?: string;
+  /** Authoritative source for the DB snapshot's media_assets rows. */
+  mediaSource?: MediaSource;
   dateKey?: string;
   now?: Date;
   casHmacKey?: string;
+}
+
+interface ExpectedMedia {
+  storageKey: string;
+  sha256: string;
+  bytes: number;
+}
+
+/**
+ * 01 §R8 — the backup must read exactly the media rows the database snapshot
+ * references. A missing object is a backup failure, never an empty media set.
+ */
+function expectedMediaFromDump(dump: DatabaseDump): ExpectedMedia[] {
+  const rows = dump.tables.find((table) => table.name === "media_assets")?.rows ?? [];
+  const expected = new Map<string, ExpectedMedia>();
+  for (const row of rows) {
+    const rawKey = row["storage_key"];
+    if (typeof rawKey !== "string" || rawKey.length === 0) continue;
+    if (String(row["status"] ?? "active") === "deleted") continue;
+    const storageKey = assertSafeKey(rawKey);
+    const sha256 = String(row["sha256"] ?? "");
+    const bytes = Number(row["byte_size"] ?? 0);
+    if (!/^[0-9a-f]{64}$/u.test(sha256) || !Number.isSafeInteger(bytes) || bytes <= 0) {
+      throw new Error(`media_assets row for ${storageKey} has no verifiable checksum`);
+    }
+    const prior = expected.get(storageKey);
+    if (prior && (prior.sha256 !== sha256 || prior.bytes !== bytes)) {
+      throw new Error(`conflicting media_assets rows for ${storageKey}`);
+    }
+    if (!prior) expected.set(storageKey, { storageKey, sha256, bytes });
+  }
+  return [...expected.values()];
 }
 
 export interface WriteBundleResult {
@@ -299,15 +339,47 @@ export async function writeDisasterBundle(input: WriteBundleInput): Promise<Writ
   await writeFile(databasePath, databaseBytes);
   const databaseSha256 = sha256Hex(new Uint8Array(databaseBytes));
 
-  const { entries, files } = await collectMedia(
-    input.mediaDir,
-    input.casHmacKey ?? devCasHmacKey(),
-  );
+  const hmacKey = input.casHmacKey ?? devCasHmacKey();
   const mediaRoot = join(bundleDir, "media");
-  for (const file of files) {
-    const target = join(mediaRoot, file.storageKey);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, new Uint8Array(await readFile(file.path)));
+  let entries: MediaEntry[];
+  if (input.mediaSource) {
+    entries = [];
+    const missing: string[] = [];
+    for (const item of expectedMediaFromDump(dump)) {
+      const bytes = await input.mediaSource.get(item.storageKey);
+      if (!bytes) {
+        missing.push(item.storageKey);
+        continue;
+      }
+      if (bytes.byteLength !== item.bytes || sha256Hex(bytes) !== item.sha256) {
+        throw new Error(`media checksum mismatch for ${item.storageKey}`);
+      }
+      const target = join(mediaRoot, item.storageKey);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, bytes);
+      entries.push({
+        storageKey: item.storageKey,
+        sha256: item.sha256,
+        bytes: item.bytes,
+        casKey: casObjectKey(item.sha256, hmacKey),
+      });
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `media objects missing from backup source (${missing.length}): ${missing.slice(0, 5).join(", ")}`,
+      );
+    }
+  } else {
+    if (!input.mediaDir) {
+      throw new Error("writeDisasterBundle requires mediaDir or mediaSource");
+    }
+    const collected = await collectMedia(input.mediaDir, hmacKey);
+    entries = collected.entries;
+    for (const file of collected.files) {
+      const target = join(mediaRoot, file.storageKey);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, new Uint8Array(await readFile(file.path)));
+    }
   }
 
   const manifest: DisasterManifest = {
@@ -370,6 +442,18 @@ export async function materializeCasPool(
   }
   let bytesTotal = 0;
   for (const [fileName, source] of sources) {
+    const target = join(casDir, fileName);
+    // Content-addressed and immutable: an object already in the pool is the
+    // same plaintext, so the daily job never re-encrypts the whole corpus.
+    try {
+      const existing = await stat(target);
+      if (existing.isFile() && existing.size > 0) {
+        bytesTotal += existing.size;
+        continue;
+      }
+    } catch {
+      // Missing or unreadable: seal a fresh object below.
+    }
     const plaintext = new Uint8Array(
       await readFile(join(bundleDir, "media", assertSafeKey(source.storageKey))),
     );
@@ -377,7 +461,7 @@ export async function materializeCasPool(
       throw new Error(`media checksum mismatch while sealing ${source.storageKey}`);
     }
     const sealed = ageEncrypt(plaintext, input.recipient);
-    await writeFile(join(casDir, fileName), sealed);
+    await writeFile(target, sealed);
     bytesTotal += sealed.byteLength;
   }
   return { objects: sources.size, bytes: bytesTotal };
@@ -624,17 +708,6 @@ export async function verifyDailyBackup(input: {
       manifest,
     };
   }
-  if (manifest.tables.length !== TABLE_NAMES.length) {
-    return {
-      ok: false,
-      reason: "manifest_table_count",
-      artifactKey,
-      manifestKey,
-      artifactSha256: null,
-      manifest,
-    };
-  }
-
   // A manifest that does not name a concrete artifact proves nothing about
   // the backup, so the gate refuses instead of synthesising a key.
   if (!manifest.artifact || manifest.artifact.bytes <= 0 || !manifest.artifact.sha256) {
@@ -647,6 +720,150 @@ export async function verifyDailyBackup(input: {
       manifest,
     };
   }
+  if (manifest.dateKey !== input.dateKey) {
+    return {
+      ok: false,
+      reason: "manifest_date_mismatch",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  const createdAt = new Date(manifest.createdAt);
+  if (Number.isNaN(createdAt.getTime()) || backupDateKey(createdAt) !== manifest.dateKey) {
+    return {
+      ok: false,
+      reason: "manifest_created_at",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  if (!Array.isArray(manifest.tables) || manifest.tables.length !== TABLE_NAMES.length) {
+    return {
+      ok: false,
+      reason: "manifest_tables",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  const tableNames = new Set<string>();
+  for (const table of manifest.tables) {
+    if (
+      !TABLE_SET.has(table.name) ||
+      tableNames.has(table.name) ||
+      !Number.isInteger(table.rows) ||
+      table.rows < 0
+    ) {
+      return {
+        ok: false,
+        reason: "manifest_tables",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    tableNames.add(table.name);
+  }
+  if (tableNames.size !== TABLE_SET.size) {
+    return {
+      ok: false,
+      reason: "manifest_tables",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  if (!Array.isArray(manifest.media)) {
+    return {
+      ok: false,
+      reason: "manifest_media_invalid",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  // Every media row in the snapshot must name a distinct, readable CAS
+  // ciphertext: a manifest that omits media cannot authorise deletion.
+  const seenCas = new Map<string, string>();
+  const seenMediaKeys = new Set<string>();
+  for (const entry of manifest.media) {
+    if (
+      !entry ||
+      typeof entry.storageKey !== "string" ||
+      !/^[0-9a-f]{64}$/u.test(String(entry.sha256)) ||
+      !Number.isSafeInteger(entry.bytes) ||
+      entry.bytes <= 0
+    ) {
+      return {
+        ok: false,
+        reason: "manifest_media_invalid",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    let safeKey: string;
+    try {
+      safeKey = assertSafeKey(entry.storageKey);
+      casFileName(entry.casKey);
+    } catch {
+      return {
+        ok: false,
+        reason: "manifest_media_invalid",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    if (seenMediaKeys.has(safeKey)) {
+      return {
+        ok: false,
+        reason: "manifest_media_duplicate",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    seenMediaKeys.add(safeKey);
+    const priorSha = seenCas.get(entry.casKey);
+    if (priorSha !== undefined) {
+      if (priorSha !== entry.sha256) {
+        return {
+          ok: false,
+          reason: "manifest_media_collision",
+          artifactKey,
+          manifestKey,
+          artifactSha256: null,
+          manifest,
+        };
+      }
+      continue;
+    }
+    const casHead = await input.provider.headObject("backups", entry.casKey);
+    if (!casHead || casHead.byteSize <= 0) {
+      return {
+        ok: false,
+        reason: "cas_missing",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    seenCas.set(entry.casKey, entry.sha256);
+  }
+
   const key = manifest.artifact.name.length > 0 ? manifest.artifact.name : artifactKey;
   const head = await input.provider.headObject("backups", key);
   if (!head || head.byteSize <= 0) {

@@ -57,19 +57,23 @@ jobs:
           RCLONE_CONFIG_R2BACKUPS_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           RCLONE_CONFIG_R2BACKUPS_ACL: private
         run: |
-          rclone copyto ".local-backups/bundles/$DATE_KEY/manifest.json" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/manifest-$DATE_KEY.json"
+          # Publish order matters: the cleanup gate only trusts a manifest that
+          # arrives after the artifact and every referenced CAS ciphertext.
           shopt -s nullglob
-          artifacts=(.local-backups/disaster-$DATE_KEY.tar.*)
+          artifacts=(.local-backups/bundles/disaster-$DATE_KEY.tar.*)
           test "${#artifacts[@]}" -gt 0
           for artifact in "${artifacts[@]}"; do
             rclone copyto "$artifact" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/$(basename "$artifact")"
           done
-          # The CLI materializes cas/<hmac>.age next to the date bundles. Content-addressed
-          # names and --immutable make this an incremental upload of only new objects.
+          # Content-addressed names and --immutable make this an incremental
+          # upload of only new objects; daily runs never re-upload the pool.
           CAS_DIR=".local-backups/bundles/cas"
           test -d "$CAS_DIR"
           rclone copy "$CAS_DIR" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/cas" \
             --immutable --checksum --retries 5 --low-level-retries 10
+          MANIFEST=".local-backups/bundles/$DATE_KEY/manifest.json"
+          test -s "$MANIFEST"
+          rclone copyto "$MANIFEST" "r2backups:${{ secrets.R2_BUCKET_BACKUPS }}/manifest-$DATE_KEY.json"
 
   cleanup:
     needs: backup

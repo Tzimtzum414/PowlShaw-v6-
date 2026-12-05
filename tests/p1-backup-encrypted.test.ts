@@ -11,7 +11,14 @@ import {
   unpackTar,
   writeEncryptedArtifact,
 } from "../apps/web/src/server/backup/archive";
-import { verifyDailyBackup } from "../apps/web/src/server/backup/bundle";
+import {
+  materializeCasPool,
+  verifyDailyBackup,
+  writeDisasterBundle,
+  type DisasterManifest,
+} from "../apps/web/src/server/backup/bundle";
+import { createMemoryDatabase, migrate } from "../packages/db/src/index.js";
+import { TABLE_NAMES } from "@powlshaw/contracts";
 import { LocalStorageProvider } from "../apps/web/src/server/storage/local-storage";
 
 const roots: string[] = [];
@@ -352,5 +359,137 @@ describe("cleanup gate rejects a manifest that records no artifact", () => {
     const result = await verifyDailyBackup({ provider, dateKey: "20261203" });
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("artifact_not_recorded");
+  });
+});
+
+describe("cleanup gate integrity checks", () => {
+  async function providerFor(manifest: Record<string, unknown>): Promise<LocalStorageProvider> {
+    const storageDir = await dir("powlshaw-gate-");
+    const provider = new LocalStorageProvider(storageDir);
+    await provider.putObject(
+      "backups",
+      "manifest-20261203.json",
+      new Uint8Array(Buffer.from(JSON.stringify(manifest))),
+      { contentType: "application/json" },
+    );
+    return provider;
+  }
+
+  const baseManifest = () => ({
+    format: "powlshaw-disaster-manifest",
+    formatVersion: 1,
+    dateKey: "20261203",
+    createdAt: "2026-12-03T00:00:00.000Z",
+    databaseSha256: "0".repeat(64),
+    databaseBytes: 10,
+    tables: TABLE_NAMES.map((name) => ({ name, rows: 0 })),
+    media: [],
+    artifact: {
+      name: "disaster-20261203.tar.zst.age",
+      sha256: "a".repeat(64),
+      bytes: 10,
+      codec: "zstd",
+      encrypted: true,
+    },
+  });
+
+  it("rejects a manifest stamped with another date", async () => {
+    const manifest = { ...baseManifest(), dateKey: "20261202" };
+    const result = await verifyDailyBackup({
+      provider: await providerFor(manifest),
+      dateKey: "20261203",
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("manifest_date_mismatch");
+  });
+
+  it("rejects a manifest whose table set drifted", async () => {
+    const manifest = { ...baseManifest(), tables: [{ name: "works", rows: 1 }] };
+    const result = await verifyDailyBackup({
+      provider: await providerFor(manifest),
+      dateKey: "20261203",
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("manifest_tables");
+  });
+
+  it("rejects a manifest whose media CAS object is absent", async () => {
+    const manifest = {
+      ...baseManifest(),
+      media: [
+        {
+          storageKey: "works/w1/pic.png",
+          sha256: "c".repeat(64),
+          bytes: 4,
+          casKey: "cas/" + "d".repeat(64) + ".age",
+        },
+      ],
+    };
+    const result = await verifyDailyBackup({
+      provider: await providerFor(manifest),
+      dateKey: "20261203",
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("cas_missing");
+  });
+});
+
+describe("disaster bundle draws media from the database snapshot", () => {
+  it("fetches only referenced keys, fails closed on a missing object, and reuses CAS", async () => {
+    const handle = await createMemoryDatabase();
+    await migrate(handle.client);
+    await handle.client.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, status, created_at) VALUES ('u1','u-1','x','member','active','2026-01-01T00:00:00.000Z')",
+    });
+    const mediaBytes = new Uint8Array(Buffer.from([9, 8, 7, 6]));
+    const sha = createHash("sha256").update(mediaBytes).digest("hex");
+    await handle.client.execute({
+      sql: "INSERT INTO media_assets (id, owner_type, owner_id, file_name, storage_key, mime_type, byte_size, sha256, status, created_at, updated_at) VALUES ('m1','work','w1','pic.png','works/w1/pic.png','image/png',4,?,'active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+      args: [sha],
+    });
+    const bundleDir = await dir("powlshaw-bundle-src-");
+    const requested: string[] = [];
+    const source = {
+      get: async (storageKey: string) => {
+        requested.push(storageKey);
+        return storageKey === "works/w1/pic.png" ? mediaBytes : null;
+      },
+    };
+    const written = await writeDisasterBundle({
+      client: handle.client,
+      bundleDir,
+      dateKey: "20261203",
+      mediaSource: source,
+    });
+    expect(written.manifest.media.length).toBe(1);
+    expect(requested).toEqual(["works/w1/pic.png"]);
+    expect(new Uint8Array(await readFile(join(bundleDir, "media", "works/w1/pic.png")))).toEqual(
+      mediaBytes,
+    );
+
+    const manifest = JSON.parse(
+      await readFile(join(bundleDir, "manifest.json"), "utf8"),
+    ) as DisasterManifest;
+    const casDir = join(bundleDir, "..", "cas");
+    const { recipient } = generateAgeIdentity();
+    const one = await materializeCasPool({ bundleDir, casDir, manifest, recipient });
+    expect(one.objects).toBe(1);
+    const casName = manifest.media[0]!.casKey.slice("cas/".length);
+    const target = join(casDir, casName);
+    const before = await stat(target);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const two = await materializeCasPool({ bundleDir, casDir, manifest, recipient });
+    expect(two.objects).toBe(1);
+    expect((await stat(target)).mtimeMs).toBe(before.mtimeMs);
+
+    await expect(
+      writeDisasterBundle({
+        client: handle.client,
+        bundleDir: join(bundleDir, "missing"),
+        dateKey: "20261203",
+        mediaSource: { get: async () => null },
+      }),
+    ).rejects.toThrow(/media objects missing/);
+    handle.client.close();
   });
 });

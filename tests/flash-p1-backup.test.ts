@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -114,6 +114,22 @@ async function publishBackup(
   await provider.putObject("backups", artifactName, new Uint8Array(artifact), {
     contentType: "application/octet-stream",
   });
+  // The cleanup gate must see every CAS ciphertext the manifest references.
+  const casDir = join(bundleDir, "cas-pool");
+  await materializeCasPool({
+    bundleDir,
+    casDir,
+    manifest,
+    recipient: generateAgeIdentity().recipient,
+  });
+  for (const name of await readdir(casDir)) {
+    await provider.putObject(
+      "backups",
+      `cas/${name}`,
+      new Uint8Array(await readFile(join(casDir, name))),
+      { contentType: "application/octet-stream" },
+    );
+  }
 }
 
 describe("disaster bundle roundtrip", () => {

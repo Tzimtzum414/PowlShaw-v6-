@@ -4,13 +4,14 @@
  * Run with: node scripts/db-fk-check.mjs [--url <libsql-url>] [--keep] [--print-temp-dir]
  */
 import { createClient, type Client } from "@libsql/client";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 import vm from "node:vm";
+import { migrate } from "../migrate.ts";
 
 export const EXPECTED_TABLES = [
   "action_rate_limits",
@@ -66,7 +67,6 @@ export const EXPECTED_TABLES = [
 ] as const;
 
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
-const BREAKPOINT = "--> statement-breakpoint";
 
 /** Backoff between removal attempts while Windows still holds the database file open. */
 const REMOVAL_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1200, 1600] as const;
@@ -75,13 +75,6 @@ interface CheckReport {
   tables: string[];
   foreignKeyViolations: number;
   integrity: string;
-}
-
-function splitStatements(sql: string): string[] {
-  return sql
-    .split(BREAKPOINT)
-    .map((chunk) => chunk.trim())
-    .filter((chunk) => chunk.length > 0);
 }
 
 /**
@@ -116,12 +109,8 @@ export async function applyMigrations(url: string, dir = MIGRATIONS_DIR): Promis
     const files = readdirSync(dir)
       .filter((name) => name.endsWith(".sql"))
       .sort();
-    for (const file of files) {
-      for (const statement of splitStatements(readFileSync(join(dir, file), "utf8"))) {
-        await client.execute(statement);
-      }
-    }
-    await client.execute("PRAGMA foreign_keys = ON");
+    // Atomic, FK-safe and ledger-tracked — identical to production migrate().
+    await migrate(client, dir);
     return files;
   } finally {
     closeClient(client);

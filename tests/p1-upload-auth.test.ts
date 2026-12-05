@@ -97,10 +97,10 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
     ).toEqual({ ok: true });
   });
 
-  it("binds reading_book uploads to the uploader", async () => {
+  it("reserves reading_book uploads to admins (07 §4 R2)", async () => {
     expect(
       await authorizeUploadTarget(handle.client, actor("u-author"), "reading_book", "rb1"),
-    ).toEqual({ ok: true });
+    ).toEqual({ ok: false, reason: "forbidden" });
     expect(
       await authorizeUploadTarget(handle.client, actor("u-other"), "reading_book", "rb1"),
     ).toEqual({
@@ -112,10 +112,10 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
     ).toEqual({ ok: true });
   });
 
-  it("binds review workbooks to event judges and staff", async () => {
+  it("reserves review workbooks to curators and admins (06 §4 R2)", async () => {
     expect(
       await authorizeUploadTarget(handle.client, actor("u-other"), "reviews_xlsx", "e1"),
-    ).toEqual({ ok: true });
+    ).toEqual({ ok: false, reason: "forbidden" });
     expect(
       await authorizeUploadTarget(handle.client, actor("u-author"), "reviews_xlsx", "e1"),
     ).toEqual({

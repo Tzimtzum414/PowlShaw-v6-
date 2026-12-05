@@ -1,7 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDatabase } from "../../../packages/db/src/client";
 import { evaluateGate, type ProxyActor, type ProxyDecision } from "./server/proxy/gate";
-import { isRetiredLabSubpath, resolveV6StaticRedirect } from "./server/proxy/v6-redirects";
+import {
+  isRetiredLabSubpath,
+  isRetiredLoreMediaPath,
+  resolveV6StaticRedirect,
+} from "./server/proxy/v6-redirects";
 import {
   INTERNAL_REWRITE_HEADER,
   INTERNAL_USER_HEADER,
@@ -95,7 +99,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     response.headers.set("x-ps-gate", "1");
     return response;
   }
-  if (isRetiredLabSubpath(pathname)) {
+  if (isRetiredLabSubpath(pathname) || isRetiredLoreMediaPath(pathname)) {
     return plain(404, { "x-ps-gate": "1", "cache-control": "private, no-store" });
   }
   // D73: the lore teaser never existed in V6 and must stay unreachable without touching the DB.

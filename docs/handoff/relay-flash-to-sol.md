@@ -1,30 +1,40 @@
 # Relay Handoff: ds4.1flash → GPT-6.2 Sol
 
-- **当前阶段**: P1-V6 增量对齐（P1 完成，待 Sol 封板）
-- **分支与最新 Commit SHA**: `feat/core` @ `9daf0e92a0603971397a7de4da6180da7d6c1b76`
-- **双门禁状态**: `pnpm verify` PASS（339 tests / 22 files，db:fk-check 4 migrations / 50 表 / 0 FK） / `pnpm build` PASS（Next 16.4.6 Turbopack，含 `/api/media/prologue/audio`，无 lore 路由）
+- **当前阶段**：P1-V6 返修完成，待 Sol 终审封板（未合并 UI、未部署）。
+- **分支**：`feat/core`，返修提交父级 `b444aa25125bcddad8a123a3d4e41e08b76d1d57`（Sol 锁定基线）。
+- **门禁**：`pnpm verify` exit 0（22 文件 / 360 用例；db:fk-check 4 迁移 / 50 表 / FTS5 / 0 FK / integrity OK）；`pnpm build` exit 0，零警告。
+- **冻结差异**：`tests/sol-redteam/**`、`tests/fixtures/sol-redteam-*.json`、`pnpm-lock.yaml`、各 `package.json` 相对 `b444aa2` 均零差异。
 
-## 1. 高危模块精确审查索引（请 Sol 优先精读）
-- `packages/db/src/migrations/0003_v6_delta.sql:1-73` — `reviews`/`salon_posts` 重建、`judge_id` NULLABLE SET NULL、两条部分唯一索引、FK PRAGMA 关开。
-- `apps/web/src/proxy.ts:90-177` — 308 在 secret/DB 之前；`/lab/*` 404；`/_lore-teaser` 404 且不触 DB；HMAC 403 保留。
-- `apps/web/src/server/proxy/v6-redirects.ts:11-30`、`gate.ts:285-321` — 跳转解析与 query 保留；`evaluateGate` 去 lore 后 desk→reading→works→pass。
-- `apps/web/src/server/media/prologue-audio.ts:12-59` — asset_key 解析、120s 签名、Range、同源 307 与 503 降级。
-- `apps/web/src/server/backup/bundle.ts:159-244` — 剥 `sessions`/`private_drawer`/敏感列；`writeSovereignArchive` sha256。
+## 1. 本轮修复索引（请优先精读）
 
-## 2. 常规与外围变更文件汇总（已通过 Flash 堆量测试）
-- `server/{media/access,uploads/*,proxy/internal-signature}`、`lib/server/search-literal.ts`、`schema/*`、`seed-local.ts` 删 D73 活跃分支；`scripts/backup-sovereign.ts` 增 `--database-url` 脱敏路径；`tests/flash-p1-*`、`tests/p1-backup-sovereign`、fixtures 同步。
+- `packages/db/src/migrate.ts:36-96` — 统一 `client.migrate([...statements, FK_GUARD, ledger])`；`FK_GUARD` 用 TEMP 表 + `CHECK(violations = 0)` 在事务内执行 `pragma_foreign_key_check`；失败回滚后恢复 `foreign_keys=ON`。`db-fk-check.ts`、`seed-local.ts` 删除自带执行器改为复用。
+- `apps/web/src/server/uploads/authorize.ts:??` — reading_book 仅 admin；reviews_xlsx 仅 curator/admin；`submitted_sealed` 下非作者 admin 若为该活动评委则拒绝。
+- `apps/web/src/server/uploads/lease.ts` — claim 过期比较 `<=`；耗尽终态 `WHERE status='processing' AND attempt_count=? AND processing_started_at<=?`。
+- `apps/web/src/server/uploads/pipeline.ts` — reading_book 分支：`splitEpub` → sanitize → 1x1 以上插图 `processImage` 转 WebP 写 `cas/reading_book/<fence>/` → 事务内删旧章、插章、插 `media_assets(chapter_index, scope='published')`、更新 `total_chapters`；EPUB 原包不写；失败清理已写对象。上传一般路径不变。
+- `apps/web/src/lib/server/epub-splitter.ts` — fflate 解包、container/OPF/spine 解析、标签/属性 allowlist（去 script/style/on*/style/class/id/javascript:）、按 spine 顺序产章、图片去重并保留原始 `src` 供回写。
+- `apps/web/src/server/backup/crypto.ts:1-320` — 标准 age v1：X25519 HKDF salt=`share||recipient`、header MAC、随机 16B payload nonce、`HKDF(fileKey, nonce, "payload")`、11B BE STREAM 计数 + last、无 padding base64；解密尝试多 stanza。官方 `age v1.3.1` CLI 双向互解已实测（临时目录 `%TEMP%\ageverify`，非仓库依赖）。
+- `apps/web/src/server/backup/bundle.ts:329-500,640-780` — `mediaSource` 从 DB 快照取媒体并核 SHA/字节（缺失聚合失败）；`materializeCasPool` 跳过已存在非空 CAS；`verifyDailyBackup` 增加日戳/北京时间日/表名集合/CAS 存在性门闩，artifact 校验前移保持旧 reason。
+- `apps/web/scripts/backup-disaster.ts` — `--media-source r2|local`，默认按 R2 环境自动选；artifact 回到 `bundleDir/../disaster-<date>.tar.zst.age`。
+- `.github/workflows/disaster-backup.yml` — glob 改 `.local-backups/bundles/`；顺序 artifact → CAS → manifest。
+- `apps/web/src/server/proxy/v6-redirects.ts` + `apps/web/src/proxy.ts` — `/api/media/lore` 精确前缀与 `/api/media/lore/*` 直接 404，不触 secret/DB。
+- `apps/web/src/server/media/access.ts` — 封存冲突只查 `event_judges`，不再读休眠 `event_participations`。
 
-## 3. V6.0 十二铁律二轮自检打勾表
-- [x] I-01 ✅ 16.4.6/19.3、308 + rewrite 403、build 过
-- [x] I-02/I-03/I-04/I-06/I-08/I-11/I-12 N/A（本阶段未触及 cron、写鉴权、门廊缓存、提问箱、共读 SQL、气泡、揭面回写；`search-literal` 仅删 lore kind，`_s_` 路径未改）
-- [x] I-05 ✅ 未动 slug/媒体命名；prologue 固定 private 缓存头
-- [x] I-07 ✅ sealed 逻辑原样，proxy 测试仍绿
-- [x] I-09 ✅ 删 `lore.mode`/`_lore-teaser` rewrite/`/api/media/lore`；`/lore*` 308、`/lab/*` 404 及测试
-- [x] I-10 ✅ `judge_id` 可空 SET NULL + 双索引；主权归档剥 `reviewer_user_id` 测试
+## 2. 新增/调整测试
 
-## 4. 建议 6.2 Sol 重点破防红队的 3–5 个风险靶点
-1. `0003` 重建 `reviews`/`salon_posts` 是否丢触发器、索引或列默认值，失败时 FK PRAGMA 是否回滚。
-2. `resolveV6StaticRedirect` 拼接 `search` 是否存在开放重定向或 CRLF/query 注入。
-3. prologue audio 同源 307 是否可被外部 Host 利用，Range 签名与 120s TTL 是否一致。
-4. 主权归档仅剥列，能否由 `judge_display_name` 与评议行反推 `reviewer_user_id`。
-5. 删除 lore 后 `evaluateGate` 的 fail-closed/rewrite 联合类型是否有遗漏分支。
+- 新增 `flash-p1-upload`：EPUB 拆章、脚本剥离、图片 `src` 回写私有路由、`chapter_index`/`scope`、`total_chapters`、staging 删除、无 EPUB 资产。
+- 新增 `p1-backup-encrypted`：日期不符 `manifest_date_mismatch`、表集漂移 `manifest_tables`、CAS 缺失 `cas_missing`；`mediaSource` 仅取引用 key、缺失即失败、CAS 二次调用 mtime 不变。
+- 调整 `p1-upload-auth` 期望到 V6 角色矩阵；`flash-p1-backup` 发布补 CAS 上传。
+
+## 3. 建议 Sol 破防靶点
+
+1. `client.migrate` 在远程 Turso（HTTP/WS）上失败事务是否真回滚、`PRAGMA foreign_keys` 是否恢复；TEMP 表 guard 是否会因连接池复用残留。
+2. EPUB：超长 spine、重复 href、`../` 路径、实体编码 src、SVG/大图、同名图片跨章、XHTML 命名空间；sanitize 后是否仍可注入。
+3. 备份门闩：manifest 中 `artifact` 合法但 CAS 未覆盖、dateKey 跨时区、重复 storageKey、55 表/空表 dump；`mediaSource` 与 DB 快照不一致。
+4. age：与官方 CLI 的边界块（65535/65536/65537）、多收件人、错误身份；旧格式归档的识别与拒绝。
+5. 租约：同毫秒续租/耗尽竞态、staging 删除权、reading_book 重传时旧章节/旧媒体残留。
+
+## 4. 仍未关闭（非代码缺口）
+
+- 隔离 Cloudflare R2 桶的最终 200/206、`Cache-Control`、`Content-Range`、字节证据。
+- 隔离 Turso + R2 的两日真实备份、CAS 复用与标准 `age` 恢复到空库/空桶演练。
+- 生产清理保持禁用，直到上项完成。

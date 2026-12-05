@@ -15,7 +15,8 @@ import {
 } from "./types";
 
 export const DEFAULT_LOCAL_STORAGE_ROOT = resolve(
-  process.env["POWLSHAW_LOCAL_STORAGE_DIR"] ?? resolve(process.cwd(), ".local-storage"),
+  /* turbopackIgnore: true */ process.env["POWLSHAW_LOCAL_STORAGE_DIR"] ??
+    resolve(/* turbopackIgnore: true */ process.cwd(), ".local-storage"),
 );
 
 export function storageSigningSecret(): string {
@@ -94,7 +95,8 @@ export class LocalStorageProvider implements StorageProvider {
   readonly secret: string;
 
   constructor(root = DEFAULT_LOCAL_STORAGE_ROOT, secret = storageSigningSecret()) {
-    this.root = resolve(root);
+    // turbopackIgnore: the storage root is a runtime path, not a bundled asset.
+    this.root = resolve(/* turbopackIgnore: true */ root);
     this.secret = secret;
   }
 

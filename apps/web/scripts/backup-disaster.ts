@@ -2,6 +2,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createDatabase } from "../../../packages/db/src/client";
+import { R2StorageProvider, r2ConfigFromEnv } from "../src/server/storage";
 import { writeEncryptedArtifact } from "../src/server/backup/archive";
 import {
   backupDateKey,
@@ -16,6 +17,7 @@ interface Args {
   authToken: string | undefined;
   bundleDir: string;
   mediaDir: string;
+  mediaSource: "r2" | "local";
   dateKey: string;
   recipient: string;
   artifactPath: string;
@@ -48,15 +50,23 @@ async function readRecipient(): Promise<string> {
 async function resolveArgs(): Promise<Args> {
   const dateKey = readArg("date") ?? backupDateKey();
   const bundleDir = resolve(readArg("bundle-dir") ?? join(".local-backups", "bundles", dateKey));
+  // Keep the artifact beside the date bundles; the workflow globs the same
+  // bundles/ directory so the upload can never publish an empty artifact set.
   const artifactPath = resolve(
     readArg("artifact") ?? join(bundleDir, "..", `disaster-${dateKey}.tar.zst.age`),
   );
+  const mediaSource = (readArg("media-source") ??
+    (r2ConfigFromEnv() ? "r2" : "local")) as Args["mediaSource"];
+  if (mediaSource !== "r2" && mediaSource !== "local") {
+    throw new Error("--media-source must be r2 or local");
+  }
   return {
     databaseUrl:
       readArg("database-url") ?? process.env["TURSO_DATABASE_URL"] ?? "file:.local-data/local.db",
     authToken: readArg("auth-token") ?? process.env["TURSO_AUTH_TOKEN"],
     bundleDir,
     mediaDir: resolve(readArg("media-dir") ?? join(".local-storage", "media")),
+    mediaSource,
     dateKey,
     recipient: await readRecipient(),
     artifactPath,
@@ -71,12 +81,19 @@ async function main(): Promise<void> {
     url: args.databaseUrl,
     ...(args.authToken ? { authToken: args.authToken } : {}),
   });
+  const r2 = args.mediaSource === "r2" ? r2ConfigFromEnv() : null;
+  if (args.mediaSource === "r2" && !r2) {
+    throw new Error("--media-source r2 requires all R2_* environment variables");
+  }
+  const provider = r2 ? new R2StorageProvider(r2) : null;
   try {
     const written = await writeDisasterBundle({
       client: handle.client,
       bundleDir: args.bundleDir,
-      mediaDir: args.mediaDir,
       dateKey: args.dateKey,
+      ...(provider
+        ? { mediaSource: { get: (key: string) => provider.getObject("media", key) } }
+        : { mediaDir: args.mediaDir }),
     });
     const cas = await materializeCasPool({
       bundleDir: args.bundleDir,
@@ -103,6 +120,7 @@ async function main(): Promise<void> {
           ok: true,
           dateKey: args.dateKey,
           bundleDir: args.bundleDir,
+          mediaSource: args.mediaSource,
           tables: written.manifest.tables.length,
           media: written.manifest.media.length,
           artifact: artifact.name,
