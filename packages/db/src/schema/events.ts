@@ -68,7 +68,9 @@ export const eventTracks = sqliteTable(
       .references(() => events.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
-    trackVariant: text("track_variant", { enum: ["fantasy", "scifi", "out_of_comp", "special"] })
+    trackVariant: text("track_variant", {
+      enum: ["fantasy", "scifi", "out_of_comp", "special", "literary"],
+    })
       .notNull()
       .default("special"),
     isOutOfCompBucket: integer("is_out_of_comp_bucket").notNull().default(0),

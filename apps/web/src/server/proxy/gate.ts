@@ -1,7 +1,7 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { hashSessionToken } from "../auth/session";
 import { isAdminEngagedWithWork, isWorkAuthor } from "../media/access";
-import { FORBIDDEN_TARGET, LOGIN_FALLBACK, LORE_TEASER_TARGET } from "./internal-signature";
+import { FORBIDDEN_TARGET, LOGIN_FALLBACK } from "./internal-signature";
 
 export interface ProxyActor {
   id: string;
@@ -29,7 +29,7 @@ export type ProxyDecision =
     }
   | {
       kind: "rewrite";
-      targetPath: typeof FORBIDDEN_TARGET | typeof LORE_TEASER_TARGET;
+      targetPath: typeof FORBIDDEN_TARGET;
       status: 403 | 200;
       privateNoStore: boolean;
       noindex: boolean;
@@ -57,7 +57,6 @@ const FAIL_CLOSED_PREFIXES = [
   "/desk",
   "/inbox",
   "/reading",
-  "/lore",
   "/works",
   "/api/desk",
   "/api/media",
@@ -279,114 +278,6 @@ async function gateReading(
   return pass(actor, "reading_enrolled");
 }
 
-async function loreMode(
-  client: LibsqlClient,
-): Promise<"hidden" | "teaser_gray_test" | "public_open"> {
-  const rows = await client.execute({
-    sql: "SELECT value_json FROM site_settings WHERE key = 'lore.mode' LIMIT 1",
-    args: [],
-  });
-  const raw = rows.rows[0]?.["value_json"];
-  if (typeof raw !== "string") return "hidden";
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === "teaser_gray_test" || parsed === "public_open" || parsed === "hidden")
-      return parsed;
-  } catch {
-    return "hidden";
-  }
-  return "hidden";
-}
-
-async function loreWhitelisted(client: LibsqlClient, actor: ProxyActor | null): Promise<boolean> {
-  if (!actor) return false;
-  if (actor.role === "admin") return true;
-  const rows = await client.execute({
-    sql: "SELECT gray_test_user_ids_json FROM lore_universes",
-    args: [],
-  });
-  for (const row of rows.rows) {
-    const raw = row["gray_test_user_ids_json"];
-    if (typeof raw !== "string") continue;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.includes(actor.id)) return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
-}
-
-async function gateLore(
-  client: LibsqlClient,
-  pathname: string,
-  actor: ProxyActor | null,
-): Promise<ProxyDecision | null> {
-  if (!matchesPrefix(pathname, "/lore")) return null;
-  const segments = segmentsOf(pathname);
-  const mode = await loreMode(client);
-
-  if (mode === "hidden") {
-    if (actor?.role === "admin") return pass(actor, "lore_hidden_admin", { noindex: true });
-    return deny(404, "lore_hidden");
-  }
-
-  if (mode === "teaser_gray_test") {
-    if (await loreWhitelisted(client, actor))
-      return pass(actor, "lore_gray_whitelisted", { noindex: true });
-    if (segments.length <= 1) {
-      return {
-        kind: "rewrite",
-        targetPath: LORE_TEASER_TARGET,
-        status: 200,
-        privateNoStore: true,
-        noindex: true,
-        clearCookies: false,
-        reason: "lore_teaser",
-      };
-    }
-    return forbidden("lore_gray_deep", false, true);
-  }
-
-  const universe = segments[1];
-  if (universe) {
-    const rows = await client.execute({
-      sql: "SELECT visibility_state, gray_test_user_ids_json FROM lore_universes WHERE slug = ? OR id = ? LIMIT 1",
-      args: [universe, universe],
-    });
-    const row = rows.rows[0];
-    if (row) {
-      const visibility = String(row["visibility_state"]);
-      let whitelisted = actor?.role === "admin";
-      if (!whitelisted && actor && typeof row["gray_test_user_ids_json"] === "string") {
-        try {
-          const parsed: unknown = JSON.parse(String(row["gray_test_user_ids_json"]));
-          whitelisted = Array.isArray(parsed) && parsed.includes(actor.id);
-        } catch {
-          whitelisted = false;
-        }
-      }
-      if (visibility === "hidden" && !whitelisted) return deny(404, "lore_universe_hidden");
-      if (visibility === "teaser_gray_test" && !whitelisted) {
-        if (segments.length <= 2) {
-          return {
-            kind: "rewrite",
-            targetPath: LORE_TEASER_TARGET,
-            status: 200,
-            privateNoStore: true,
-            noindex: true,
-            clearCookies: false,
-            reason: "lore_universe_teaser",
-          };
-        }
-        return forbidden("lore_universe_gray_deep", false, true);
-      }
-    }
-  }
-  return pass(actor, "lore_public", { noindex: true });
-}
-
 /**
  * Evaluates the authoritative first-byte gate for a request path.
  * Writes must still call getSession() in their handlers; this only routes pages.
@@ -415,9 +306,6 @@ export async function evaluateGate(input: GateInput): Promise<ProxyDecision> {
       if (desk.kind === "redirect") desk.clearCookies = clearCookies;
       return desk;
     }
-
-    const lore = await gateLore(client, pathname, actor);
-    if (lore) return { ...lore, clearCookies } as ProxyDecision;
 
     const reading = await gateReading(client, pathname, actor);
     if (reading) return { ...reading, clearCookies } as ProxyDecision;

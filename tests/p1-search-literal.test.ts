@@ -88,26 +88,6 @@ const FIXTURES: FixtureRow[] = [
     sql: "INSERT INTO work_authors (id, work_id, author_id, sort_order, role, is_revealed) VALUES (?, ?, ?, 0, 'owner', ?)",
     args: ["wa-draft", "w-draft", "a-revealed", 1],
   },
-  {
-    sql: "INSERT INTO lore_universes (id, slug, name, visibility_state, created_at) VALUES (?, ?, ?, 'public_open', ?)",
-    args: ["lu-1", "main-universe", "主宇宙", NOW],
-  },
-  {
-    sql: "INSERT INTO lore_entries (id, universe_id, slug, title, aliases_json, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    args: ["le-title", "lu-1", "spirit", "灵枢", "[]", NOW, NOW],
-  },
-  {
-    sql: "INSERT INTO lore_entries (id, universe_id, slug, title, aliases_json, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    args: ["le-alias", "lu-1", "pact", "契约", '["灵契"]', NOW, NOW],
-  },
-  {
-    sql: "INSERT INTO lore_entries (id, universe_id, slug, title, aliases_json, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    args: ["le-unrelated", "lu-1", "other", "无关词条", "[]", NOW, NOW],
-  },
-  {
-    sql: "INSERT INTO site_settings (key, value_json, updated_at) VALUES ('lore.mode', '\"hidden\"', ?)",
-    args: [NOW],
-  },
 ];
 
 async function seed(handle: DatabaseHandle): Promise<void> {
@@ -194,28 +174,10 @@ describe("literal LIKE search fallback", () => {
     expect(resultIds(member.results, "work")).toContain("w-members");
   });
 
-  it("gates lore entries by lore.mode and staff role", async () => {
-    const guestHidden = await runLiteralSearch(handle.client, "灵", null);
-    expect(resultIds(guestHidden.results, "lore")).toEqual([]);
-
-    const curator = await runLiteralSearch(handle.client, "灵", {
-      id: "u-curator",
-      role: "curator",
-    });
-    expect(resultIds(curator.results, "lore").sort()).toEqual(["le-alias", "le-title"]);
-
-    await handle.client.execute({
-      sql: "UPDATE site_settings SET value_json = ? WHERE key = 'lore.mode'",
-      args: ['"public_open"'],
-    });
-    const guestOpen = await runLiteralSearch(handle.client, "灵", null);
-    expect(resultIds(guestOpen.results, "lore").sort()).toEqual(["le-alias", "le-title"]);
-  });
-
   it("keeps user text out of SQL and binds escaped patterns", () => {
-    const statements = buildLiteralSearchStatements("!%_", { includeLore: true, limit: 5 });
+    const statements = buildLiteralSearchStatements("!%_", { limit: 5 });
 
-    expect(statements.map((statement) => statement.kind)).toEqual(["work", "author", "lore"]);
+    expect(statements.map((statement) => statement.kind)).toEqual(["work", "author"]);
     for (const statement of statements) {
       expect(statement.sql).not.toContain("!%_");
       expect(statement.sql).toContain("LIKE ? ESCAPE '\\'");

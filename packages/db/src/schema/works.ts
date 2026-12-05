@@ -47,6 +47,7 @@ export const works = sqliteTable(
       .default("follow_site"),
     bgmMetaJson: text("bgm_meta_json"),
     attachmentKeysJson: text("attachment_keys_json").notNull().default("[]"),
+    motifTag: text("motif_tag").notNull().default(""),
     loreUniverseId: text("lore_universe_id").references(() => loreUniverses.id, {
       onDelete: "set null",
     }),

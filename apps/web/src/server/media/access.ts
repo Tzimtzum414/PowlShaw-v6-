@@ -106,38 +106,6 @@ export async function resolveWorkMedia(
   return allow(asset);
 }
 
-/** 01 §5.1 + 08 — lore media follows lore.mode: hidden/teaser_gray_test/public_open. */
-export async function resolveLoreMedia(
-  client: LibsqlClient,
-  input: { universeId: string; fileName: string; actor: SessionActor | null },
-): Promise<MediaDecision> {
-  const universe = await client.execute({
-    sql: "SELECT id FROM lore_universes WHERE id = ? LIMIT 1",
-    args: [input.universeId],
-  });
-  if (universe.rows.length === 0) return DENY_NOT_FOUND;
-
-  const modeRow = await client.execute({
-    sql: "SELECT value_json FROM site_settings WHERE key = 'lore.mode' LIMIT 1",
-    args: [],
-  });
-  let mode = "hidden";
-  try {
-    const parsed = JSON.parse(String(modeRow.rows[0]?.["value_json"] ?? '"hidden"'));
-    if (typeof parsed === "string") mode = parsed;
-  } catch {
-    mode = "hidden";
-  }
-
-  const staff = input.actor?.role === "admin" || input.actor?.role === "curator";
-  if (mode === "hidden" && !staff) return DENY_FORBIDDEN;
-  if (mode === "teaser_gray_test" && !staff) return DENY_FORBIDDEN;
-
-  const asset = await findAsset(client, "lore", input.universeId, input.fileName);
-  if (!asset) return DENY_NOT_FOUND;
-  return allow(asset);
-}
-
 /**
  * 07 §4 — double-branch anti-spoiler SQL (I-08): taken_down hides everything;
  * concluded members may read without enrollment; enrolled readers are capped

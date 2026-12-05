@@ -162,38 +162,6 @@
       "expect": "allow"
     },
     {
-      "id": "lore-hidden-anon",
-      "route": "lore",
-      "ref": "u1",
-      "file": "lore.webp",
-      "actor": "anon",
-      "expect": "deny403"
-    },
-    {
-      "id": "lore-hidden-member",
-      "route": "lore",
-      "ref": "u1",
-      "file": "lore.webp",
-      "actor": "member",
-      "expect": "deny403"
-    },
-    {
-      "id": "lore-hidden-curator",
-      "route": "lore",
-      "ref": "u1",
-      "file": "lore.webp",
-      "actor": "curator",
-      "expect": "allow"
-    },
-    {
-      "id": "lore-unknown-universe",
-      "route": "lore",
-      "ref": "u-missing",
-      "file": "lore.webp",
-      "actor": "curator",
-      "expect": "deny404"
-    },
-    {
       "id": "books-anon",
       "route": "books",
       "ref": "b1",

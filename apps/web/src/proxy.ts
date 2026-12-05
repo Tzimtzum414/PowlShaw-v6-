@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDatabase } from "../../../packages/db/src/client";
 import { evaluateGate, type ProxyActor, type ProxyDecision } from "./server/proxy/gate";
+import { isRetiredLabSubpath, resolveV6StaticRedirect } from "./server/proxy/v6-redirects";
 import {
   INTERNAL_REWRITE_HEADER,
   INTERNAL_USER_HEADER,
@@ -88,11 +89,24 @@ function rewriteWithSignature(
 
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
+  const staticRedirect = resolveV6StaticRedirect(pathname, search);
+  if (staticRedirect) {
+    const response = NextResponse.redirect(new URL(staticRedirect, request.url), 308);
+    response.headers.set("x-ps-gate", "1");
+    return response;
+  }
+  if (isRetiredLabSubpath(pathname)) {
+    return plain(404, { "x-ps-gate": "1", "cache-control": "private, no-store" });
+  }
+  // D73: the lore teaser never existed in V6 and must stay unreachable without touching the DB.
+  if (pathname === "/_lore-teaser" || pathname.startsWith("/_lore-teaser/")) {
+    return plain(404, { "x-ps-gate": "1", "cache-control": "private, no-store" });
+  }
   const secret = internalSecret();
   const incomingRewrite = request.headers.get(INTERNAL_REWRITE_HEADER);
   const nowSeconds = Math.floor(Date.now() / 1000);
 
-  if (pathname === "/_forbidden" || pathname === "/_lore-teaser") {
+  if (pathname === "/_forbidden") {
     const valid =
       secret !== null &&
       incomingRewrite !== null &&
@@ -107,7 +121,6 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     stripInternalHeaders(headers);
     const response = NextResponse.next({ request: { headers } });
     applyPrivateNoStore(response.headers);
-    if (pathname === "/_lore-teaser") applyNoindex(response.headers);
     response.headers.set("x-ps-gate", "1");
     return response;
   }

@@ -12,7 +12,6 @@ export const PRIVATE_ROBOTS = "noindex, nofollow, noarchive";
 export const NOINDEX_ROBOTS = "noindex, nofollow";
 
 export const FORBIDDEN_TARGET = "/_forbidden";
-export const LORE_TEASER_TARGET = "/_lore-teaser";
 export const LOGIN_FALLBACK = "/home";
 
 const NEXT_PATH_PATTERN = /^\/(?!\/|\\)/;

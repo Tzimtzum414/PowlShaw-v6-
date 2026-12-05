@@ -8,7 +8,6 @@ export const UPLOAD_PURPOSES = [
   "work_docx",
   "work_media",
   "work_pdf",
-  "lore_media",
   "reading_book",
   "reviews_xlsx",
 ] as const;

@@ -91,7 +91,6 @@ async function main(): Promise<void> {
       ],
     });
     const settings: Array<[string, string]> = [
-      ["lore.mode", JSON.stringify("hidden")],
       ["prologue.epigraph_pool", JSON.stringify(["长夜将尽，破晓未至。"])],
       ["home.featured_event_id", "null"],
       ["site.copy_overrides", "{}"],

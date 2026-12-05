@@ -42,18 +42,6 @@ async function seed(client: DatabaseHandle["client"]): Promise<void> {
     args: [],
   });
   await client.execute({
-    sql: "INSERT INTO lore_universes (id, slug, name, created_at) VALUES ('un1','un-1','Universe',?)",
-    args: [NOW],
-  });
-  await client.execute({
-    sql: "INSERT INTO lore_entries (id, universe_id, slug, title, edit_policy, created_at, updated_at) VALUES ('le-open','un1','open','Open','all_members',?,?)",
-    args: [NOW, NOW],
-  });
-  await client.execute({
-    sql: "INSERT INTO lore_entries (id, universe_id, slug, title, edit_policy, created_at, updated_at) VALUES ('le-locked','un1','locked','Locked','curators_only',?,?)",
-    args: [NOW, NOW],
-  });
-  await client.execute({
     sql: "INSERT INTO reading_books (id, slug, title, book_author, copyright_basis, uploaded_by_id, created_at) VALUES ('rb1','rb-1','Book','Someone','public_domain','u-author',?)",
     args: [NOW],
   });
@@ -77,7 +65,7 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
   afterAll(() => handle.client.close());
 
   it("requires a target for every purpose", async () => {
-    for (const purpose of ["work_pdf", "lore_media", "reading_book", "reviews_xlsx"] as const) {
+    for (const purpose of ["work_pdf", "reading_book", "reviews_xlsx"] as const) {
       expect(await authorizeUploadTarget(handle.client, actor("u-author"), purpose, null)).toEqual({
         ok: false,
         reason: "target_required",
@@ -88,12 +76,6 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
   it("distinguishes missing targets", async () => {
     expect(
       await authorizeUploadTarget(handle.client, actor("u-author"), "work_pdf", "missing"),
-    ).toEqual({
-      ok: false,
-      reason: "target_not_found",
-    });
-    expect(
-      await authorizeUploadTarget(handle.client, actor("u-author"), "lore_media", "missing"),
     ).toEqual({
       ok: false,
       reason: "target_not_found",
@@ -113,28 +95,6 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
     expect(
       await authorizeUploadTarget(handle.client, actor("u-admin", "admin"), "work_media", "w1"),
     ).toEqual({ ok: true });
-  });
-
-  it("honours lore edit_policy and curator override", async () => {
-    expect(
-      await authorizeUploadTarget(handle.client, actor("u-other"), "lore_media", "le-open"),
-    ).toEqual({ ok: true });
-    expect(
-      await authorizeUploadTarget(handle.client, actor("u-other"), "lore_media", "le-locked"),
-    ).toEqual({
-      ok: false,
-      reason: "forbidden",
-    });
-    expect(
-      await authorizeUploadTarget(
-        handle.client,
-        actor("u-curator", "curator"),
-        "lore_media",
-        "le-locked",
-      ),
-    ).toEqual({
-      ok: true,
-    });
   });
 
   it("binds reading_book uploads to the uploader", async () => {

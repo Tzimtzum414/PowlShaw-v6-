@@ -4,7 +4,7 @@
  * FTS5 tokenization cannot express a one-character CJK query or a query made
  * only of punctuation, so those inputs skip MATCH and run a parameterized
  * LIKE scan with wildcard escaping (`LIKE ? ESCAPE '\\'`). The same
- * visibility / reveal / lore-mode filters as the main search apply here.
+ * visibility / reveal filters as the main search apply here.
  *
  * Every piece of user text travels through bound parameters; only
  * code-controlled fragments are concatenated into SQL.
@@ -15,7 +15,7 @@ import type { SessionActor } from "../../server/auth/session";
 /** The executor only needs identity + role; a SessionActor satisfies this. */
 export type LiteralSearchActor = Pick<SessionActor, "id" | "role"> | null;
 
-export type LiteralSearchKind = "work" | "author" | "lore";
+export type LiteralSearchKind = "work" | "author";
 
 export interface LiteralSearchWorkResult {
   type: "work";
@@ -31,16 +31,7 @@ export interface LiteralSearchAuthorResult {
   displayName: string;
 }
 
-export interface LiteralSearchLoreResult {
-  type: "lore";
-  id: string;
-  universeId: string;
-  slug: string;
-  title: string;
-}
-
-export type LiteralSearchResult =
-  LiteralSearchWorkResult | LiteralSearchAuthorResult | LiteralSearchLoreResult;
+export type LiteralSearchResult = LiteralSearchWorkResult | LiteralSearchAuthorResult;
 
 export interface LiteralSearchStatement {
   kind: LiteralSearchKind;
@@ -59,7 +50,7 @@ export const LITERAL_SEARCH_DEFAULT_LIMIT = 20;
 const LITERAL_SEARCH_MAX_LIMIT = 100;
 
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
-const KIND_ORDER: Record<LiteralSearchKind, number> = { work: 0, author: 1, lore: 2 };
+const KIND_ORDER: Record<LiteralSearchKind, number> = { work: 0, author: 1 };
 
 interface ScoredResult {
   result: LiteralSearchResult;
@@ -93,10 +84,6 @@ function visibilityPredicate(actor: LiteralSearchActor): string {
   return actor === null
     ? "w.visibility = 'published'"
     : "w.visibility IN ('published', 'members_only')";
-}
-
-function isStaffActor(actor: LiteralSearchActor): boolean {
-  return actor?.role === "admin" || actor?.role === "curator";
 }
 
 function normalizeLimit(limit: number | undefined): number {
@@ -155,23 +142,6 @@ LIMIT ?`,
   };
 }
 
-function loreStatement(normalizedQuery: string, limit: number): LiteralSearchStatement {
-  const escaped = escapeLikePattern(normalizedQuery);
-  return {
-    kind: "lore",
-    sql: `SELECT e.id AS id, e.universe_id AS universe_id, e.slug AS slug, e.title AS title
-FROM lore_entries e
-WHERE (e.title LIKE ? ESCAPE '\\' OR e.aliases_json LIKE ? ESCAPE '\\')
-ORDER BY CASE
-  WHEN e.title = ? THEN 0
-  WHEN e.title LIKE ? ESCAPE '\\' THEN 1
-  ELSE 2
-END, e.title ASC, e.id ASC
-LIMIT ?`,
-    args: [`%${escaped}%`, `%${escaped}%`, normalizedQuery, `${escaped}%`, limit],
-  };
-}
-
 /**
  * Builds the parameterized statements for a short/pure-symbol query.
  * Returns an empty list when the query belongs in the FTS path.
@@ -180,7 +150,6 @@ export function buildLiteralSearchStatements(
   raw: string,
   options: {
     actor?: LiteralSearchActor;
-    includeLore?: boolean;
     limit?: number;
   } = {},
 ): LiteralSearchStatement[] {
@@ -190,28 +159,10 @@ export function buildLiteralSearchStatements(
   if (limit === 0) return [];
 
   const actor = options.actor ?? null;
-  const statements = [
+  return [
     workStatement(normalizedQuery, actor, limit),
     authorStatement(normalizedQuery, actor, limit),
   ];
-  if (options.includeLore === true) {
-    statements.push(loreStatement(normalizedQuery, limit));
-  }
-  return statements;
-}
-
-const LORE_MODE_SQL = "SELECT value_json FROM site_settings WHERE key = 'lore.mode' LIMIT 1";
-
-async function readLoreMode(client: LibsqlClient): Promise<string> {
-  const result = await client.execute({ sql: LORE_MODE_SQL, args: [] });
-  const raw = result.rows[0]?.["value_json"];
-  if (typeof raw !== "string") return "hidden";
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === "string" ? parsed : "hidden";
-  } catch {
-    return "hidden";
-  }
 }
 
 function rankOf(value: string, normalizedQuery: string): number {
@@ -223,14 +174,6 @@ function rankOf(value: string, normalizedQuery: string): number {
 }
 
 function toResult(kind: LiteralSearchKind, row: Record<string, unknown>): LiteralSearchResult {
-  if (kind === "work") {
-    return {
-      type: "work",
-      id: String(row["id"] ?? ""),
-      slug: String(row["slug"] ?? ""),
-      title: String(row["title"] ?? ""),
-    };
-  }
   if (kind === "author") {
     return {
       type: "author",
@@ -240,9 +183,8 @@ function toResult(kind: LiteralSearchKind, row: Record<string, unknown>): Litera
     };
   }
   return {
-    type: "lore",
+    type: "work",
     id: String(row["id"] ?? ""),
-    universeId: String(row["universe_id"] ?? ""),
     slug: String(row["slug"] ?? ""),
     title: String(row["title"] ?? ""),
   };
@@ -279,12 +221,7 @@ export async function runLiteralSearch(
     return { applied: true, normalizedQuery, results: [] };
   }
 
-  const includeLore = isStaffActor(actor) || (await readLoreMode(client)) === "public_open";
-  const statements = buildLiteralSearchStatements(normalizedQuery, {
-    actor,
-    includeLore,
-    limit,
-  });
+  const statements = buildLiteralSearchStatements(normalizedQuery, { actor, limit });
 
   const scored: ScoredResult[] = [];
   for (const statement of statements) {

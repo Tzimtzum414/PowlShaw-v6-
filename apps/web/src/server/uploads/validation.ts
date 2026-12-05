@@ -56,7 +56,6 @@ export interface MimePolicy {
 export function policyForPurpose(purpose: string, options: { pro?: boolean } = {}): MimePolicy {
   switch (purpose) {
     case "work_media":
-    case "lore_media":
       return { allowed: IMAGE_MIMES, maxBytes: MAX_IMAGE_BYTES };
     case "reading_book":
       return {

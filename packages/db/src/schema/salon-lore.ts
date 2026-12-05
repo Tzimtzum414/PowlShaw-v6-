@@ -14,7 +14,11 @@ export const salonPosts = sqliteTable(
       .references(() => users.id, { onDelete: "restrict" }),
     authorId: text("author_id").references(() => authors.id, { onDelete: "set null" }),
     displayName: text("display_name").notNull(),
-    prefixTag: text("prefix_tag", { enum: ["漫谈", "手账", "摘句", "提案"] }).notNull(),
+    prefixTag: text("prefix_tag", { enum: ["漫谈", "手账", "摘句", "提案"] }),
+    channel: text("channel", { enum: ["notes", "threads"] })
+      .notNull()
+      .default("threads"),
+    referencedWorkIdsJson: text("referenced_work_ids_json").notNull().default("[]"),
     proposalStatus: text("proposal_status", { enum: ["open", "adopted", "archived"] }),
     title: text("title"),
     bodyMarkdown: text("body_markdown").notNull(),
@@ -34,10 +38,10 @@ export const salonPosts = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [
-    index("idx_salon_posts_activity").on(
+    index("idx_salon_posts_channel_act").on(
+      t.channel,
       t.visibility,
       desc(t.isPinned),
-      t.prefixTag,
       desc(t.lastActivityAt),
     ),
     index("idx_salon_posts_source_work").on(t.sourceWorkId),

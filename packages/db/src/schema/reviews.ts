@@ -25,9 +25,9 @@ export const reviews = sqliteTable(
     submissionId: text("submission_id").references(() => eventSubmissions.id, {
       onDelete: "set null",
     }),
-    judgeId: text("judge_id")
-      .notNull()
-      .references(() => eventJudges.id, { onDelete: "restrict" }),
+    judgeId: text("judge_id").references(() => eventJudges.id, { onDelete: "set null" }),
+    judgeDisplayName: text("judge_display_name").notNull().default(""),
+    reviewerUserId: text("reviewer_user_id").references(() => users.id, { onDelete: "set null" }),
     bodyMarkdown: text("body_markdown").notNull(),
     bodyHtml: text("body_html").notNull(),
     passVote: text("pass_vote", { enum: ["pass", "fail", "abstain"] }),
@@ -41,11 +41,18 @@ export const reviews = sqliteTable(
   (t) => [
     uniqueIndex("uniq_reviews_submission_judge")
       .on(t.submissionId, t.judgeId)
-      .where(sql`${t.submissionId} IS NOT NULL AND ${t.deletedAt} IS NULL`),
+      .where(
+        sql`${t.submissionId} IS NOT NULL AND ${t.judgeId} IS NOT NULL AND ${t.deletedAt} IS NULL`,
+      ),
     uniqueIndex("uniq_reviews_tearoom_import")
       .on(t.eventId, t.trackId, t.importDedupHash)
       .where(
         sql`${t.submissionId} IS NULL AND ${t.importDedupHash} IS NOT NULL AND ${t.deletedAt} IS NULL`,
+      ),
+    uniqueIndex("uniq_reviews_submission_vote")
+      .on(t.submissionId, t.reviewerUserId)
+      .where(
+        sql`${t.submissionId} IS NOT NULL AND ${t.reviewerUserId} IS NOT NULL AND ${t.passVote} IS NOT NULL AND ${t.deletedAt} IS NULL`,
       ),
   ],
 );

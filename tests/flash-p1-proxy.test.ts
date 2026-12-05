@@ -9,6 +9,10 @@ import {
 import { hashSessionToken } from "../apps/web/src/server/auth/session";
 import { evaluateGate, isFailClosedPath } from "../apps/web/src/server/proxy/gate";
 import {
+  isRetiredLabSubpath,
+  resolveV6StaticRedirect,
+} from "../apps/web/src/server/proxy/v6-redirects";
+import {
   INTERNAL_REWRITE_HEADER,
   INTERNAL_USER_HEADER,
   clearedSessionCookies,
@@ -29,7 +33,6 @@ interface GateExpectation {
   reason?: string;
   private?: boolean;
   clearCookies?: boolean;
-  loreMode?: "hidden" | "teaser_gray_test" | "public_open";
 }
 
 interface GateCase {
@@ -190,26 +193,6 @@ async function seed(): Promise<void> {
      VALUES ('en1', 'b-open', 'u-member', 2, 1, ?, ?)`,
     [ISO, ISO],
   );
-
-  await run(
-    "INSERT INTO lore_universes (id, slug, name, visibility_state, gray_test_user_ids_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    ["u-pub", "u-pub", "Public Universe", "public_open", "[]", ISO],
-  );
-  await run(
-    "INSERT INTO lore_universes (id, slug, name, visibility_state, gray_test_user_ids_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    [
-      "u-teaser",
-      "u-teaser",
-      "Teaser Universe",
-      "teaser_gray_test",
-      JSON.stringify(["u-member"]),
-      ISO,
-    ],
-  );
-  await run(
-    "INSERT INTO lore_universes (id, slug, name, visibility_state, gray_test_user_ids_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    ["u-hidden", "u-hidden", "Hidden Universe", "hidden", "[]", ISO],
-  );
 }
 
 beforeAll(async () => {
@@ -239,7 +222,7 @@ describe("internal signature primitives", () => {
       verifyInternalRewrite({
         secret,
         value,
-        expectedTargetPath: "/_lore-teaser",
+        expectedTargetPath: "/_forbidden/",
         nowSeconds: NOW,
       }),
     ).toBe(false);
@@ -351,17 +334,8 @@ describe("internal signature primitives", () => {
 });
 
 describe("first-byte gate matrix (fixture-driven)", () => {
-  async function setLoreMode(mode: string): Promise<void> {
-    await run(
-      `INSERT INTO site_settings (key, value_json, updated_at) VALUES ('lore.mode', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-      [JSON.stringify(mode), ISO],
-    );
-  }
-
   for (const testCase of fixture.cases) {
     it(testCase.name, async () => {
-      await setLoreMode(testCase.expect.loreMode ?? "hidden");
       const actor = testCase.actor;
       const token = actor === "anon" ? null : (TOKENS[actor] ?? null);
       const decision = await evaluateGate({
@@ -391,6 +365,42 @@ describe("first-byte gate matrix (fixture-driven)", () => {
       }
     });
   }
+});
+
+describe("V6 permanent redirects and D73 lab boundary", () => {
+  it("maps every retired route and preserves the query string", () => {
+    expect(resolveV6StaticRedirect("/archive", "")).toBe("/search");
+    expect(resolveV6StaticRedirect("/archive", "?page=2")).toBe("/search?page=2");
+    expect(resolveV6StaticRedirect("/archive/print", "")).toBe("/bindery/print");
+    expect(resolveV6StaticRedirect("/archive/print", "?date=2026-12-05")).toBe(
+      "/bindery/print?date=2026-12-05",
+    );
+    expect(resolveV6StaticRedirect("/events/event-one/reviews", "")).toBe("/reviews/event-one");
+    expect(resolveV6StaticRedirect("/events/event-one/reviews", "?from=2")).toBe(
+      "/reviews/event-one?from=2",
+    );
+    expect(resolveV6StaticRedirect("/events/event-one/reviews/", "")).toBe("/reviews/event-one");
+    expect(resolveV6StaticRedirect("/lore", "")).toBe("/lab");
+    expect(resolveV6StaticRedirect("/lore/any/entry", "")).toBe("/lab");
+  });
+
+  it("leaves live routes alone and confines the 404 boundary to /lab/*", () => {
+    for (const path of [
+      "/",
+      "/home",
+      "/search",
+      "/works/w-pub",
+      "/reviews/event-one",
+      "/lab",
+      "/lorex",
+      "/events/event-one/reviews/extra",
+    ]) {
+      expect(resolveV6StaticRedirect(path, ""), path).toBeNull();
+    }
+    expect(isRetiredLabSubpath("/lab")).toBe(false);
+    expect(isRetiredLabSubpath("/lab/")).toBe(true);
+    expect(isRetiredLabSubpath("/lab/catalog/1")).toBe(true);
+  });
 });
 
 describe("gate failure policy", () => {

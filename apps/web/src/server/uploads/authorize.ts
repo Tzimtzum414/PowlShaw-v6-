@@ -52,18 +52,6 @@ export async function authorizeUploadTarget(
         ? { ok: true }
         : { ok: false, reason: "forbidden" };
     }
-    case "lore_media": {
-      const result = await client.execute({
-        sql: "SELECT edit_policy FROM lore_entries WHERE id = ? LIMIT 1",
-        args: [targetEntityId],
-      });
-      const row = result.rows[0];
-      if (!row) return { ok: false, reason: "target_not_found" };
-      if (admin || actor.role === "curator") return { ok: true };
-      return row["edit_policy"] === "all_members"
-        ? { ok: true }
-        : { ok: false, reason: "forbidden" };
-    }
     case "reading_book": {
       const result = await client.execute({
         sql: "SELECT uploaded_by_id FROM reading_books WHERE id = ? LIMIT 1",

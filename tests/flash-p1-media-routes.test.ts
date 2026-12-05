@@ -17,11 +17,15 @@ import {
   isWorkAuthor,
   resolveBookMedia,
   resolveDrawerMedia,
-  resolveLoreMedia,
   resolveWorkMedia,
   type MediaDecision,
 } from "../apps/web/src/server/media/access";
 import { mediaDenied, mediaRedirect } from "../apps/web/src/server/media/respond";
+import {
+  PROLOGUE_AUDIO_TTL_SECONDS,
+  readPrologueAudioAssetKey,
+  resolvePrologueAudio,
+} from "../apps/web/src/server/media/prologue-audio";
 import { LocalStorageProvider } from "../apps/web/src/server/storage/local-storage";
 import { setStorageProvider } from "../apps/web/src/server/storage";
 
@@ -29,7 +33,7 @@ interface MatrixFixture {
   actors: Record<string, string | null>;
   cases: Array<{
     id: string;
-    route: "works" | "lore" | "books" | "drawer";
+    route: "works" | "books" | "drawer";
     ref: string;
     file: string;
     actor: string;
@@ -112,7 +116,6 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
       ["ma-sealed", "work", "w-sealed", "sealed.webp", "published", null, "active"],
       ["ma-members", "work", "w-members", "members.webp", "published", null, "active"],
       ["ma-members-draft", "work", "w-members", "members-draft.webp", "draft_only", null, "active"],
-      ["ma-lore", "lore", "u1", "lore.webp", "published", null, "active"],
       ["ma-b1-2", "reading_book", "b1", "b1-2.webp", "published", 2, "active"],
       ["ma-b1-5", "reading_book", "b1", "b1-5.webp", "published", 5, "active"],
       ["ma-b2", "reading_book", "b2", "b2.webp", "published", null, "active"],
@@ -139,15 +142,6 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
         ],
       });
     }
-
-    await handle.client.execute({
-      sql: "INSERT INTO lore_universes (id, slug, name, created_at) VALUES ('u1','u-1','Universe One', ?)",
-      args: [now],
-    });
-    await handle.client.execute({
-      sql: "INSERT INTO site_settings (key, value_json, updated_at) VALUES ('lore.mode', '\"hidden\"', ?)",
-      args: [now],
-    });
 
     const books: Array<[string, string, string, string]> = [
       ["b1", "b-1", "active", "enrolled_only"],
@@ -187,12 +181,6 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
     switch (entry.route) {
       case "works":
         return resolveWorkMedia(handle.client, { workRef: entry.ref, fileName: entry.file, actor });
-      case "lore":
-        return resolveLoreMedia(handle.client, {
-          universeId: entry.ref,
-          fileName: entry.file,
-          actor,
-        });
       case "books":
         return resolveBookMedia(handle.client, { bookId: entry.ref, fileName: entry.file, actor });
       case "drawer":
@@ -209,9 +197,9 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
     expect(new Set(fixture.cases.map((entry) => entry.id)).size).toBe(fixture.cases.length);
   });
 
-  it("covers all four media routes", () => {
+  it("covers every active media route", () => {
     expect(new Set(fixture.cases.map((entry) => entry.route))).toEqual(
-      new Set(["works", "lore", "books", "drawer"]),
+      new Set(["works", "books", "drawer"]),
     );
   });
 
@@ -234,57 +222,99 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
     expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "judgeAdmin")).toBe(true);
     expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "admin1")).toBe(false);
   });
+});
 
-  it("follows lore.mode: teaser blocks non-staff, public_open allows everyone", async () => {
-    for (const mode of ["teaser_gray_test", "public_open"]) {
-      await handle.client.execute({
-        sql: "UPDATE site_settings SET value_json = ? WHERE key = 'lore.mode'",
-        args: [JSON.stringify(mode)],
-      });
-      const anon = await resolveLoreMedia(handle.client, {
-        universeId: "u1",
-        fileName: "lore.webp",
-        actor: null,
-      });
-      const member = await resolveLoreMedia(handle.client, {
-        universeId: "u1",
-        fileName: "lore.webp",
-        actor: actors.get("member") ?? null,
-      });
-      const curator = await resolveLoreMedia(handle.client, {
-        universeId: "u1",
-        fileName: "lore.webp",
-        actor: actors.get("curator") ?? null,
-      });
-      expect(curator.allow).toBe(true);
-      if (mode === "teaser_gray_test") {
-        expect(anon.allow).toBe(false);
-        expect(member.allow).toBe(false);
-      } else {
-        expect(anon.allow).toBe(true);
-        expect(member.allow).toBe(true);
-      }
-    }
-    await handle.client.execute({
-      sql: "UPDATE site_settings SET value_json = '\"hidden\"' WHERE key = 'lore.mode'",
-      args: [],
-    });
+describe("prologue audio route logic (01 §3 / D66)", () => {
+  let handle: DatabaseHandle;
+  let root: string;
+  let storage: LocalStorageProvider;
+  const requestUrl = "http://localhost/api/media/prologue/audio";
+
+  beforeAll(async () => {
+    handle = await createMemoryDatabase();
+    await migrate(handle.client);
+    root = await mkdtemp(join(tmpdir(), "powlshaw-prologue-audio-"));
+    storage = new LocalStorageProvider(root, "test-secret");
   });
 
-  it("denies missing lore assets even when the universe is public", async () => {
+  afterAll(async () => {
+    handle.client.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function setKey(value: unknown): Promise<void> {
     await handle.client.execute({
-      sql: "UPDATE site_settings SET value_json = '\"public_open\"' WHERE key = 'lore.mode'",
+      sql: "DELETE FROM site_settings WHERE key = 'prologue.audio_asset_key'",
       args: [],
     });
-    const missing = await resolveLoreMedia(handle.client, {
-      universeId: "u1",
-      fileName: "nope.webp",
-      actor: null,
-    });
-    expect(missing).toMatchObject({ allow: false, status: 404 });
+    if (value === undefined) return;
     await handle.client.execute({
-      sql: "UPDATE site_settings SET value_json = '\"hidden\"' WHERE key = 'lore.mode'",
-      args: [],
+      sql: "INSERT INTO site_settings (key, value_json, updated_at) VALUES ('prologue.audio_asset_key', ?, ?)",
+      args: [JSON.stringify(value), now],
+    });
+  }
+
+  it("reads only well-formed prologue audio keys", async () => {
+    await setKey(undefined);
+    expect(await readPrologueAudioAssetKey(handle.client)).toBeNull();
+    await setKey("https://evil.example/audio/x.mp3");
+    expect(await readPrologueAudioAssetKey(handle.client)).toBeNull();
+    await setKey("audio/../escape.mp3");
+    expect(await readPrologueAudioAssetKey(handle.client)).toBeNull();
+    await setKey("audio/prologue-bird.mp3");
+    expect(await readPrologueAudioAssetKey(handle.client)).toBe("audio/prologue-bird.mp3");
+  });
+
+  it("maps an absent setting to not_found", async () => {
+    await setKey(undefined);
+    expect(await resolvePrologueAudio(handle.client, { requestUrl, range: null }, storage)).toEqual(
+      { kind: "not_found" },
+    );
+  });
+
+  it("signs audio/* keys for media and forwards Range", async () => {
+    await setKey("audio/prologue-bird.mp3");
+    const decision = await resolvePrologueAudio(
+      handle.client,
+      { requestUrl, range: "bytes=0-1023" },
+      storage,
+    );
+    expect(PROLOGUE_AUDIO_TTL_SECONDS).toBe(120);
+    expect(decision.kind).toBe("redirect");
+    if (decision.kind !== "redirect") return;
+    expect(decision.location.startsWith("http://localhost/")).toBe(true);
+    expect(decision.location).toContain("/api/internal/local-r2/media/audio/prologue-bird.mp3");
+    expect(decision.location).toContain("sig=");
+    expect(decision.location).toContain("range=bytes");
+  });
+
+  it("keeps same-origin /audio/* keys absolute and unsigned", async () => {
+    await setKey("/audio/prologue-bird.ogg");
+    expect(await resolvePrologueAudio(handle.client, { requestUrl, range: null }, storage)).toEqual(
+      {
+        kind: "redirect",
+        location: "http://localhost/audio/prologue-bird.ogg",
+      },
+    );
+  });
+
+  it("maps storage and database failures to unavailable", async () => {
+    await setKey("audio/prologue-bird.mp3");
+    const failingStorage = {
+      signGetUrl: async (): Promise<string> => {
+        throw new Error("r2 down");
+      },
+    };
+    expect(
+      await resolvePrologueAudio(handle.client, { requestUrl, range: null }, failingStorage),
+    ).toEqual({ kind: "unavailable" });
+    const brokenClient = {
+      execute: async (): Promise<never> => {
+        throw new Error("db down");
+      },
+    } as unknown as DatabaseHandle["client"];
+    expect(await resolvePrologueAudio(brokenClient, { requestUrl, range: null }, storage)).toEqual({
+      kind: "unavailable",
     });
   });
 });

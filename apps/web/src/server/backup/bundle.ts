@@ -156,6 +156,74 @@ export async function dumpDatabase(
   return { formatVersion: BACKUP_FORMAT_VERSION, capturedAt: now.toISOString(), tables };
 }
 
+export const SOVEREIGN_FORMAT = "powlshaw-sovereign-archive";
+export const SOVEREIGN_FORMAT_VERSION = 1;
+
+/** Sessions never enter the cultural archive. */
+export const SOVEREIGN_STRIPPED_TABLES: readonly TableName[] = Object.freeze(["sessions"]);
+
+/** Identity and ballot columns stripped from the sovereignty archive (`01 §4 R8`). */
+export const SOVEREIGN_STRIPPED_COLUMNS: Readonly<Partial<Record<TableName, readonly string[]>>> =
+  Object.freeze({
+    users: Object.freeze(["password_hash"]),
+    authors: Object.freeze(["claimed_by_user_id"]),
+    reviews: Object.freeze(["reviewer_user_id"]),
+    event_match_votes: Object.freeze(["voter_user_id"]),
+  });
+
+export interface SovereignArchive {
+  format: typeof SOVEREIGN_FORMAT;
+  formatVersion: number;
+  dateKey: string;
+  capturedAt: string;
+  tables: TableDump[];
+}
+
+/**
+ * 01 §4 R8 — low-frequency cultural archive: drops sessions, private-drawer
+ * media rows and the identity columns that must never leave the vault.
+ */
+export function sanitizeSovereignDump(dump: DatabaseDump, dateKey: string): SovereignArchive {
+  const strippedTables = new Set<string>(SOVEREIGN_STRIPPED_TABLES);
+  const tables: TableDump[] = [];
+  for (const table of dump.tables) {
+    if (strippedTables.has(table.name)) continue;
+    let rows = table.rows;
+    if (table.name === "media_assets") {
+      rows = rows.filter((row) => row["owner_type"] !== "private_drawer");
+    }
+    const removed = SOVEREIGN_STRIPPED_COLUMNS[table.name];
+    if (removed && removed.length > 0) {
+      rows = rows.map((row) => {
+        const copy = { ...row };
+        for (const column of removed) delete copy[column];
+        return copy;
+      });
+    }
+    tables.push({ name: table.name, rows });
+  }
+  return {
+    format: SOVEREIGN_FORMAT,
+    formatVersion: SOVEREIGN_FORMAT_VERSION,
+    dateKey,
+    capturedAt: dump.capturedAt,
+    tables,
+  };
+}
+
+/** Writes sovereign-<dateKey>.json and returns its digest for the operator log. */
+export async function writeSovereignArchive(
+  archive: SovereignArchive,
+  destDir: string,
+): Promise<{ path: string; sha256: string; bytes: number }> {
+  const dir = resolve(destDir);
+  await mkdir(dir, { recursive: true });
+  const bytes = Buffer.from(JSON.stringify(archive), "utf8");
+  const path = join(dir, `sovereign-${archive.dateKey}.json`);
+  await writeFile(path, bytes);
+  return { path, sha256: sha256Hex(bytes), bytes: bytes.byteLength };
+}
+
 async function walkFiles(root: string): Promise<string[]> {
   const found: string[] = [];
   async function visit(dir: string): Promise<void> {

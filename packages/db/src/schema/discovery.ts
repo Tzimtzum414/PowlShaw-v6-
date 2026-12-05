@@ -9,6 +9,8 @@ export const bulletins = sqliteTable(
     id: text("id").primaryKey(),
     bodyMd: text("body_md").notNull(),
     bodyHtml: text("body_html").notNull(),
+    detailMarkdown: text("detail_markdown"),
+    detailHtml: text("detail_html"),
     authorUserId: text("author_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),

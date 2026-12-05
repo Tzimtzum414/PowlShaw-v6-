@@ -6,12 +6,10 @@ import { processImage } from "./image";
 import { claimUploadJob, failUploadJob, getUploadJob, type UploadJobRow } from "./lease";
 import { assertZipSafe, inspectZip, UploadValidationError, validateUpload } from "./validation";
 
-export type OwnerType = "work" | "lore" | "reading_book" | "private_drawer";
+export type OwnerType = "work" | "reading_book" | "private_drawer";
 
 export function ownerTypeForPurpose(purpose: string): OwnerType {
   switch (purpose) {
-    case "lore_media":
-      return "lore";
     case "reading_book":
       return "reading_book";
     case "reviews_xlsx":
