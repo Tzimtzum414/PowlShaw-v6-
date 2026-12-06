@@ -34,7 +34,7 @@ export function GateFrameButton({
       <span aria-hidden="true" className="ps-gate-diamond">
         ❖
       </span>
-      <span>{children}</span>
+      <span className="ps-gate-label">{children}</span>
     </>
   );
 

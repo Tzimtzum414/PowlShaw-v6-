@@ -1,13 +1,23 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./generated-fonts.css";
+@import "./generated-textures.css";
 
 html {
   scrollbar-gutter: stable;
-  background-color: var(--bg-editorial);
+  background-color: var(--bg-page);
   color: var(--ink-primary);
   font-family: var(--font-body-serif);
   font-size: 17px;
   line-height: 1.92;
+  font-feature-settings:
+    "kern" 1,
+    "liga" 1,
+    "onum" 1,
+    "chws" 1;
+  text-spacing-trim: trim-start;
+  hanging-punctuation: allow-end;
+  text-autospace: normal;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -27,7 +37,7 @@ html {
 body {
   margin: 0;
   min-height: 100dvh;
-  background-color: var(--bg-editorial);
+  background-color: var(--bg-page);
   color: var(--ink-primary);
 }
 
@@ -37,21 +47,110 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent-indigo);
+  outline: 2px solid var(--ink-primary);
   outline-offset: 2px;
 }
 
+/* Programmatic route-focus heading targets remain screen-reader focused without painting a spurious visual box */
+h1[tabindex="-1"]:focus,
+h1[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 [id] {
-  scroll-margin-top: calc(var(--shell-total-h) + 12px);
+  scroll-margin-top: calc(var(--shell-visible-h, var(--shell-total-h)) + 12px);
 }
 
 :lang(zh) a {
   text-decoration-skip-ink: none;
 }
 
+/* Prose Hyperlinks & Blockquotes (`02 §3.3`) */
+.ps-prose a {
+  color: var(--accent-indigo-ink);
+  text-decoration: underline 1px color-mix(in oklab, currentColor 45%, transparent);
+  text-underline-offset: 0.2em;
+  transition: text-decoration-color var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-prose a:hover {
+  text-decoration: underline 2px currentColor;
+}
+
+.ps-prose blockquote {
+  margin-block: var(--lh);
+  margin-inline: 2em 0;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-marginalia);
+  font-size: var(--font-marginalia-size);
+  line-height: 1.75;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 639px) {
+  .ps-prose blockquote {
+    margin-inline-start: 1.5em;
+  }
+}
+
+/* Mutually exclusive CJK paragraph modes */
+.ps-prose[data-paragraph-mode="cjk_indent"] p {
+  margin-block: 0;
+  text-indent: 2em;
+}
+
+.ps-prose[data-paragraph-mode="modern_block"] p {
+  margin-block: 0 var(--lh);
+  text-indent: 0;
+}
+
+/* Shape + Color Dual-Encoded Revision Diff (`D75`) */
+.ps-diff-del {
+  background-color: var(--surface-diff-del);
+  color: var(--accent-vermilion-ink);
+  text-decoration: line-through 1.5px var(--accent-vermilion-ink);
+  padding-inline: 0.15em;
+}
+
+.ps-diff-ins {
+  background-color: var(--surface-diff-ins);
+  color: var(--zone-salon-ink);
+  text-decoration: underline 1.5px var(--zone-salon-ink);
+  text-underline-offset: 0.18em;
+  padding-inline: 0.15em;
+}
+
+/* System reading chrome stays 100% solid opaque on active four-paper ground */
+.ps-system-ui {
+  background-color: var(--bg-page);
+}
+
+/* Pixel-snapped Orthogonal Track Glyphs (`02 §6`) */
+.ps-glyph-size {
+  width: clamp(6px, 0.42em, 9px);
+  height: clamp(6px, 0.42em, 9px);
+  width: round(nearest, clamp(6px, 0.42em, 9px), 1px);
+  height: round(nearest, clamp(6px, 0.42em, 9px), 1px);
+}
+
+/* Functional Square-Miter Icon Stroke (`02 §6`: locked 1.35px square/miter) */
+.ps-engraved-icon {
+  stroke-width: 1.35px;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+/* Prologue epigraph balanced phrase wrapping (`09 §2.1`) */
+.ps-epigraph-balance {
+  text-wrap: balance;
+  word-break: auto-phrase;
+}
+
 /* Prologue Dual-Hairline Interlocking GateFrameButton (`02 §5.1.1`, `D66`, Scheme B) */
 .ps-gate-btn {
   --gate-stroke: var(--ink-primary);
+  --gate-tint: var(--halo-accent);
   position: relative;
   display: inline-flex;
   min-width: 196px;
@@ -60,17 +159,19 @@ body {
   justify-content: center;
   gap: 0.55rem;
   padding-inline: 1.5rem;
+  padding-block: 0.625rem;
   border: 0;
   border-radius: 0;
   font-family: var(--font-body-serif);
   font-size: 0.875rem;
+  line-height: 1.35;
   font-weight: 500;
   letter-spacing: 0.14em;
   color: var(--ink-primary);
   text-decoration: none;
   transition:
-    background-color 220ms ease,
-    color 220ms ease;
+    background-color var(--dur-gate-frame) ease,
+    color var(--dur-gate-frame) ease;
 }
 
 .ps-gate-btn[data-tone="secondary"] {
@@ -99,20 +200,25 @@ body {
   display: inline-block;
   font-size: 0.78em;
   line-height: 1;
+  letter-spacing: 0;
+}
+
+.ps-gate-label {
+  margin-inline-end: -0.14em;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .ps-gate-btn::before,
   .ps-gate-btn::after {
     transition:
-      translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-color 220ms ease;
+      translate var(--dur-gate-frame) var(--ease-editorial),
+      border-color var(--dur-gate-frame) ease;
   }
 
   .ps-gate-diamond {
     transition:
-      rotate 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      color 220ms ease;
+      rotate var(--dur-gate-frame) var(--ease-editorial),
+      color var(--dur-gate-frame) ease;
   }
 
   .ps-gate-btn:hover::before,
@@ -130,25 +236,489 @@ body {
 
 .ps-gate-btn:hover,
 .ps-gate-btn:focus-visible {
-  background-color: var(--bg-subtle);
+  background-color: var(--gate-tint);
   color: var(--ink-primary);
+}
+
+.ps-gate-btn[data-tone="secondary"]:hover,
+.ps-gate-btn[data-tone="secondary"]:focus-visible {
+  --gate-stroke: var(--ink-primary);
 }
 
 .ps-gate-btn:hover .ps-gate-diamond,
 .ps-gate-btn:focus-visible .ps-gate-diamond {
-  color: var(--accent-vermilion);
+  color: var(--zone-accent, var(--accent-vermilion));
 }
 
 .ps-gate-btn:focus-visible {
-  outline: 2px solid var(--accent-indigo);
+  outline: 2px solid var(--ink-primary);
   outline-offset: 6px;
 }
 
 .ps-gate-btn:active {
   background-color: var(--ink-primary);
-  color: var(--bg-editorial);
+  color: var(--bg-page);
 }
 
 .ps-gate-btn:active .ps-gate-diamond {
   color: currentColor;
+}
+
+/* V6 Primary Ritual Action: Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
+.ps-arictia-btn {
+  --offset: 6px;
+  --bsize: 1px;
+  --arictia-hover-bg: var(--halo-accent);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 20px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-body-serif);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: var(--zone-accent-ink, var(--accent-vermilion-ink));
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 var(--bsize) currentColor;
+  transition:
+    background-color 0.55s ease,
+    color 0.35s ease;
+}
+
+@media (pointer: coarse) {
+  .ps-arictia-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+.ps-arictia-btn[data-tone="ink"] {
+  --arictia-hover-bg: var(--halo-ink);
+  color: var(--ink-primary);
+}
+
+.ps-arictia-btn[data-tone="secondary"] {
+  --arictia-hover-bg: var(--halo-ink);
+  color: var(--ink-secondary);
+}
+
+.ps-arictia-btn:disabled,
+.ps-arictia-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  color: var(--disabled-fg);
+  box-shadow: inset 0 0 0 var(--bsize) var(--disabled-border);
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]),
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--arictia-hover-bg);
+}
+
+.ps-arictia-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 8px;
+}
+
+.ps-arictia-btn__h,
+.ps-arictia-btn__v {
+  position: absolute;
+  pointer-events: none;
+  transition: transform 0.58s var(--ease-editorial);
+}
+
+.ps-arictia-btn__h {
+  inset: 0 calc(var(--offset) * -1);
+  border-top: var(--bsize) solid currentColor;
+  border-bottom: var(--bsize) solid currentColor;
+}
+
+.ps-arictia-btn__v {
+  inset: calc(var(--offset) * -1) 0;
+  border-left: var(--bsize) solid currentColor;
+  border-right: var(--bsize) solid currentColor;
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h {
+  transform: scaleX(0);
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v {
+  transform: scaleY(0);
+}
+
+/* WorkIndexRow Hover Bar & Title Nudge */
+.ps-work-row::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 2px;
+  background-color: var(--ink-primary);
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-work-row:hover::before {
+  opacity: 1;
+}
+
+.ps-work-row-title {
+  display: inline-block;
+  transition: transform var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-work-row:hover .ps-work-row-title {
+  transform: translateX(2px);
+}
+
+/* Eliminate duplicate 2px rule when a SectionRule or masthead immediately precedes ControlStrip (zero `!important`) */
+.ps-section-rule:has(+ [data-control-strip]),
+.ps-masthead-band:has(+ [data-control-strip]) {
+  border-bottom-width: 0;
+  border-top-width: 0;
+}
+
+/* Inline Heimu Spoiler Block (`02 §3.3`) */
+.ps-block-heimu {
+  background-color: var(--heimu-bg);
+  color: var(--heimu-bg);
+  padding-inline: 0.18em;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-hover) var(--ease-editorial),
+    color var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-block-heimu:hover,
+.ps-block-heimu:focus-visible,
+.ps-block-heimu[data-revealed="true"] {
+  background-color: var(--heimu-revealed-bg);
+  color: var(--ink-primary);
+}
+
+/* ProseFigure Smart Dark Softening & Line-Art Paperization (`02 §6`) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])
+    .ps-prose-figure
+    img:is([data-bright], [data-dim]):not([data-no-dim]):not([data-paperize]) {
+    filter: brightness(0.88) contrast(0.95);
+  }
+  :root:not([data-theme="light"]) .ps-prose-figure img[data-paperize] {
+    filter: invert(1) hue-rotate(180deg);
+    mix-blend-mode: screen;
+  }
+}
+
+:root[data-theme="dark"]
+  .ps-prose-figure
+  img:is([data-bright], [data-dim]):not([data-no-dim]):not([data-paperize]) {
+  filter: brightness(0.88) contrast(0.95);
+}
+
+.ps-prose-figure img[data-paperize] {
+  mix-blend-mode: multiply;
+}
+
+:root[data-theme="dark"] .ps-prose-figure img[data-paperize] {
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: screen;
+}
+
+/* Native Modal `<dialog>`, Drawer & Popover Anchor Containment (`modern-web-guidance`) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: var(--bg-backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.ps-paper-drawer[open] {
+  display: flex;
+}
+
+/* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1, §5.2`, `modern-web-guidance` `viewport-aware-dropdowns`) */
+.ps-paper-popover {
+  border: 1px solid var(--border-control);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  padding: 0.9rem 1rem;
+  box-shadow: var(--shadow-popover);
+}
+
+@supports (position-area: block-end) {
+  .ps-paper-popover[data-anchored="true"] {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 8px;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+  }
+}
+
+/* Work-Skin Canvas Isolation Guard (`02 §3.2`) */
+.work-skin-canvas {
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
+  background-color: var(--ws-paper);
+  color: var(--ws-ink);
+}
+
+/* Three V6 Ritual Moments & View Transitions (`02 §6`, `D66`, `D75`) */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(.ps-bird-morph) {
+  animation-duration: var(--dur-bird-return);
+  animation-timing-function: var(--ease-editorial);
+}
+
+::view-transition-group(.ps-edition-morph) {
+  animation-duration: var(--dur-bird-return);
+  animation-timing-function: var(--ease-editorial);
+}
+
+@keyframes ps-stamp-settle {
+  from {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ps-unmask-wipe {
+  from {
+    clip-path: inset(0 0 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 100%);
+  }
+}
+
+.ps-ritual-stamp {
+  animation: ps-stamp-settle var(--dur-stamp) var(--ease-editorial) both;
+}
+
+.ps-ritual-unmask-bar {
+  animation: ps-unmask-wipe var(--dur-unmask) var(--ease-editorial) forwards;
+}
+
+/* V6 Dual-Scheme Media Branching (`modern-web-guidance` `dark-mode-toggle`) — zero JS flash */
+.ps-mode-night {
+  display: none;
+}
+.ps-mode-day {
+  display: block;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ps-mode-day {
+    display: none;
+  }
+  :root:not([data-theme="light"]) .ps-mode-night {
+    display: block;
+  }
+}
+:root[data-theme="dark"] .ps-mode-day {
+  display: none;
+}
+:root[data-theme="dark"] .ps-mode-night {
+  display: block;
+}
+
+/* V6 `/home` L2 Inverted Tower Architectural Geometry (`>= 1024px`) */
+.ps-home-spire-scope {
+  --spire-x-right: calc(0.5 * min(750px, 50vw) - max(24px, 50vw - 576px));
+  --track-mr: 0px;
+}
+
+@media (min-width: 1024px) {
+  .ps-home-spire-scope {
+    --track-mr: max(0px, calc(var(--spire-x-right) + clamp(54px, 5vw, 76px)));
+  }
+  .ps-home-track {
+    width: calc(100% - var(--track-mr));
+  }
+  .ps-home-clock-track {
+    width: calc(100% - var(--track-mr) - 1.5rem);
+  }
+  .ps-pierced-hairline-1px {
+    height: 1px;
+    background: linear-gradient(
+      to left,
+      var(--border-hair) 0,
+      var(--border-hair) max(0px, calc(var(--spire-x-right) - 34px)),
+      transparent max(0px, calc(var(--spire-x-right) - 34px)),
+      transparent calc(var(--spire-x-right) + 34px),
+      var(--border-hair) calc(var(--spire-x-right) + 34px),
+      var(--border-hair) 100%
+    );
+  }
+  .ps-pierced-rule-2px {
+    height: 2px;
+    background: linear-gradient(
+      to left,
+      var(--ink-primary) 0,
+      var(--ink-primary) max(0px, calc(var(--spire-x-right) - 24px)),
+      transparent max(0px, calc(var(--spire-x-right) - 24px)),
+      transparent calc(var(--spire-x-right) + 24px),
+      var(--ink-primary) calc(var(--spire-x-right) + 24px),
+      var(--ink-primary) 100%
+    );
+  }
+}
+
+@media (max-width: 1023px) {
+  .ps-pierced-hairline-1px {
+    height: 1px;
+    background-color: var(--border-hair);
+  }
+  .ps-pierced-rule-2px {
+    height: 2px;
+    background-color: var(--ink-primary);
+  }
+}
+
+/* V6 Native `<details>` Announcement Accordion (`09 §2.2` + `modern-web-guidance` `accordion`) */
+.ps-bulletin-item {
+  border-bottom: 1px solid var(--row-rule-l3);
+}
+.ps-bulletin-item:last-child {
+  border-bottom: 0;
+}
+.ps-bulletin-summary {
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  padding: 0.72rem 0.25rem;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-editorial);
+}
+.ps-bulletin-summary::-webkit-details-marker {
+  display: none;
+}
+.ps-bulletin-summary:hover {
+  background-color: var(--bg-whisper);
+}
+.ps-bulletin-summary::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  flex-shrink: 0;
+  border-right: 1.4px solid var(--ink-muted);
+  border-bottom: 1.4px solid var(--ink-muted);
+  transform: translateY(-1px) rotate(-45deg);
+  transition:
+    transform 0.22s var(--ease-editorial),
+    border-color var(--dur-hover) ease;
+}
+.ps-bulletin-item[open] > .ps-bulletin-summary::before {
+  transform: translateY(-2px) rotate(45deg);
+  border-color: var(--accent-vermilion);
+}
+.ps-bulletin-item::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.ps-bulletin-item:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ps-bulletin-item::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.28s;
+    transition-timing-function: var(--ease-editorial);
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* V6 `(book)` Sticky + Transform Header Collapse (`02 §2.1–2.2`, `D74`) */
+.ps-book-sticky-shell {
+  position: sticky;
+  top: 0;
+  z-index: 102;
+  transition: transform var(--dur-page-fade) var(--ease-editorial);
+}
+
+.ps-book-main-bar {
+  transition: transform var(--dur-page-fade) var(--ease-editorial);
+}
+
+[data-shell="book"][data-header-collapsed="true"] .ps-book-main-bar {
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+@media (pointer: coarse), (max-width: 639px) {
+  [data-shell="book"][data-header-collapsed="true"] .ps-book-sticky-shell {
+    transform: translateY(-100%);
+    pointer-events: none;
+  }
+  [data-shell="book"][data-header-collapsed="true"] .ps-book-main-bar {
+    transform: none;
+  }
+}
+
+/* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */
+@media (prefers-reduced-motion: reduce) {
+  .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
+  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
+  .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
+  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v {
+    transform: none;
+  }
+  .ps-ritual-stamp,
+  .ps-ritual-unmask-bar {
+    animation: none;
+  }
+  .ps-gate-btn,
+  .ps-gate-btn::before,
+  .ps-gate-btn::after,
+  .ps-gate-diamond,
+  .ps-arictia-btn,
+  .ps-arictia-btn__h,
+  .ps-arictia-btn__v,
+  .ps-work-row::before,
+  .ps-work-row-title,
+  .ps-block-heimu,
+  .ps-bulletin-summary,
+  .ps-bulletin-summary::before,
+  .ps-book-sticky-shell,
+  .ps-book-main-bar,
+  .ps-prose a,
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms;
+    animation-delay: 0s;
+    transition-duration: 0.001ms;
+    scroll-behavior: auto;
+  }
+  ::view-transition-group(.ps-bird-morph),
+  ::view-transition-group(.ps-edition-morph),
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none;
+    animation-duration: 0s;
+  }
 }

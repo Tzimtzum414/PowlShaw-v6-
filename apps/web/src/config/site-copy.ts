@@ -791,3 +791,107 @@ export function formatSiteCopy(
     return full;
   });
 }
+
+/**
+ * D29 Visual Direction Specimen centralized copy (`02 §R3.3, §8`, `D29`, `D58–D67`).
+ * Kept as a separate frozen export so `SITE_COPY` leaf keys remain 1:1 synchronized with `@powlshaw/contracts` `CopyOverrideKey`.
+ */
+export const SPECIMEN_COPY = Object.freeze({
+  pageTitle: "V6.0 视觉定调与三大高危原语样张",
+  eyebrow: "P1-V6 · 四案素纸、五色区白名单与 PROTOTYPE-FIRST 签收卷",
+  heading: "破晓 V6.0 设计系统定调与高危原语样张",
+  lead: "本卷同屏呈现四案可切换素纸 × 夜间温润墨砚、五色区白名单、ArictiaButton / GateFrameButton、28px 柔和点格子与 20px 圆滴气泡，并先行隔离打样 CycleWheel⇄EditionStrip、纯 SVG SilkLayer 与空房间 Canvas 2D 竖排 CJK 导出。",
+  openBookWorkbenchLink: "进入内书单栏黄金书页样张（1280px [A+ 21px] & sticky 上收核验） →",
+  backToEditorialSpecimen: "← 返回外刊 V6 总览样张",
+  sections: {
+    s1Eyebrow: "签收一 · 纸墨色板与 3+9 骨架",
+    s1Title: "暖昼 / 暖墨夜四底三墨与旧版冷灰淘汰对照",
+    s1Note: "全站取消冷蓝夜底与冷灰细线，微暖炭墨在昼夜四类底纸上全面达成 AAA 对比度。",
+    warmInkLabel: "现行基线 · 微暖炭墨（#1A1916 / #3D3A34 / #5C5850）",
+    legacyColdLabel: "淘汰参考 · 旧冷灰墨（#181A1F / #3A3F4A / #565B66 · 仅留样张对照）",
+    s2Eyebrow: "签收二 · 内书和纸瓦片三档比对",
+    s2Title: "256×256 预烘无缝 AVIF 纸纹不透明度实机校准",
+    s2Note:
+      "纸纹仅铺设于内书外框 --bg-washi-frame，浮动书页 --bg-book-page 与阅读眉栏 100% 零纹理。",
+    grainTierLow: "浅档（昼 0.04 / 夜 0.03）",
+    grainTierMid: "中档默认（昼 0.06 / 夜 0.04）",
+    grainTierHigh: "深档（昼 0.08 / 夜 0.05）",
+    floatingSheetSample: "浮动书页纯净无纹区（washi ↔ book ≥ 1.20:1）",
+    s3Eyebrow: "签收三 · 三级线制与漫游索书卡",
+    s3Title: "L1 栏头线自动消重、长短列表呼吸律与双层对战行",
+    s3ShortListHeading: "短列表（≤ 8 行 · 自动隐藏行间线靠行距呼吸）",
+    s3LongListHeading: "长列表（> 8 行 · L3 半透明细线 + 悬停左侧 2px 竖标）",
+    s3CallSlipExcerpt:
+      "冬至后第三场雪落下来的时候，旧天文台的铜浑仪还停在去岁春分的刻度上。守夜人把煤油灯拨低半寸，听见山谷尽头的铁轨传来一声极轻的震颤——那是十年才途经此地一次的夜间邮政列车。",
+    s4Eyebrow: "签收四 · 字体栈与标点归位",
+    s4Title: "源流明体 · 思源宋体 · 霞鹜文楷与 PS-CJK-Punct 连续标点挤压",
+    s4PunctSampleZh:
+      "中文语境（PS-CJK-Punct + chws）：他说：“破晓将至——你听见《星图》里的回响了吗？”（「正是此刻。」）《旧制》，卷一。",
+    s4PunctSampleEn:
+      "Latin Context (Newsreader Native — no PS-CJK-Punct): “Dawn breaks — ‘listen to the astrolabe’s quiet chime,’ she wrote in Vol. IX…”",
+    s4IndentModeLabel: "中文铅印默认（cjk_indent · 首行缩进 2em + 零段距）",
+    s4ModernModeLabel: "现代随笔块状（modern_block · 零缩进 + 空 1 --lh 段距）",
+    s4SamplePara1:
+      "纸页并非盛放字句的透明器皿，它本身便参与着每一次呼吸与停顿。当铅字以四十宇一行落定于清润和纸之上，行间的留白便成了读者目光驻足的回廊。",
+    s4SamplePara2:
+      "至于页边的批注与题记，则交由霞鹜文楷与 Newsreader Italic 斜体轻声唱和，去除博客时代粗重的侧边竖条，仅凭两字缩进维系古籍眉批的克制分寸。",
+    s4Blockquote:
+      "「凡百工之事，皆贵平直方正；唯字里行间留三分温润，夜读方不刺目。」——《破晓排印札记 · Appendix Typography》",
+    s5Eyebrow: "签收五 · 五档同源红系完整东京塔与尺度锐度矩阵",
+    s5Title: "4× 无损母版离线预烘焙 1x/2x/3x 锐化档（全轮廓零裁切零模糊 · 五档红调按页适配）",
+    s5CoreHeading: "五档同源红系完整倒悬东京塔（贴顶线贴右缘 · 昼夜双版实景）",
+    s5ReserveHeading: "三档尺度与窄屏 112px 轮廓锐度实测（hero / masthead / 移动紧凑避让）",
+    s5CoverCollisionLabel: "移动端（< 640px · 112/128px 分段避让）与 1280px [A+ 21px] 零遮字核验",
+    s6Eyebrow: "签收六 · 整像素形符与方头图标",
+    s6Title: "赛道 / 阵营响应式内联 SVG（6px · 7px · 9px）与内书方头尖角图标",
+    s6IconNotice:
+      "红线声明：<Icon /> 覆写 square/miter 方头尖角，严格限定仅内书工具栏、眉栏与信箱调用；外刊层 100% 零图标。",
+    s6MarkWallLabel: "书房点格子触控热区校准（≥ 44×44px 直角方格）",
+    s7Eyebrow: "签收七 · 特活色库与色弱模拟",
+    s7Title: "六组双令牌传统色与双阵营正交互补对（正常 / Protan / Deutan 实机滤镜）",
+    s7PairDefault: "默认对 canglv_jiangzi（▲ 苍绿 vs ▼ 绛紫）",
+    s7PairAlt: "备选对 jiangzi_tenghuang（▲ 绛紫 vs ▼ 藤黄）",
+    s7VisionNormal: "正常色觉（OKLab ΔE ≥ 0.14）",
+    s7VisionProtan: "红色弱模拟 Protan（ΔE ≥ 0.06）",
+    s7VisionDeutan: "绿色弱模拟 Deutan（ΔE ≥ 0.06）",
+    s8Eyebrow: "签收八 · 交互状态与四项仪式",
+    s8Title: "排印式表单套件、形色正交反馈与四项受控仪式动效实验室",
+    s8HeimuSample: "悬停或聚焦此处显影行内黑幕机密文字（未显影态零透字）",
+    s8HighlightSample: "此句挂载固定藤黄派生高亮底 --hl-bg（昼 10.53:1 / 夜 8.04:1 AAA）",
+    s8LinkSample: "中文超链接启用 skip-ink: none 不断裂底笔下划线",
+    s8RitualTrigger: "重播当期三项事件仪式",
+    s8ArchivedModeToggle: "切换已结项归档静默态（archived · 100% 零自动动画）",
+    s9Eyebrow: "签收九 · 正文插图与迷你封面",
+    s9Title: "ProseFigure 智能亮图夜间柔化、线稿纸色化与 OG 迷你排印封面",
+    s9BrightCaption: "白底高亮度插图（is_bright=1 · 夜间自动施加 brightness(0.88) contrast(0.95)）",
+    s9DarkCaption: "深色夜景原画（默认 100% 原貌保留，拒绝一刀切压暗）",
+    s9PaperizeCaption:
+      "黑白星图线稿（data-paperize · 昼 multiply 融纸 / 夜 invert+screen 化入墨纸）",
+    s9OgPreviewLabel: "动态 OG 迷你排印封面（1200×630 比例与 300px 社交缩略图实测）",
+  },
+  bookWorkbench: {
+    pageTitle: "内书单栏黄金书页与覆盖抽屉样张",
+    tocHeading: "分章目录抽屉",
+    tocToggleMobile: "展开目录抽屉",
+    chapters: [
+      { index: "01", title: "第一章 · 子午线上的旧浑仪", words: 3420 },
+      { index: "02", title: "第二章 · 压叶标本与冬夜来信", words: 4180 },
+      { index: "03", title: "第三章 · 潮汐钟表匠的旁注", words: 3890 },
+      { index: "04", title: "第四章 · 破晓前的最后一班列车", words: 5120 },
+    ],
+    workEyebrow: "第十届破晓正赛 · 无分类主卷",
+    workTitle: "子午线上的旧浑仪与潮汐来信",
+    workLead:
+      "谨以此卷核验 1280px 视口下 [A+ 21px] 单栏黄金书页与覆盖式抽屉零水平溢出，以及移动端 48px 单栏沉浸报头 sticky+transform 上收与底边逃生角标。",
+    workAuthor: "执笔：木墨 · 审校：破晓编委会",
+    workCatalogSlip:
+      "馆藏编目签 · 抽选词签：〔子午线〕〔压叶标本〕〔夜行列车〕 · 装帧策略：跟随全站昼夜纸墨",
+    asideHeading: "页边原注与共读便笺（固定 15.5rem）",
+    asideNote1:
+      "〔原注一〕浑仪赤道环刻周天三百六十五又四分之一度，字号设下限 max(12.5px, 0.8em)，缩至 14px 亦不发虚。",
+    asideNote2:
+      "〔共读便笺 · 林深〕此处双破折号「——」经 PS-CJK-Punct 合字不断裂，右廊固定 248px 永不挤压中央四十宇版心。",
+    asideNote3:
+      "〔排版校记〕向下滚动逾一屏（100vh）后，键鼠桌面常驻 34px 护眼眉栏，触控与移动端浮现底边 [标准纸本] 逃生角标。",
+  },
+});

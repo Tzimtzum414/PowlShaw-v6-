@@ -1,0 +1,537 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { SITE_COPY } from "@/config/site-copy";
+import { BrandMark } from "@/components/primitives/BrandMark";
+import {
+  applyPaperToDom,
+  applyThemeSettingToDom,
+  DayNightPaperPopover,
+  V6_PAPERS,
+} from "@/components/primitives/DayNightPaperPopover";
+import { Icon } from "@/components/primitives/Icon";
+import { PaperDialog, PaperDrawer } from "@/components/primitives/overlays";
+import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
+
+export interface EditorialHeaderProps {
+  /** Optional display name for logged-in user when hydrated inside a private shell. */
+  accountDisplayName?: string;
+  unreadInboxCount?: number;
+}
+
+interface ChannelSubItem {
+  readonly label: string;
+  readonly href: string;
+}
+
+interface PrimaryChannel {
+  readonly key: string;
+  readonly label: string;
+  readonly href: string;
+  readonly subItems?: readonly ChannelSubItem[];
+}
+
+const emptySubscribe = () => () => {};
+const getIsAppleClient = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+const getIsAppleServer = () => false;
+
+function subscribeCookieState(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onFocus = () => onStoreChange();
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("ps-auth-change", onFocus);
+  return () => {
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("ps-auth-change", onFocus);
+  };
+}
+
+function getIsLoggedInClient(): boolean {
+  if (typeof document === "undefined") return false;
+  return /(?:^|;\s*)ps_logged_in=1(?:;|$)/.test(document.cookie);
+}
+
+function getIsLoggedInServer(): boolean {
+  return false;
+}
+
+/**
+ * V6.0 Single-Layer 58px Sticky Translucent Masthead (`00 §4.2`, `02 §2.1`, `D70`, `D74`):
+ * - Desktop (`>= 1024px`): Brand + `EST. 2017` + 6 primary channels (`正赛 / 活动 / 共读 / 实验室 [no dropdown] / 评议 / 讨论室`)
+ *   + fine vertical divider + independent `空房间` (`/wander`)
+ * - Right fixed order: `检索` (`⌘K`/`Ctrl K`) · `消息` (logged-in only, zero red dot) · `DayNightPaperPopover` · `个人ID▾` (`max-w-[8em]` ellipsis via `useSyncExternalStore` on `ps_logged_in=1`, zero anonymous fetch)
+ * - `< 1024px`: Collapses into right-sliding pure-white `PaperDrawer` with `>= 44×44px` hit areas.
+ */
+export function EditorialHeader({
+  accountDisplayName,
+  unreadInboxCount = 0,
+}: Readonly<EditorialHeaderProps>) {
+  useRoutePopoverCleanup();
+  const pathname = usePathname();
+  const accountPopoverId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const accountPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [openSubmenuKey, setOpenSubmenuKey] = useState<string | null>(null);
+
+  const isApple = useSyncExternalStore(emptySubscribe, getIsAppleClient, getIsAppleServer);
+  const isLoggedIn = useSyncExternalStore(
+    subscribeCookieState,
+    getIsLoggedInClient,
+    getIsLoggedInServer,
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+      if (e.key === "Escape") {
+        setOpenSubmenuKey(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    const el = accountPopoverRef.current;
+    if (!el) return;
+    const onToggle = () => {
+      setAccountOpen(el.matches(":popover-open"));
+    };
+    el.addEventListener("toggle", onToggle);
+    return () => el.removeEventListener("toggle", onToggle);
+  }, [isLoggedIn]);
+
+  const { nav, topbar, searchModal, colophon } = SITE_COPY.chrome;
+  const { pages, prologue } = SITE_COPY;
+  const searchShortcut = isApple ? nav.searchShortcutMac : nav.searchShortcutOther;
+
+  const primaryChannels: readonly PrimaryChannel[] = [
+    {
+      key: "powlshaw",
+      label: nav.powlshaw,
+      href: "/powlshaw",
+      subItems: [
+        { label: pages.powlshaw.title, href: "/powlshaw" },
+        { label: pages.powlshaw.enterReviewsLink, href: "/reviews" },
+      ],
+    },
+    {
+      key: "events",
+      label: nav.events,
+      href: "/events",
+      subItems: [{ label: pages.events.title, href: "/events" }],
+    },
+    {
+      key: "reading",
+      label: nav.reading,
+      href: "/reading",
+      subItems: [{ label: pages.reading.title, href: "/reading" }],
+    },
+    // `实验室` has NO dropdown (`00 §4.2`, `D70`, `D73`)
+    { key: "lab", label: nav.lab, href: "/lab" },
+    {
+      key: "reviews",
+      label: nav.reviews,
+      href: "/reviews",
+      subItems: [
+        { label: pages.reviews.groupMainEvents, href: "/reviews" },
+        { label: pages.reviews.groupSpecialEvents, href: "/reviews" },
+      ],
+    },
+    {
+      key: "salon",
+      label: nav.salon,
+      href: "/salon",
+      subItems: [
+        { label: pages.salon.notesHeading, href: "/salon/notes" },
+        { label: pages.salon.threadsHeading, href: "/salon/threads" },
+      ],
+    },
+  ];
+
+  const inboxLabel =
+    unreadInboxCount > 0
+      ? nav.inboxUnreadTemplate.replace("{count}", String(unreadInboxCount))
+      : nav.inbox;
+
+  const displayAccount = accountDisplayName?.trim() || topbar.accountMenuProfile;
+
+  return (
+    <>
+      <header className="sticky top-0 z-[100] h-[var(--header-main-h)] border-b border-[var(--border-hair)] bg-[var(--bg-header-frost)] backdrop-blur-[10px]">
+        <div className="mx-auto flex h-full max-w-[1200px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Left: Brand + EST. 2017 + 6 Primary Channels + Independent Empty Room */}
+          <div className="flex min-w-0 items-center gap-4 xl:gap-6">
+            <Link
+              href="/home"
+              aria-label={nav.brandHomeAriaLabel}
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 text-[var(--ink-primary)] no-underline"
+            >
+              <BrandMark size={24} showWordmark hideLatinOnMobile enableViewTransition />
+              <span className="hidden font-[family-name:var(--font-mono)] text-[11px] tracking-[0.08em] text-[var(--ink-muted)] xl:inline">
+                {topbar.estLabel}
+              </span>
+            </Link>
+
+            <nav
+              aria-label={nav.mobileDrawerTitle}
+              className="hidden items-center gap-3.5 font-[family-name:var(--font-ui)] text-[13px] font-medium lg:flex xl:gap-5"
+            >
+              {primaryChannels.map((ch) => {
+                const isActive = pathname === ch.href || pathname.startsWith(`${ch.href}/`);
+                const hasSub = Boolean(ch.subItems && ch.subItems.length > 0);
+                const isSubOpen = openSubmenuKey === ch.key;
+
+                return (
+                  <div
+                    key={ch.key}
+                    className="relative flex items-center"
+                    onMouseEnter={hasSub ? () => setOpenSubmenuKey(ch.key) : undefined}
+                    onMouseLeave={hasSub ? () => setOpenSubmenuKey(null) : undefined}
+                    onBlurCapture={
+                      hasSub
+                        ? (e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setOpenSubmenuKey(null);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <Link
+                      href={ch.href}
+                      aria-current={isActive ? "page" : undefined}
+                      onFocus={hasSub ? () => setOpenSubmenuKey(ch.key) : undefined}
+                      className={`py-1 whitespace-nowrap no-underline transition-colors duration-[140ms] ${
+                        isActive
+                          ? "border-b-2 border-[var(--accent-vermilion)] text-[var(--ink-primary)]"
+                          : "border-b-2 border-transparent text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion-ink)]"
+                      }`}
+                    >
+                      {ch.label}
+                    </Link>
+
+                    {hasSub && ch.subItems ? (
+                      <div
+                        inert={!isSubOpen}
+                        className={`absolute top-full left-0 z-[110] pt-2 transition-opacity duration-[140ms] ${
+                          isSubOpen
+                            ? "visible pointer-events-auto opacity-100"
+                            : "invisible pointer-events-none opacity-0"
+                        }`}
+                      >
+                        <div className="min-w-[144px] border border-[var(--border-control)] bg-[var(--bg-sheet)] py-1.5 shadow-[var(--shadow-popover)]">
+                          {ch.subItems.map((sub) => (
+                            <Link
+                              key={`${ch.key}-${sub.label}`}
+                              href={sub.href}
+                              onClick={() => setOpenSubmenuKey(null)}
+                              className="flex min-h-[34px] items-center px-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                            >
+                              {sub.label}
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+
+              <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-hair)]" />
+
+              <Link
+                href="/wander"
+                aria-current={pathname === "/wander" ? "page" : undefined}
+                className={`py-1 whitespace-nowrap no-underline transition-colors duration-[140ms] ${
+                  pathname === "/wander"
+                    ? "border-b-2 border-[var(--zone-wander-ink)] text-[var(--ink-primary)]"
+                    : "border-b-2 border-transparent text-[var(--zone-wander-ink)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {nav.wander}
+              </Link>
+            </nav>
+          </div>
+
+          {/* Right Fixed Order (`00 §4.2`): Search · Inbox (logged-in) · DayNightPaperPopover · AccountID▾ / Login · Drawer */}
+          <div className="flex shrink-0 items-center gap-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)] max-sm:min-h-[44px] [@media(pointer:coarse)]:min-h-[44px]"
+            >
+              <span>{nav.search}</span>
+              <kbd className="hidden font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] lg:inline">
+                {searchShortcut}
+              </kbd>
+            </button>
+
+            {isLoggedIn ? (
+              <Link
+                href="/inbox"
+                className="hidden min-h-[34px] items-center px-1 whitespace-nowrap text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline lg:inline-flex [@media(pointer:coarse)]:min-h-[44px]"
+              >
+                {inboxLabel}
+              </Link>
+            ) : null}
+
+            <DayNightPaperPopover />
+
+            {isLoggedIn ? (
+              <div className="relative hidden lg:inline-flex">
+                <button
+                  type="button"
+                  popoverTarget={`ps-account-${accountPopoverId}`}
+                  aria-expanded={accountOpen}
+                  aria-controls={`ps-account-${accountPopoverId}`}
+                  className="inline-flex min-h-[34px] max-w-[10.5rem] cursor-pointer items-center gap-1 border border-transparent bg-transparent px-1.5 text-[var(--ink-primary)] hover:border-[var(--border-hair)] [@media(pointer:coarse)]:min-h-[44px]"
+                >
+                  <span className="max-w-[8em] truncate">{displayAccount}</span>
+                  <Icon name="chevron-down" size={13} />
+                </button>
+                <div
+                  ref={accountPopoverRef}
+                  id={`ps-account-${accountPopoverId}`}
+                  popover="auto"
+                  className="ps-paper-popover fixed top-[64px] right-6 left-auto m-0 w-[188px]"
+                >
+                  <div className="flex flex-col gap-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium">
+                    <Link
+                      href="/authors/me"
+                      className="flex min-h-[34px] items-center px-2 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
+                    >
+                      {topbar.accountMenuProfile}
+                    </Link>
+                    <Link
+                      href="/desk/editor"
+                      className="flex min-h-[34px] items-center px-2 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
+                    >
+                      {topbar.accountMenuUpload}
+                    </Link>
+                    <Link
+                      href="/desk/drawer"
+                      className="flex min-h-[34px] items-center gap-1.5 px-2 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
+                    >
+                      <Icon name="lock" size={12} />
+                      <span>{topbar.accountMenuDrawer}</span>
+                    </Link>
+                    <Link
+                      href="/desk"
+                      className="flex min-h-[34px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    >
+                      {topbar.accountMenuManage}
+                    </Link>
+                    <div className="my-1 border-t border-[var(--border-hair)]" />
+                    <Link
+                      href="/login"
+                      className="flex min-h-[34px] items-center px-2 text-[var(--ink-muted)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    >
+                      {nav.logout}
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <Link
+                href="/login"
+                className="hidden min-h-[34px] items-center px-1.5 whitespace-nowrap text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline lg:inline-flex [@media(pointer:coarse)]:min-h-[44px]"
+              >
+                {nav.login}
+              </Link>
+            )}
+
+            <button
+              type="button"
+              aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen(true)}
+              className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[var(--ink-primary)] lg:hidden"
+            >
+              <span>{nav.mobileDrawerOpen}</span>
+              <span aria-hidden="true">☰</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* < 1024px Pure-White Paper Drawer (`>= 44×44px` hit areas, channels + Empty Room + Day/Night + 4 Papers) */}
+      <PaperDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={nav.mobileDrawerTitle}
+        side="right"
+      >
+        <nav aria-label={nav.mobileDrawerTitle} className="flex flex-col">
+          {primaryChannels.map((ch) => (
+            <div key={ch.key} className="border-b border-[var(--border-hair)]">
+              <Link
+                href={ch.href}
+                onClick={() => setDrawerOpen(false)}
+                className="flex min-h-[48px] items-center justify-between px-2 font-[family-name:var(--font-display-serif)] text-[1rem] text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
+              >
+                <span>{ch.label}</span>
+              </Link>
+              {ch.key === "salon" && ch.subItems ? (
+                <div className="flex gap-2 pb-2 pl-3">
+                  {ch.subItems.map((sub) => (
+                    <Link
+                      key={sub.href}
+                      href={sub.href}
+                      onClick={() => setDrawerOpen(false)}
+                      className="inline-flex min-h-[44px] items-center border border-[var(--border-hair)] px-3 font-[family-name:var(--font-mono)] text-[12px] text-[var(--zone-salon-ink)] no-underline hover:border-[var(--zone-salon-accent)]"
+                    >
+                      {sub.label}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ))}
+
+          <Link
+            href="/wander"
+            onClick={() => setDrawerOpen(false)}
+            className="flex min-h-[48px] items-center justify-between border-b border-[var(--border-hair)] px-2 font-[family-name:var(--font-display-serif)] text-[1rem] text-[var(--zone-wander-ink)] no-underline hover:bg-[var(--bg-whisper)]"
+          >
+            <span>{nav.wander}</span>
+          </Link>
+
+          <div className="mt-4 flex flex-col gap-1 border-b border-[var(--border-hair)] pb-4 font-[family-name:var(--font-ui)] text-[13px] font-medium">
+            {isLoggedIn ? (
+              <>
+                <Link
+                  href="/inbox"
+                  onClick={() => setDrawerOpen(false)}
+                  className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
+                >
+                  {inboxLabel}
+                </Link>
+                <Link
+                  href="/desk/editor"
+                  onClick={() => setDrawerOpen(false)}
+                  className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
+                >
+                  {topbar.accountMenuUpload}
+                </Link>
+                <Link
+                  href="/desk/drawer"
+                  onClick={() => setDrawerOpen(false)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
+                >
+                  <Icon name="lock" size={12} />
+                  <span>{topbar.accountMenuDrawer}</span>
+                </Link>
+              </>
+            ) : (
+              <Link
+                href="/login"
+                onClick={() => setDrawerOpen(false)}
+                className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-primary)] no-underline hover:underline"
+              >
+                {nav.login}
+              </Link>
+            )}
+            <Link
+              href="/search"
+              onClick={() => setDrawerOpen(false)}
+              className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
+            >
+              {nav.search}
+            </Link>
+            <Link
+              href="/"
+              onClick={() => setDrawerOpen(false)}
+              className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-muted)] no-underline hover:text-[var(--ink-primary)]"
+            >
+              [ {colophon.backToPrologue} ]
+            </Link>
+          </div>
+
+          <div className="mt-4 flex flex-col gap-3 px-1">
+            <div className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {prologue.themeLightLabel} / {prologue.themeDarkLabel}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { key: "light", label: topbar.themeLightFull },
+                  { key: "dark", label: topbar.themeDarkFull },
+                  {
+                    key: "system",
+                    label: `${prologue.themeLightLabel}/${prologue.themeDarkLabel}`,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => applyThemeSettingToDom(item.key, true)}
+                  className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {topbar.paperSectionLabel}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {V6_PAPERS.map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => applyPaperToDom(p.key, true)}
+                  className="flex min-h-[44px] cursor-pointer items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
+                    style={{ backgroundColor: p.dayHex }}
+                  />
+                  <span>{p.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </nav>
+      </PaperDrawer>
+
+      {/* Quick Search Shell Dialog */}
+      <PaperDialog
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        title={searchModal.dialogTitle}
+      >
+        <div className="flex flex-col gap-3">
+          <input
+            type="search"
+            autoFocus
+            placeholder={searchModal.inputPlaceholder}
+            aria-label={searchModal.dialogTitle}
+            className="min-h-[44px] w-full border-0 border-b border-[var(--border-control)] bg-transparent px-0 py-1.5 font-[family-name:var(--font-body-serif)] text-[0.95rem] text-[var(--ink-primary)] focus:border-b-2 focus:border-[var(--ink-primary)] focus:outline-none"
+          />
+          <div className="flex items-center justify-between gap-3">
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {searchModal.keyboardHint}
+            </p>
+            <Link
+              href="/search"
+              onClick={() => setSearchOpen(false)}
+              className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] no-underline hover:underline"
+            >
+              {pages.home.viewAllWorksLink} →
+            </Link>
+          </div>
+        </div>
+      </PaperDialog>
+    </>
+  );
+}
