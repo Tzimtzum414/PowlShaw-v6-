@@ -837,11 +837,11 @@ export const SPECIMEN_COPY = Object.freeze({
       "至于页边的批注与题记，则交由霞鹜文楷与 Newsreader Italic 斜体轻声唱和，去除博客时代粗重的侧边竖条，仅凭两字缩进维系古籍眉批的克制分寸。",
     s4Blockquote:
       "「凡百工之事，皆贵平直方正；唯字里行间留三分温润，夜读方不刺目。」——《破晓排印札记 · Appendix Typography》",
-    s5Eyebrow: "签收五 · 品牌印与十六枚铜版题饰",
-    s5Title: "单路径阴刻飞鸟圆印、16 枚公版博物题饰（98px）与封面防碰撞核验",
-    s5CoreHeading: "核心页眉与异常页题饰（AST-05 至 AST-14 · 10 枚）",
-    s5ReserveHeading: "特活六色储备题饰库（AST-R1 至 AST-R6 · 6 枚，含 4 枚东亚博物）",
-    s5CoverCollisionLabel: "季刊封面黄金开本防碰撞实测（三位馆藏数 816 × 右上浑天仪题饰）",
+    s5Eyebrow: "签收五 · 五档同源红系完整东京塔与尺度锐度矩阵",
+    s5Title: "4× 无损母版离线预烘焙 1x/2x/3x 锐化档（全轮廓零裁切零模糊 · 五档红调按页适配）",
+    s5CoreHeading: "五档同源红系完整倒悬东京塔（贴顶线贴右缘 · 昼夜双版实景）",
+    s5ReserveHeading: "三档尺度与窄屏 112px 轮廓锐度实测（hero / masthead / 移动紧凑避让）",
+    s5CoverCollisionLabel: "移动端（< 640px · 112/128px 分段避让）与 1280px [A+ 21px] 零遮字核验",
     s6Eyebrow: "签收六 · 整像素形符与方头图标",
     s6Title: "赛道 / 阵营响应式内联 SVG（6px · 7px · 9px）与内书方头尖角图标",
     s6IconNotice:

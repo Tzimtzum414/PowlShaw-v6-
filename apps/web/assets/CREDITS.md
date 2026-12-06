@@ -7,11 +7,12 @@
 
 ## 一、品牌印章与纸纤维瓦片资产（`AST-01`、`AST-02`、`AST-24`）
 
-| 资产编号 | 文件路径                                                                 | 说明与生成方式                                                                                                                             | 授权状态                               |
-| -------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
-| `AST-01` | `apps/web/assets/brand/brand-mark.svg`、`apps/web/public/brand-mark.svg` | 基于破晓既有原稿 `apps/web/assets/brand/apple-touch-icon.png` 单路径矢量化重绘的「实心圆 + 阴刻飞鸟」负形印章（昼夜严守实心圆负形关系）    | 破晓写作组原创自有品牌资产             |
-| `AST-02` | `apps/web/public/{favicon.svg,favicon.ico,apple-touch-icon.png}`         | 自适应昼夜矢量 `favicon.svg`、`16/32/48` 多尺寸 `favicon.ico` 及预留 `10%`（`18px`）`#FAF8F4` 清润和纸安全边的 `180×180` 触控图标          | 破晓写作组原创自有品牌资产             |
-| `AST-24` | `apps/web/public/textures/washi-grain.*.avif`                            | 由 `@powlshaw/asset-pipeline`（`buildPaperGrain`）确定性周期噪声算法生成的 `256×256` 无缝灰度纸纤维瓦片（`≤ 6 KB`，零实时 `feTurbulence`） | 程序化数学生成（CC0 等效自有代码产物） |
+| 资产编号 | 文件路径                                                                                | 说明与生成方式                                                                                                                                                                                                                                                            | 授权状态                               |
+| -------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `AST-01` | `apps/web/assets/brand/brand-mark.svg`、`apps/web/public/brand-mark.svg`                | 基于破晓既有原稿 `apps/web/assets/brand/apple-touch-icon.png` 单路径矢量化重绘的「实心圆 + 阴刻飞鸟」负形印章（昼夜严守实心圆负形关系）                                                                                                                                   | 破晓写作组原创自有品牌资产             |
+| `AST-02` | `apps/web/public/{favicon.svg,favicon.ico,apple-touch-icon.png}`                        | 自适应昼夜矢量 `favicon.svg`、`16/32/48` 多尺寸 `favicon.ico` 及预留 `10%`（`18px`）`#FAF8F4` 清润和纸安全边的 `180×180` 触控图标                                                                                                                                         | 破晓写作组原创自有品牌资产             |
+| `AST-03` | `apps/web/assets/tower/tower-v6-3d-{day,night}-4x.png`、`apps/web/public/plates/tower/` | 破晓倒悬东京塔 4× 原生无损透明 3D 渲染母版（昼/夜 `3632×3880`）、`/home` 首页三档主图 WebP，以及由 `scripts/build-tower-plates.mjs` 离线预烘焙的 5 档同源红系完整轮廓锐化 WebP（`vermilion / lacquer / mist / amber / crimson`，各含 `1x/2x/3x` 昼/夜双版，零裁切零模糊） | 破晓写作组原创自有视觉资产             |
+| `AST-24` | `apps/web/public/textures/washi-grain.*.avif`                                           | 由 `@powlshaw/asset-pipeline`（`buildPaperGrain`）确定性周期噪声算法生成的 `256×256` 无缝灰度纸纤维瓦片（`≤ 6 KB`，零实时 `feTurbulence`）                                                                                                                                | 程序化数学生成（CC0 等效自有代码产物） |
 
 ---
 

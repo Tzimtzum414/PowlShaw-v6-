@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { EMBLEM_ASSET_KEYS, type EmblemAssetKey } from "@powlshaw/contracts";
 import { SPECIMEN_COPY } from "@/config/site-copy";
+import {
+  TOWER_TONE_KEYS,
+  TOWER_TONE_MANIFEST,
+  type TowerToneKey,
+} from "@/lib/ui/tower-plates-manifest.generated";
 import { BookTitleBlock } from "@/components/book/BookTitleBlock";
 import {
   SpecimenInteractiveLab,
@@ -11,12 +15,12 @@ import {
 import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { ControlStrip } from "@/components/primitives/ControlStrip";
-import { Etching } from "@/components/primitives/Etching";
 import { Fleuron } from "@/components/primitives/Fleuron";
 import { Icon, type IconName } from "@/components/primitives/Icon";
 import { ProseFigure } from "@/components/primitives/ProseFigure";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
 import { SectionRule } from "@/components/primitives/SectionRule";
+import { TowerPlate } from "@/components/primitives/TowerPlate";
 import { TrackGlyph } from "@/components/primitives/TrackGlyph";
 
 export const metadata: Metadata = {
@@ -24,22 +28,43 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-const CORE_ETCHING_KEYS: readonly EmblemAssetKey[] = [
-  "armillary",
-  "fern-moon",
-  "orrery",
-  "owl",
-  "compass",
-  "herbarium",
-  "alembic",
-  "cabinet",
-  "hourglass",
-  "comet",
+const TOWER_SCALE_SAMPLES: ReadonlyArray<{
+  readonly id: string;
+  readonly labelZh: string;
+  readonly detail: string;
+  readonly tone: TowerToneKey;
+  readonly heightClass: string;
+  readonly clearanceClass: string;
+  readonly zone: "core" | "salon";
+}> = [
+  {
+    id: "scale-hero",
+    labelZh: "中号完整塔 · hero（220px / 移动 128px）",
+    detail: "/powlshaw 正赛总馆 · /events 大型活动封面",
+    tone: "vermilion",
+    heightClass: "h-[128px] sm:h-[180px] lg:h-[208px]",
+    clearanceClass: "pr-[8rem] sm:pr-[11rem] lg:pr-[12.5rem]",
+    zone: "core",
+  },
+  {
+    id: "scale-masthead",
+    labelZh: "小号完整塔 · masthead（156px / 移动 112px）",
+    detail: "/reading 共读 · /search 全站检索",
+    tone: "lacquer",
+    heightClass: "h-[112px] sm:h-[136px] lg:h-[156px]",
+    clearanceClass: "pr-[7rem] sm:pr-[8.5rem] lg:pr-[9.75rem]",
+    zone: "core",
+  },
+  {
+    id: "scale-salon",
+    labelZh: "青瓷区素绯塔 · masthead（156px / 移动 112px）",
+    detail: "/salon 讨论室青瓷顶线 × 素绯浅朱完整塔",
+    tone: "mist",
+    heightClass: "h-[112px] sm:h-[136px] lg:h-[156px]",
+    clearanceClass: "pr-[7rem] sm:pr-[8.5rem] lg:pr-[9.75rem]",
+    zone: "salon",
+  },
 ];
-
-const RESERVE_ETCHING_KEYS: readonly EmblemAssetKey[] = EMBLEM_ASSET_KEYS.filter((k) =>
-  k.startsWith("reserve-"),
-);
 
 const ICON_SPECIMEN_NAMES: readonly IconName[] = [
   "book-open",
@@ -124,9 +149,11 @@ export default function VisualSpecimenPage() {
     <div className="flex flex-col">
       <RouteHeadingFocus targetId="specimen-main-heading" />
 
-      {/* Editorial Asymmetric Masthead Band (bottom L1 rule provided by adjacent SectionRule) */}
-      <header className="ps-masthead-band grid grid-cols-1 items-end gap-6 pb-[var(--spacing-1)] lg:grid-cols-12">
-        <div className="lg:col-span-8">
+      {/* Editorial Asymmetric Masthead Band (complete inverted Tokyo Tower flush top-right overhang) */}
+      <header className="ps-masthead-band relative border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-1)] pb-[var(--spacing-1)]">
+        <TowerPlate tone="vermilion" size="hero" placement="overhang" />
+        {/* Tiered avoidance: upper eyebrow + heading clear splayed legs; lower lead & buttons breathe naturally */}
+        <div className="relative z-[1] max-w-[52rem] pr-[8rem] sm:pr-[11rem] lg:pr-[13.5rem]">
           <p className="m-0 mb-[var(--spacing-q)] font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
             {SPECIMEN_COPY.eyebrow}
           </p>
@@ -137,26 +164,23 @@ export default function VisualSpecimenPage() {
           >
             {SPECIMEN_COPY.heading}
           </h1>
-          <p className="mt-[var(--spacing-h)] mb-0 text-[0.95rem] text-[var(--ink-secondary)]">
-            {SPECIMEN_COPY.lead}
-          </p>
-          <div className="mt-[var(--spacing-h)] flex flex-wrap items-center gap-3">
-            <Link
-              href="/specimen-book"
-              className="inline-flex min-h-[44px] items-center border border-[var(--ink-primary)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-page)]"
-            >
-              {SPECIMEN_COPY.openBookWorkbenchLink}
-            </Link>
-            <Link
-              href="/specimen/wheel/10"
-              className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[120ms] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
-            >
-              打开 CycleWheel 跨页打样（第 10 届）→
-            </Link>
-          </div>
         </div>
-        <div className="flex justify-start lg:col-span-4 lg:justify-end">
-          <Etching name="armillary" size="masthead" tone="secondary" />
+        <p className="relative z-[1] mt-[var(--spacing-h)] mb-0 max-w-[46rem] text-[0.95rem] text-[var(--ink-secondary)] sm:pr-[7.5rem] lg:pr-[9.5rem]">
+          {SPECIMEN_COPY.lead}
+        </p>
+        <div className="relative z-[1] mt-[var(--spacing-h)] flex flex-wrap items-center gap-3">
+          <Link
+            href="/specimen-book"
+            className="inline-flex min-h-[44px] items-center border border-[var(--ink-primary)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-page)]"
+          >
+            {SPECIMEN_COPY.openBookWorkbenchLink}
+          </Link>
+          <Link
+            href="/specimen/wheel/10"
+            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[120ms] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
+          >
+            打开 CycleWheel 跨页打样（第 10 届）→
+          </Link>
         </div>
       </header>
 
@@ -291,42 +315,98 @@ export default function VisualSpecimenPage() {
         </div>
       </section>
 
-      {/* BLOCK 4: 16 Copperplate Etchings (Preserved P1 Asset Pipeline) */}
-      <SectionRule eyebrow={sections.s5Eyebrow} />
-      <section className="mt-[var(--spacing-1)] flex flex-col gap-5">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          {CORE_ETCHING_KEYS.map((key) => (
-            <div
-              key={key}
-              className="flex flex-col items-center justify-between gap-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-3"
-            >
-              <Etching name={key} size="specimen" tone="secondary" label={key} />
-              <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)]">
-                {key}
-              </span>
-            </div>
-          ))}
+      {/* BLOCK 4: 5 Red-Spectrum Complete Tokyo Tower Tones & 3-Tier Scale Sharpness Matrix */}
+      <SectionRule eyebrow={sections.s5Eyebrow} adjacentToControlStrip />
+      <ControlStrip className="mt-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)]">
+            {sections.s5Title}
+          </span>
+          <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
+            5 red tones · full silhouette · 1x/2x/3x WebP
+          </span>
+        </div>
+      </ControlStrip>
+
+      <section className="mt-[var(--spacing-1)] flex flex-col gap-6">
+        <div>
+          <p className="m-0 mb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--ink-muted)]">
+            {sections.s5CoreHeading}
+          </p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            {TOWER_TONE_KEYS.map((toneKey) => {
+              const entry = TOWER_TONE_MANIFEST[toneKey];
+              const isSalonCard = toneKey === "mist";
+              return (
+                <div
+                  key={toneKey}
+                  data-zone={isSalonCard ? "salon" : "core"}
+                  className={`relative flex min-h-[256px] flex-col justify-start border border-[var(--border-hair)] border-t-2 bg-[var(--bg-sheet)] p-4 ${
+                    isSalonCard
+                      ? "border-t-[var(--zone-salon-accent)]"
+                      : "border-t-[var(--ink-primary)]"
+                  }`}
+                >
+                  <TowerPlate
+                    tone={toneKey}
+                    size="specimen"
+                    placement="overhang"
+                    loading="lazy"
+                    label={`${entry.labelZh}完整东京塔（${entry.defaultChannel}）`}
+                  />
+                  <div className="relative z-[1] pt-[168px]">
+                    <p className="m-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
+                      {toneKey}
+                    </p>
+                    <p className="m-0 mt-1 font-[family-name:var(--font-display-serif)] text-[1.05rem] text-[var(--ink-primary)]">
+                      {entry.labelZh}
+                    </p>
+                    <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                      {entry.defaultChannel}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {RESERVE_ETCHING_KEYS.map((key) => {
-            const accentKey = key.replace("reserve-", "");
-            return (
+        <div>
+          <p className="m-0 mb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--ink-muted)]">
+            {sections.s5ReserveHeading}
+          </p>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            {TOWER_SCALE_SAMPLES.map((sample) => (
               <div
-                key={key}
-                data-event-accent={accentKey}
-                className="flex flex-col items-center justify-between gap-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-3"
+                key={sample.id}
+                data-zone={sample.zone}
+                className={`relative min-h-[224px] border border-[var(--border-hair)] border-t-2 bg-[var(--bg-sheet)] p-4 ${
+                  sample.zone === "salon"
+                    ? "border-t-[var(--zone-salon-accent)]"
+                    : "border-t-[var(--ink-primary)]"
+                }`}
               >
-                <Etching name={key} size="specimen" tone="event" label={key} />
-                <span
-                  className="font-[family-name:var(--font-mono)] text-[11px]"
-                  style={{ color: "var(--ev-accent-ink)" }}
-                >
-                  {key}
-                </span>
+                <TowerPlate
+                  tone={sample.tone}
+                  placement="overhang"
+                  loading="lazy"
+                  className={sample.heightClass}
+                  label={sample.labelZh}
+                />
+                <div className={`relative z-[1] ${sample.clearanceClass}`}>
+                  <p className="m-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
+                    tone=&quot;{sample.tone}&quot;
+                  </p>
+                  <p className="m-0 mt-1 font-[family-name:var(--font-display-serif)] text-[1rem] leading-[1.4] text-[var(--ink-primary)]">
+                    {sample.labelZh}
+                  </p>
+                </div>
+                <p className="relative z-[1] mt-3 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] sm:pr-[5.5rem]">
+                  {sample.detail}
+                </p>
               </div>
-            );
-          })}
+            ))}
+          </div>
         </div>
       </section>
 

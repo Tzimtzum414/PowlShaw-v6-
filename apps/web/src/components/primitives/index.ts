@@ -48,4 +48,5 @@ export { PaperDialog, PaperDrawer, type PaperDialogProps, type PaperDrawerProps 
 export { ProseFigure, type ProseFigureProps } from "./ProseFigure";
 export { SectionRule, type SectionRuleProps } from "./SectionRule";
 export { Stamp, type StampProps, type StampVariant } from "./Stamp";
+export { TowerPlate, type TowerPlateProps, type TowerToneKey } from "./TowerPlate";
 export { TrackGlyph, type TrackGlyphProps } from "./TrackGlyph";

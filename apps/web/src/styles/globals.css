@@ -141,6 +141,12 @@ h1[tabindex="-1"]:focus-visible {
   stroke-linejoin: miter;
 }
 
+/* Prologue epigraph balanced phrase wrapping (`09 §2.1`) */
+.ps-epigraph-balance {
+  text-wrap: balance;
+  word-break: auto-phrase;
+}
+
 /* Prologue Dual-Hairline Interlocking GateFrameButton (`02 §5.1.1`, `D66`, Scheme B) */
 .ps-gate-btn {
   --gate-stroke: var(--ink-primary);
@@ -153,10 +159,12 @@ h1[tabindex="-1"]:focus-visible {
   justify-content: center;
   gap: 0.55rem;
   padding-inline: 1.5rem;
+  padding-block: 0.625rem;
   border: 0;
   border-radius: 0;
   font-family: var(--font-body-serif);
   font-size: 0.875rem;
+  line-height: 1.35;
   font-weight: 500;
   letter-spacing: 0.14em;
   color: var(--ink-primary);
@@ -192,6 +200,11 @@ h1[tabindex="-1"]:focus-visible {
   display: inline-block;
   font-size: 0.78em;
   line-height: 1;
+  letter-spacing: 0;
+}
+
+.ps-gate-label {
+  margin-inline-end: -0.14em;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -225,6 +238,11 @@ h1[tabindex="-1"]:focus-visible {
 .ps-gate-btn:focus-visible {
   background-color: var(--gate-tint);
   color: var(--ink-primary);
+}
+
+.ps-gate-btn[data-tone="secondary"]:hover,
+.ps-gate-btn[data-tone="secondary"]:focus-visible {
+  --gate-stroke: var(--ink-primary);
 }
 
 .ps-gate-btn:hover .ps-gate-diamond,
