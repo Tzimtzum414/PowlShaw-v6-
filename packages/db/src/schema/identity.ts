@@ -1,0 +1,153 @@
+import { desc, sql } from "drizzle-orm";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+/** 03 §5.1 users */
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role", { enum: ["member", "curator", "admin"] })
+    .notNull()
+    .default("member"),
+  status: text("status", { enum: ["active", "suspended", "deactivated"] })
+    .notNull()
+    .default("active"),
+  requirePreReview: integer("require_pre_review").notNull().default(0),
+  resetTokenHash: text("reset_token_hash"),
+  resetExpiresAt: text("reset_expires_at"),
+  inboxRssTokenHash: text("inbox_rss_token_hash").unique(),
+  isActive: integer("is_active").notNull().default(1),
+  createdAt: text("created_at").notNull(),
+});
+
+/** 03 §5.2 sessions */
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    index("idx_sessions_user_id").on(t.userId),
+    index("idx_sessions_expires_at").on(t.expiresAt),
+  ],
+);
+
+/** 03 §5.3 invite_codes */
+export const inviteCodes = sqliteTable("invite_codes", {
+  id: text("id").primaryKey(),
+  code: text("code").notNull().unique(),
+  createdById: text("created_by_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "restrict" }),
+  batchLabel: text("batch_label").notNull(),
+  maxUses: integer("max_uses").notNull().default(1),
+  usedCount: integer("used_count").notNull().default(0),
+  expiresAt: text("expires_at"),
+  createdAt: text("created_at").notNull(),
+});
+
+/** 03 §5.4 authors */
+export const authors = sqliteTable(
+  "authors",
+  {
+    id: text("id").primaryKey(),
+    slug: text("slug").notNull().unique(),
+    displayName: text("display_name").notNull(),
+    bioMarkdown: text("bio_markdown").notNull().default(""),
+    claimedByUserId: text("claimed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    isClaimable: integer("is_claimable").notNull().default(1),
+    linkVisibility: text("link_visibility", { enum: ["public_grouped", "strictly_isolated"] })
+      .notNull()
+      .default("public_grouped"),
+    allowRobotsIndex: integer("allow_robots_index").notNull().default(0),
+    askboxEnabled: integer("askbox_enabled").notNull().default(1),
+    askboxAllowAnonymous: integer("askbox_allow_anonymous").notNull().default(1),
+    inboxRssTokenHash: text("inbox_rss_token_hash").unique(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    index("idx_authors_claimed_by").on(t.claimedByUserId),
+    index("idx_authors_display_name").on(t.displayName),
+  ],
+);
+
+/** 03 §5.5 pen_name_claims */
+export const penNameClaims = sqliteTable(
+  "pen_name_claims",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    authorId: text("author_id")
+      .notNull()
+      .references(() => authors.id, { onDelete: "cascade" }),
+    targetWorkIdsJson: text("target_work_ids_json").notNull().default("[]"),
+    requestedLinkVisibility: text("requested_link_visibility", {
+      enum: ["public_grouped", "strictly_isolated"],
+    })
+      .notNull()
+      .default("public_grouped"),
+    proofNote: text("proof_note").notNull(),
+    status: text("status", { enum: ["pending", "approved", "rejected"] })
+      .notNull()
+      .default("pending"),
+    reviewedById: text("reviewed_by_id").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: text("reviewed_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("uniq_pen_name_claims_pending")
+      .on(t.userId, t.authorId)
+      .where(sql`${t.status} = 'pending'`),
+    index("idx_pen_name_claims_author_status").on(t.authorId, t.status),
+  ],
+);
+
+/** 03 §5.6 notifications */
+export const notifications = sqliteTable(
+  "notifications",
+  {
+    id: text("id").primaryKey(),
+    recipientUserId: text("recipient_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    recipientAuthorId: text("recipient_author_id").references(() => authors.id, {
+      onDelete: "set null",
+    }),
+    type: text("type", {
+      enum: [
+        "work_reviewed",
+        "review_cited",
+        "postscript_added",
+        "askbox_question",
+        "bubble_replied",
+        "comment_replied",
+        "salon_replied",
+        "claim_decided",
+        "event_deadline_reminder",
+      ],
+    }).notNull(),
+    actorDisplay: text("actor_display").notNull(),
+    targetType: text("target_type", {
+      enum: ["work", "review", "askbox", "bubble", "comment", "claim", "salon_post", "event"],
+    }).notNull(),
+    targetId: text("target_id").notNull(),
+    targetUrl: text("target_url").notNull(),
+    excerpt: text("excerpt").notNull().default(""),
+    createdAt: text("created_at").notNull(),
+    readAt: text("read_at"),
+  },
+  (t) => [
+    index("idx_notifications_user_unread").on(t.recipientUserId, t.readAt, desc(t.createdAt)),
+    index("idx_notifications_cleanup").on(t.readAt, t.createdAt),
+  ],
+);

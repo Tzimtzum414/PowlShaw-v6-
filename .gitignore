@@ -58,6 +58,7 @@ Thumbs.db
 # Phase 0 local state and test artifacts
 .local-data/
 .local-storage/
+.local-backups/
 .worktrees/
 .dsh-ops/
 playwright-report/
