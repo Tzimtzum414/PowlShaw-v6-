@@ -15,8 +15,8 @@
 
 | 层级 | 本模块职责 | 约束强度 |
 | --- | --- | --- |
-| **Layer 0 · 刚性底线** | ① 正文 WCAG 2.1 `>= 4.5:1`、大字与交互非文本控件边界/状态图形 `>= 3.0:1`（夜间 `#9E3E37` 仅限静态纯装饰细框与未激活背景丝线，严禁用于输入框/控件边框或选中/激活状态图形，状态图形统一用 `#CC6258`）；② `<= 13px` 的含中文辅助控制标签（开关、状态、密集表头、微徽签、索引签）强制 `>= 12px` + `--font-ui` `500`（仪式按钮 `ArictiaButton` 允许衬线 `>= 14px` `500`）；③ 全站 `color-mix()` 强制 `in oklab`；④ 移动端/`pointer: coarse` 交互触控热区 `>= 44×44px`（桌面弹层内紧凑项 `>= 24×24px`）；⑤ `prefers-reduced-motion: reduce` 动效清零；⑥ 跨路由与滚动收起 `CLS <= 0.01`；⑦ 严禁 SaaS 大红实心 CTA、彩色圆头像、系统彩色 Emoji 图标与杂乱多色贴纸。 | **强制（CI 自动化拦截）** |
-| **Layer 1 · 默认素纸骨相** | 四案可切换素纸底色（默认「宣白月晕 `#F9F8F5`」，首次昼夜默认跟随 `prefers-color-scheme`）+ 纯白书页 `#FFFFFF` 浮阶 + 主站 4% 朱砂/夜间草案三阶窑红 + `Noto Serif SC` / `源流明体` / `霞鹜文楷` + `arictia` 线框动效主按钮 + `58px` 单层轻透顶栏。 | **全站默认（无需重复声明）** |
+| **Layer 0 · 刚性底线** | ① 正文 WCAG 2.1 `>= 4.5:1`、大字与交互非文本控件边界/状态图形 `>= 3.0:1`（夜间 `#9E3E37` 仅限静态纯装饰细框与未激活背景丝线，严禁用于输入框/控件边框或选中/激活状态图形，状态图形统一用 `#CC6258`）；② `<= 13px` 的含中文辅助控制标签（开关、状态、密集表头、微徽签、索引签）强制 `>= 12px` + `--font-ui` `500`（仪式按钮 `ArictiaButton` / `GateFrameButton` 允许衬线 `>= 14px` `500`）；③ 全站 `color-mix()` 强制 `in oklab`；④ 移动端/`pointer: coarse` 交互触控热区 `>= 44×44px`（桌面弹层内紧凑项 `>= 24×24px`）；⑤ `prefers-reduced-motion: reduce` 动效清零；⑥ 跨路由与滚动收起 `CLS <= 0.01`；⑦ 严禁 SaaS 大红实心 CTA、彩色圆头像、系统彩色 Emoji 图标与杂乱多色贴纸。 | **强制（CI 自动化拦截）** |
+| **Layer 1 · 默认素纸骨相** | 四案可切换素纸底色（默认「宣白月晕 `#F9F8F5`」，首次昼夜默认跟随 `prefers-color-scheme`）+ 纯白书页 `#FFFFFF` 浮阶 + 主站 4% 朱砂/夜间草案三阶窑红 + `Noto Serif SC` / `源流明体` / `霞鹜文楷` + `arictia` 线框动效主按钮（门廊 `/` 保留 `GateFrameButton` 错位双框与 `❖` 旋转 `45°`）+ `58px` 单层轻透顶栏。 | **全站默认（无需重复声明）** |
 | **Layer 2 · 分区白名单** | 通过 `apps/web/src/config/zone-tokens.ts` 显式登记的 **5 个命名印色分区**（及 `core` 内 3 项显式组件许可），在保持**全站同底零色温跳变**与 Layer 0 前提下，合法启用专属 4% 印色、微圆滴气泡、隐藏音轨、循环转轮、悬链红丝或二维自由画布。 | **白名单受控解锁** |
 
 **不在本模块范围**：各业务页面线框与交互逻辑归 `03`–`09`；单篇自由 CSS PostCSS 沙盒编译器归 `04`。
@@ -137,7 +137,7 @@ Tailwind v4 **必须**通过 **`@theme inline`** 映射 `--spacing-*` 与语义�
 | `--font-marginalia` | `'PS-CJK-Punct-Kai', 'Newsreader Italic', 'LXGW WenKai Screen', 'Kaiti SC', 'KaiTi', serif` | `400` | 扉页 12 句短句、作者导语、`blockquote`、共读便笺、讨论室 `NOTES`、首页风物轻签；下限 `max(12.5px, 0.8em)` |
 | `--font-en` | `'Newsreader', Georgia, 'Times New Roman', serif` | `300`（仅 `>= 24px`）/ `400` / `600` | 正赛阿拉伯巨数 `10/09`、评议半透作品序号 `01`、共读圆滴气泡数字、点格子编号；开启 `tabular-nums` |
 | `--font-mono` | `'JetBrains Mono', 'Source Code Pro', ui-monospace, monospace` | `400` / `500` | **严格仅限纯数字、英文代码、日期与坐标读数（如 `EST. 2017`、`#01`、`X 08 · Y 18`）；严禁用于含中文的小号控件标签** |
-| `--font-ui` | `system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Noto Sans CJK SC', sans-serif` | `400` / `500` | **凡 `<= 13px` 的含中文辅助控制标签与状态栏（如「状态」「防剧透锁」「共读气泡」「只看楼主」、索引签、密集矩阵表头、微徽签）一律强制 `>= 12px` + `--font-ui` `font-weight: 500`**，彻底消除 `11px` 细针状宋体退化（仪式按钮 `ArictiaButton` 允许保持衬线 `>= 14px` `500`） |
+| `--font-ui` | `system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Noto Sans CJK SC', sans-serif` | `400` / `500` | **凡 `<= 13px` 的含中文辅助控制标签与状态栏（如「状态」「防剧透锁」「共读气泡」「只看楼主」、索引签、密集矩阵表头、微徽签）一律强制 `>= 12px` + `--font-ui` `font-weight: 500`**，彻底消除 `11px` 细针状宋体退化（仪式按钮 `ArictiaButton` / `GateFrameButton` 允许保持衬线 `>= 14px` `500`） |
 
 - **自托管与子集校验**：`apps/web/scripts/build-fonts.mjs` 将 5 款 OFL 字体切分为带指纹 WOFF2 分片（统一 `font-display: swap`），同步产出保留 `GSUB`/`chws`/`halt`/`vhal`/`kern` 表的三套 `PS-CJK-Punct-*` 微子集（单文件 `< 15 KB`）与 `og-display-subset.ttf`；首屏 `<link rel="preload">` 严格限定 3 枚（思源宋体高频片、`Newsreader` 拉丁片、`PS-CJK-Punct-Body-400`）。
 
@@ -145,9 +145,9 @@ Tailwind v4 **必须**通过 **`@theme inline`** 映射 `--spacing-*` 与语义�
 
 ## 5. 按钮动效、控件分级与 `arictia` 交互原语（D68）
 
-### 5.1 核心主操作原语：`ArictiaButton`（复刻 `arictia.github.io` `.button1`）
+### 5.1 站内主操作原语：`ArictiaButton`（复刻 `arictia.github.io` `.button1`）
 
-用于全站高仪式感主操作——扉页双门（`进入质明集` / `空房间`）、评议登录专属 `✥ 执笔评议` / `落笔提交`、空房间 `✥ 抽取` / `打乱房间` / `布置房间`、共读 `✥ 报名本期共读` / `落笔留泡`：
+用于站内高仪式感主操作——评议登录专属 `✥ 执笔评议` / `落笔提交`、空房间 `✥ 抽取` / `打乱房间` / `布置房间`、共读 `✥ 报名本期共读` / `落笔留泡`（门廊 `/` 双门专用 §5.1.1 `GateFrameButton`）：
 
 ```css
 .arictia-btn1 {
@@ -178,11 +178,77 @@ Tailwind v4 **必须**通过 **`@theme inline`** 映射 `--spacing-*` 与语义�
 /* 夜间悬浮纸晕提高至 8%；prefers-reduced-motion: reduce 禁用缩放仅保留静帧微亮与 2px 焦点环 */
 ```
 
+#### 5.1.1 门廊双门专属原语：`GateFrameButton`（方案 B · 恢复 V5 `1px` 错位双框与 `❖` 旋转 `45°`）
+
+仅用于 `/` 门廊双分支入口（`进入质明集` → `/home`、`空房间` → `/wander`，`D66`）：保留 V5 方案 B 双线错位叠印与菱标旋转仪式感，同时满足 V6 Layer 0 无障碍、衬线字阶与合成层动效规范：
+
+- **尺度与字体**：`0px` 直角、`min-width: 196px; min-height: 46px`（自然满足 `pointer: coarse` `>= 44×44px` 触控热区），`14px` 衬线 `font-weight: 500`（`var(--font-body-serif)`，`letter-spacing: 0.14em`），内嵌前导菱标 `❖`（`aria-hidden="true"`）；
+- **色彩与边框纪律**：主分支边框取 `--ink-primary`（或朱砂/夜间激活窑红 `#9E2A22` / `#CC6258`；**严禁夜间取静态装饰色 `#9E3E37` 作交互边框**），次分支降阶取 `--border-control` 与 `--ink-secondary`；
+- **合成层动效与降级**：两枚 `::before` / `::after` 细框以 `inset: 0` 叠加，常规态各自通过 `translate: -3px -2.5px` 与 `translate: 3px 2.5px` 错位 `6px × 5px`；在 `@media (prefers-reduced-motion: no-preference)` 下，`:hover` 与 `:focus-visible` 触发 `220ms cubic-bezier(0.22, 1, 0.36, 1)` 双框收拢对齐（`translate: 0 0`），同时 **`❖` 顺时针旋转 `45°`（`rotate: 45deg`）并转为朱砂/夜间窑红**（文本级 `#9E2A22 / #F09F95`、图形 `#B2342C / #CC6258`），底面浮现 4%/8% 纸晕（或 `--bg-whisper`）；`@media (prefers-reduced-motion: reduce)` 禁用空间位移与旋转动画，仅保留静态双框、微染变化与 `:focus-visible` `2px` 外焦点环；`:active` 转主墨反白。
+
+```css
+.ps-gate-btn {
+  --gate-stroke: var(--ink-primary);
+  --gate-tint: color-mix(in oklab, var(--zone-accent, var(--ink-primary)) 4%, transparent);
+  position: relative;
+  display: inline-flex;
+  min-width: 196px;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding-inline: 1.5rem;
+  font-family: var(--font-body-serif);
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  color: var(--ink-primary);
+  text-decoration: none;
+  transition: background-color 220ms ease, color 220ms ease;
+}
+.ps-gate-btn[data-tone="secondary"] {
+  --gate-stroke: var(--border-control);
+  color: var(--ink-secondary);
+}
+.ps-gate-btn::before,
+.ps-gate-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 1px solid var(--gate-stroke);
+}
+.ps-gate-btn::before { translate: -3px -2.5px; }
+.ps-gate-btn::after { translate: 3px 2.5px; }
+.ps-gate-diamond { display: inline-block; line-height: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .ps-gate-btn::before,
+  .ps-gate-btn::after {
+    transition: translate 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease;
+  }
+  .ps-gate-diamond {
+    transition: rotate 220ms cubic-bezier(0.22, 1, 0.36, 1), color 220ms ease;
+  }
+  .ps-gate-btn:hover::before,
+  .ps-gate-btn:hover::after,
+  .ps-gate-btn:focus-visible::before,
+  .ps-gate-btn:focus-visible::after { translate: 0 0; }
+  .ps-gate-btn:hover .ps-gate-diamond,
+  .ps-gate-btn:focus-visible .ps-gate-diamond { rotate: 45deg; }
+}
+.ps-gate-btn:hover,
+.ps-gate-btn:focus-visible { background-color: var(--gate-tint); color: var(--ink-primary); }
+.ps-gate-btn:hover .ps-gate-diamond,
+.ps-gate-btn:focus-visible .ps-gate-diamond { color: var(--zone-accent, var(--accent-vermilion)); }
+.ps-gate-btn:focus-visible { outline: 2px solid var(--ink-primary); outline-offset: 6px; }
+.ps-gate-btn:active { background-color: var(--ink-primary); color: var(--bg-page); }
+```
+
 ### 5.2 全站按钮颜色分级与反 SaaS 纪律（`refactoring-ui §2.4`）
 
 | 控件层级 | 视觉与颜色规则 | 典型场景 |
 | --- | --- | --- |
-| **一级主操作（单屏唯一分区主色）** | `ArictiaButton` 十字线框，着色严格取所在分区 4% 印色：主站/评议/共读取**朱砂（昼 `#9E2A22` / 夜 `#F09F95`）**、讨论室取**青瓷绿（昼 `#2B665B` / 夜 `#82C2B5`）**、空房间取**素铅银灰（昼 `#4F545C` / 夜 `#AEB6C2`）**。严禁使用实心红底/蓝底大按钮。 | 扉页双门、执笔评议、空房间抽取、共读报名 |
+| **一级主操作（单屏唯一分区主色）** | 站内用 `ArictiaButton` 十字线框，着色严格取所在分区 4% 印色：评议/共读取**朱砂（昼 `#9E2A22` / 夜 `#F09F95`）**、讨论室取**青瓷绿（昼 `#2B665B` / 夜 `#82C2B5`）**、空房间取**素铅银灰（昼 `#4F545C` / 夜 `#AEB6C2`）**；**门廊 `/` 双门专用 `GateFrameButton`（`1px` 错位双框收拢 + `❖` 旋转 `45°` 转朱砂/窑红）**。严禁使用实心红底/蓝底大按钮。 | 扉页双门、执笔评议、空房间抽取、共读报名 |
 | **二级次操作** | 同款 `ArictiaButton` 降阶至主墨 `--ink-primary` / 次墨 `--ink-secondary`，或 `1px solid var(--border-control)` 细框平钮 / 纯文字底划线链接 | 空房间 `打乱房间` / `布置房间`、讨论室发帖、切换视图 |
 | **三级文字微动作与破坏性操作** | 无框文字（`--ink-muted` 或 `--ink-secondary`），悬停显底线；删除/下架/退出平时呈弱墨，仅在二次确认弹窗显朱砂警告 | 移出标本、退出登录、软删附言、取消钉住 |
 | **昼夜与四案素纸切换** | 复刻 `arictia.github.io` `#theme-switcher` 12 芒双环星日 / 弦月纯矢量 SVG（`hover: scale(1.08)`、`0.4s` 转分区印色）；点击展开纯白纸笺 Popover 面板（含昼/夜切换 + 4 套素纸选项，桌面每项交互目标尺寸 `>= 24×24px`，移动端抽屉内升为 `>= 44×44px` 触控条） | 全站顶栏右侧、扉页右上角 |
@@ -206,6 +272,6 @@ Tailwind v4 **必须**通过 **`@theme inline`** 映射 `--spacing-*` 与语义�
 ## 7. 验收标准
 
 - [ ] CI `culori` 脚本自动验算 4 套素纸（`washi / porcelain / dawn / gallery`）× 昼夜两态 × 3 大分区印色（朱砂/三阶窑红、青瓷绿、素铅银灰）**及全部半透明状态令牌 alpha 合成后**的对比度，正文与文本强调色 `>= 4.5:1`、展示大字/状态图形与 `--border-control` `>= 3.0:1`；源码静态扫描强制校验 `#9E3E37` 仅现于静态装饰变量/未激活背景丝，严禁出现于任何输入框/控件边框或选中/激活态样式声明，且确认全仓零 `color-mix(in oklch, ...)`、零 `font-weight: 800`、零裸引 `lucide-react`、零孤立 `768px` 断点、**零 `/\b(?:max-)?md:/` 失效断点前缀**与零系统彩色 Emoji 图标。
-- [ ] 全站中文小号标签核验通过：无任何中文字符以 `< 12px` 或 `--font-mono` 渲染，`<= 13px` 中文辅助标签全部使用 `--font-ui 500`，`ArictiaButton` 为 `14px` 衬线 `500` + `:focus-visible` `2px` 外焦点环；`build-fonts.mjs` 产物包含 `"Noto Serif SC"` / `GenRyuMin` / `LXGW WenKai Screen` / `Newsreader` / `JetBrains Mono` 与 `PS-CJK-Punct-*`（`halt/vhal/chws/kern` 表完整），首屏 `<link rel="preload">` 严格 `<= 3` 枚。
+- [ ] 全站中文小号标签核验通过：无任何中文字符以 `< 12px` 或 `--font-mono` 渲染，`<= 13px` 中文辅助标签全部使用 `--font-ui 500`，`ArictiaButton` 与 `GateFrameButton` 为 `14px` 衬线 `500` + `:focus-visible` `2px` 外焦点环（且门廊 `GateFrameButton` `❖` 悬停/聚焦旋转 `45°` 并遵循 `prefers-reduced-motion`）；`build-fonts.mjs` 产物包含 `"Noto Serif SC"` / `GenRyuMin` / `LXGW WenKai Screen` / `Newsreader` / `JetBrains Mono` 与 `PS-CJK-Punct-*`（`halt/vhal/chws/kern` 表完整），首屏 `<link rel="preload">` 严格 `<= 3` 枚。
 - [ ] 切换 4 套素纸（`data-paper`）与昼夜模式（`data-theme`，首次默认跟随 `prefers-color-scheme`）在关闭 JS 与开启 JS 刷新时均无白屏闪烁（FOUC），在 `/home`、`/powlshaw`、`/reviews`、`/wander`、`/salon`、`/lab` 间跳转时大底色温零跳变、`CLS <= 0.01`。
 - [ ] Playwright 验证 `390px` 移动端、`1024px` 桌面端与 `1440px` 宽屏下 `58px` 顶栏（昼夜/素纸 Popover 目标 `>= 24×24px`、`个人ID▾` 超 8 字省略零换行）、移动纸面抽屉、`48px` 内书单栏沉浸报头（`sticky + transform` 上收与动态 `scroll-margin-top` 精准）、`--measure-book` 在 `390px` 零水平溢出、点格子与触控按钮 `>= 44×44px` 热区、键盘焦点环及 `prefers-reduced-motion: reduce` 全部达标；`zone-tokens.ts` 构建断言拦截 5 色区以外的未登记令牌覆盖。

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { PROLOGUE_EPIGRAPH_INIT_SCRIPT, PROLOGUE_EPIGRAPH_LEAD } from "@powlshaw/contracts";
+import { GateFrameButton } from "@/components/primitives/GateFrameButton";
 import { DEFAULT_EPIGRAPH_POOL, SITE_COPY } from "@/config/site-copy";
 
 export const metadata: Metadata = {
@@ -80,20 +80,14 @@ export default function ProloguePage() {
 
         <nav
           aria-label={copy.brandSubtitle}
-          className="mt-[var(--spacing-h)] flex flex-col items-center gap-[var(--spacing-h)] font-[family-name:var(--font-body-serif)] text-[0.875rem] font-medium"
+          className="mt-[var(--spacing-h)] flex flex-col items-center gap-[var(--spacing-h)]"
         >
-          <Link
-            href="/home"
-            className="inline-flex min-h-[44px] min-w-[196px] items-center justify-center border border-[var(--ink-primary)] px-6 text-[var(--ink-primary)] no-underline transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-          >
+          <GateFrameButton href="/home" variant="primary" birdReturnTransition>
             {copy.primaryActionLabel}
-          </Link>
-          <Link
-            href="/wander"
-            className="inline-flex min-h-[44px] min-w-[196px] items-center justify-center border border-[var(--border-control)] px-6 text-[var(--ink-secondary)] no-underline transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-          >
+          </GateFrameButton>
+          <GateFrameButton href="/wander" variant="secondary" birdReturnTransition>
             {copy.secondaryActionLabel}
-          </Link>
+          </GateFrameButton>
         </nav>
       </section>
 

@@ -94,7 +94,7 @@ git rebase main
 /goal 当前位于 powlshaw-ui（feat/ui），已完成 git rebase main 同步 V6.0 Phase 0c 契约与 site-copy.ts。此前 P1 已构建的字体 WOFF2/PS-CJK-Punct、17 枚铜版题饰 SVG 与 CREDITS.md、brand-mark.svg 与 Favicon 全部保留复用。请先激活 powlshaw-frontend、modern-web-guidance、refactoring-ui 与 tailwind-patterns 技能，按 @docs/handoff/CARBON-EXECUTION-SPEC.md 的【P1】V6 增量升级指令执行：
 1. 重构 src/styles/tokens.css（四案可切换素纸 washi/porcelain/dawn/gallery × 夜间温润墨砚 + 3 分区 4% 印色含夜间三阶窑红 #F09F95/#CC6258/#9E3E37 + @theme inline 显式锁定 640/1024/1280 断点清除 768px + --measure-book: min(100%, clamp(32em,40em,720px)) + "Noto Serif SC" 首位衬线栈）并新增 src/config/zone-tokens.ts（5 色区白名单）。
 2. 升级 scripts/verify-tokens-contrast.mjs：用 culori 验算 4 素纸 × 昼夜 × 3 印色及全部半透明状态令牌 alpha 合成后的对比度，并扫描源码拦截 color-mix(in oklch)、font-weight: 800、裸引 lucide-react、768px 孤立断点、/\b(?:max-)?md:/ 失效断点前缀、彩色 Emoji 图标，以及夜间 #9E3E37 误用于交互边框/激活态样式声明（D75）。
-3. 升级共享原语与壳层：移除 FactionGlyph、TrackGlyph 兼容 'literary'；实装 ArictiaButton、12 芒星日/弦月 DayNightPaperPopover、覆写 1.35px 方头尖角的 <Icon />、EmptyState、CycleWheel 与 EditionStrip 原语；将 (editorial) 升级为 58px 单层轻透顶栏 + <1024px 纯白纸面抽屉；(book) 仅服务 /works/* 与共读章节并实装 sticky+transform 上收与 --shell-visible-h。
+3. 升级共享原语与壳层：移除 FactionGlyph、TrackGlyph 兼容 'literary'；保留并按 V6 Layer 0 精修门廊 GateFrameButton（1px 错位双框 + ❖ 旋转 45°），实装 ArictiaButton、12 芒星日/弦月 DayNightPaperPopover、覆写 1.35px 方头尖角的 <Icon />、EmptyState、CycleWheel 与 EditionStrip 原语；将 (editorial) 升级为 58px 单层轻透顶栏 + <1024px 纯白纸面抽屉；(book) 仅服务 /works/* 与共读章节并实装 sticky+transform 上收与 --shell-visible-h。
 4. 更新定调样张页并执行「三大高危前端组件样张先行（Prototype-First，D75）」：除基础令牌与原语外，提前隔离打样并验收 CycleWheel⇄EditionStrip（含 >=1024px 封面 10 条件 <ViewTransition> 试测，两端禁嵌挂起 <Suspense>、设 width: fit-content 且结束路由焦点）、SilkLayer 纯文档流 <svg>（一次性缓存相对 offsetTop/Left + ResizeObserver 120ms 防抖，零 <canvas> 防 Safari 16.77MP 白屏且零滚动回流）及空房间 Canvas 2D 竖排 CJK 标点导出（调 layoutVerticalCjkText）；派发内置 browser 子代理完成 390×844 / 1024×768 / 1280×800([A+ 21px]) / 1440×900 四视口 × 4 素纸昼夜截屏与零溢出/CLS <= 0.01 断言，跑通 verify-tokens-contrast.mjs + pnpm verify + pnpm build 后提交并更新 docs/handoff/state-ui.md。
 ```
 
@@ -125,7 +125,7 @@ pnpm build; if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
 # 3. 合入 UI V6 设计系统并打 v6.0.0-p1 标签，同步回 powlshaw-core
 Set-Location "e:\Tzimtzum\powlshaw"
-git merge --no-ff feat/ui -m "feat(ui): complete V6.0 P1 4-paper tokens, 5-zone registry, ArictiaButton and 58px shell"
+git merge --no-ff feat/ui -m "feat(ui): complete V6.0 P1 4-paper tokens, 5-zone registry, GateFrameButton/ArictiaButton and 58px shell"
 git tag v6.0.0-p1
 
 Set-Location "e:\Tzimtzum\powlshaw-core"
@@ -238,7 +238,7 @@ Set-Location "e:\Tzimtzum\powlshaw-ui"; git rebase main
 ```text
 /goal 本地数据库已导入十年破晓真实历史作品与活动骨架（详见 @docs/handoff/state-core.md）。请激活 powlshaw-frontend、modern-web-guidance、refactoring-ui 与 ui-states 技能，按 @docs/handoff/CARBON-EXECUTION-SPEC.md 的【P3】章节执行：
 1. Tier-B 派发 flash 子代理拼装 /desk/admin/copy（全站文案覆写、12 句短句库、门廊音轨、空房间铜版图库管理台）与 /desk/admin/bulletins（公告手风琴与《破晓旧制》编辑台）。
-2. Tier-A 主脑精雕：门廊 /（四案素纸零跳变、EST. 2017、12 句「哦，对了，……」双墨阶 SSR pool[0]+PROLOGUE_EPIGRAPH_INIT_SCRIPT 零空白替换与 240ms 淡入切句、ArictiaButton 双门与飞鸟归位 <ViewTransition>、角落羽毛隐藏音轨《白鸟过河滩》默认音量 0.25–0.3 与 800ms 渐入淡出）；季刊首页 /home（黄金开本 + H-02 槽 + 桌面 >=1024px 条件 10 <ViewTransition>〔禁嵌挂起 Suspense 且设 fit-content 与焦点路由〕、纯净留白无标签文学时钟、近期新作 motif_tag、历年破晓、手风琴公告、S-03 奥付）；空房间 /wander（素铅银灰 4:3 白立方、满 24 块即时提示、抽取池过滤〔全站/作品/评议/铜版〕、四轴正交调节条/窄屏底抽屉 + 桌面选中块边角拖拽直接旋转微柄、房内零出处/底部放置匣跳原文、+ 落字、桌面空白拖拽框选多移与键盘微移、await document.fonts.ready + layoutVerticalCjkText 竖排逐字 PNG 明信片导出 + serializeEmptyRoomJsonCanvas .canvas 导出 + <=2000 字符 #room= 引用式分享复原）；全站检索 /search（吸收 /archive AO3 筛选 + 建书篮）与按平台显示 ⌘K/Ctrl K 检索弹窗；/about 与异常页。
+2. Tier-A 主脑精雕：门廊 /（四案素纸零跳变、EST. 2017、12 句「哦，对了，……」双墨阶 SSR pool[0]+PROLOGUE_EPIGRAPH_INIT_SCRIPT 零空白替换与 240ms 淡入切句、GateFrameButton 双门〔1px 错位双框收拢 + ❖ 旋转 45° 变色〕与飞鸟归位 <ViewTransition>、角落羽毛隐藏音轨《白鸟过河滩》默认音量 0.25–0.3 与 800ms 渐入淡出）；季刊首页 /home（黄金开本 + H-02 槽 + 桌面 >=1024px 条件 10 <ViewTransition>〔禁嵌挂起 Suspense 且设 fit-content 与焦点路由〕、纯净留白无标签文学时钟、近期新作 motif_tag、历年破晓、手风琴公告、S-03 奥付）；空房间 /wander（素铅银灰 4:3 白立方、满 24 块即时提示、抽取池过滤〔全站/作品/评议/铜版〕、四轴正交调节条/窄屏底抽屉 + 桌面选中块边角拖拽直接旋转微柄、房内零出处/底部放置匣跳原文、+ 落字、桌面空白拖拽框选多移与键盘微移、await document.fonts.ready + layoutVerticalCjkText 竖排逐字 PNG 明信片导出 + serializeEmptyRoomJsonCanvas .canvas 导出 + <=2000 字符 #room= 引用式分享复原）；全站检索 /search（吸收 /archive AO3 筛选 + 建书篮）与按平台显示 ⌘K/Ctrl K 检索弹窗；/about 与异常页。
 3. 驱动内置 browser 子代理对真实历史稿件验证四视口（390/1024/1280/1440）零溢出、CLS <= 0.01、PNG 导出与 #room= 往返复原，跑通 pnpm verify 与 pnpm build 后提交并更新 docs/handoff/state-ui.md。
 ```
 

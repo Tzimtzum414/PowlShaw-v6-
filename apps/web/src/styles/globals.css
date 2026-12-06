@@ -48,3 +48,107 @@ body {
 :lang(zh) a {
   text-decoration-skip-ink: none;
 }
+
+/* Prologue Dual-Hairline Interlocking GateFrameButton (`02 §5.1.1`, `D66`, Scheme B) */
+.ps-gate-btn {
+  --gate-stroke: var(--ink-primary);
+  position: relative;
+  display: inline-flex;
+  min-width: 196px;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding-inline: 1.5rem;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-body-serif);
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  color: var(--ink-primary);
+  text-decoration: none;
+  transition:
+    background-color 220ms ease,
+    color 220ms ease;
+}
+
+.ps-gate-btn[data-tone="secondary"] {
+  --gate-stroke: var(--border-control);
+  color: var(--ink-secondary);
+}
+
+.ps-gate-btn::before,
+.ps-gate-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 1px solid var(--gate-stroke);
+}
+
+.ps-gate-btn::before {
+  translate: -3px -2.5px;
+}
+
+.ps-gate-btn::after {
+  translate: 3px 2.5px;
+}
+
+.ps-gate-diamond {
+  display: inline-block;
+  font-size: 0.78em;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ps-gate-btn::before,
+  .ps-gate-btn::after {
+    transition:
+      translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms ease;
+  }
+
+  .ps-gate-diamond {
+    transition:
+      rotate 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms ease;
+  }
+
+  .ps-gate-btn:hover::before,
+  .ps-gate-btn:hover::after,
+  .ps-gate-btn:focus-visible::before,
+  .ps-gate-btn:focus-visible::after {
+    translate: 0 0;
+  }
+
+  .ps-gate-btn:hover .ps-gate-diamond,
+  .ps-gate-btn:focus-visible .ps-gate-diamond {
+    rotate: 45deg;
+  }
+}
+
+.ps-gate-btn:hover,
+.ps-gate-btn:focus-visible {
+  background-color: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.ps-gate-btn:hover .ps-gate-diamond,
+.ps-gate-btn:focus-visible .ps-gate-diamond {
+  color: var(--accent-vermilion);
+}
+
+.ps-gate-btn:focus-visible {
+  outline: 2px solid var(--accent-indigo);
+  outline-offset: 6px;
+}
+
+.ps-gate-btn:active {
+  background-color: var(--ink-primary);
+  color: var(--bg-editorial);
+}
+
+.ps-gate-btn:active .ps-gate-diamond {
+  color: currentColor;
+}

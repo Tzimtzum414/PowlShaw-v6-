@@ -89,7 +89,7 @@
    - 揭面使用 `works.needs_search_reindex = 1` + `after()` 分批回写 `search_documents_fts` + Cron 兜底；FTS5 跨句哨兵统一 `_s_`，单字/纯符号查询走转义参数化 LIKE 真实 SQL 路径；`cacheTag` 严格对齐 `01` V6 注册表；UI 文案统一收口于 `apps/web/src/config/site-copy.ts`。
 7. **V6 三层白名单策展治理（取代 V5 审美黑名单，D68 / D74）**：
    - **Layer 0（CI/红队刚性底线）**：正文对比度 `>= 4.5:1`、大字/状态图形/`--border-control` `>= 3.0:1`（夜间 `#9E3E37` 仅限静态纯装饰丝框，严禁作交互边框或激活状态图形且由 `verify-tokens-contrast.mjs` 静态拦截，状态图形取 `#CC6258`；所有半透明状态底色与纸晕统一收口于 `tokens.css` 并经 `culori` alpha 合成对比度校验）；凡 `<= 13px` 含中文辅助控制标签强制 `>= 12px` + `--font-ui 500`；全站 `color-mix()` 锁死 `in oklab`；快照词级 Diff 强制 `<del>` 删除线 + `<ins>` 底划线形色双编码；严禁 `font-weight: 800`、严禁业务代码裸引 `lucide-react`（须走 `<Icon />` 覆写 `1.35px square/miter`）、严禁 `768px` 孤立断点与 `/\b(?:max-)?md:/` 失效前缀、严禁 SaaS 实心大红按钮/彩色圆头像/系统彩色 Emoji 图标；盲审期及作者未勾选 `shareCustomCssSource` 时严禁下发 `raw_custom_css` 源码（防 CSS 注释掉马），盲审前后邻篇严禁按投稿时间排序；`pointer: coarse` 热区 `>= 44×44px`；`prefers-reduced-motion: reduce` 动效清零；`CLS <= 0.01`；
-   - **Layer 1（默认素纸骨相）**：四案可切换素纸（`washi / porcelain / dawn / gallery`）+ `#FFFFFF` 纯白书页浮阶 + `"Noto Serif SC"` 首位衬线栈 + `ArictiaButton` + `58px` 单层顶栏；
+   - **Layer 1（默认素纸骨相）**：四案可切换素纸（`washi / porcelain / dawn / gallery`）+ `#FFFFFF` 纯白书页浮阶 + `"Noto Serif SC"` 首位衬线栈 + `ArictiaButton`（门廊 `/` 双门保留 `GateFrameButton` 错位双框与 `❖` 旋转 `45°`）+ `58px` 单层顶栏；
    - **Layer 2（白名单实验舱）**：所有分区覆盖必须集中登记于 `apps/web/src/config/zone-tokens.ts` 的 5 色区（`core / prologue / salon / wander / works`），越界覆盖构建拦截。
 
 ---
