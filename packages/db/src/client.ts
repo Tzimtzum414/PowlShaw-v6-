@@ -5,12 +5,14 @@ import { createClient, type Client } from "@libsql/client";
 import { drizzle, type LibSQLDatabase } from "drizzle-orm/libsql";
 import * as schema from "./schema/index";
 
-/** 01 §4 R3 — exact PRAGMA order, applied to every fresh connection. */
+const ENABLE_FOREIGN_KEYS = "PRAGMA foreign_keys = ON";
+
+/** 01 §4 R3 — exact PRAGMA order for local SQLite connections. */
 export const SQLITE_PRAGMAS = [
   "PRAGMA journal_mode = WAL",
   "PRAGMA synchronous = NORMAL",
   "PRAGMA busy_timeout = 5000",
-  "PRAGMA foreign_keys = ON",
+  ENABLE_FOREIGN_KEYS,
   "PRAGMA temp_store = MEMORY",
 ] as const;
 
@@ -45,7 +47,9 @@ export function resolveDatabaseConfig(env: NodeJS.ProcessEnv = process.env): Dat
 }
 
 export async function applyPragmas(client: Client): Promise<void> {
-  for (const statement of SQLITE_PRAGMAS) {
+  // Turso rejects the local SQLite tuning PRAGMAs. Keep the FK enablement and check.
+  const statements = client.protocol === "file" ? SQLITE_PRAGMAS : [ENABLE_FOREIGN_KEYS];
+  for (const statement of statements) {
     await client.execute(statement);
   }
   // WAL is unavailable for :memory: databases; the remaining pragmas must still hold.
