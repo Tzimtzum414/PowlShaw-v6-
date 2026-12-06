@@ -46,3 +46,20 @@ pnpm verify && pnpm build
 - V6 增量：0003 改由 `client.migrate` 单事务执行（DDL 前 FK off、事务内 `__powlshaw_fk_guard` 校验、账本同事务、失败回滚并恢复 FK），`db-fk-check`/`seed-local` 复用；`/api/media/lore` 精确前缀直接 404；封存媒体冲突改查 `event_judges`；reading_book 上传拆章、只持久化带 `chapter_index` 的 WebP 插图、原包不落库、成功后清 staging，新增隔离测试覆盖拆章/清洗/索引/删除 staging。
 - 测试改动（非锁定）：`p1-upload-auth.test.ts` 期望对齐 06/07 规格角色；`flash-p1-upload.test.ts` 新增 EPUB 拆章端到端；`flash-p1-backup.test.ts` 发布函数补 CAS 上传；`p1-backup-encrypted.test.ts` 新增门闩（日期/表集/CAS 缺失）与 mediaSource/CAS 复用测试。
 - 仍开放：隔离 R2 最终响应取证；隔离 Turso+R2 两日真实备份与标准 CLI 恢复演练。生产清理在两项完成前保持禁用。
+
+## 第三轮返修回执（2026-12-06，未提交）
+
+- **锁定边界复原**：`tests/sol-redteam/p1.redteam.test.ts` 已从 `b444aa2` 原样恢复；`git diff --exit-code b444aa2 -- tests/sol-redteam/ 'tests/fixtures/sol-redteam-*.json'` 为空。新增验收独立落在 `tests/p1-v6-rework.test.ts`。
+- **隐私与鉴权**：`reviews_xlsx` 对参赛/评委/已评议的 curator/admin 降级为盲态只读（`authorize.ts` + `media/access.ts` 的 `isAdminEngagedWithEvent`），presign/commit 共用；`p1-upload-auth` 新增评委与参赛 admin 反例。
+- **批注迁移**：删除按序号 fallback；`pipeline.ts` 的 `planChapterBubbleRebinds()` 仅在引文于新章节唯一命中时迁移，短引文无上下文/歧义/未命中保留原 `target_id`（历史留批）。`flash-p1-upload` 新增正向迁移用例并纠正原强绑期望。
+- **备份完整性**：媒体条目新增 `cipherSha256`/`cipherBytes` 并由 `materializeCasPool` 回写；门闩对每个 CAS 对象实算密文摘要与字节数，生产追加 Ed25519 manifest 分离签名；冷备 `pull.sh` 验签并逐对象比对密文 SHA-256；50 表行数相等性改为“备份时刻媒体子集”，合法新写入不再误报。
+- **清理原子性**：对象删除失败保留 DB 行、返回 `ok:false`/`cleanup_incomplete`，不写 `backup.last_verified_at`；成功才写完成标记。生产需 `CLEANUP_ENABLED=1`，专用只读凭据缺失/与写键相同则 503。
+- **门禁实测**：`pnpm verify` exit 0（23 文件 / **374 用例**；5 迁移 / 50 表 / FTS5 / 0 FK / integrity OK）；`pnpm build` exit 0 且零警告。`p1-v6-rework` 覆盖签名校验与“仅 Bearer 不解锁清理”。
+- **仍开放（非代码）**：隔离 R2 最终 200/206 字节与 `Cache-Control` 证据；隔离 Turso + R2 两日真实备份与标准 `age` CLI 恢复到空库/空桶演练。完成前生产清理保持 `CLEANUP_ENABLED` 未设置。
+
+## Sol 本轮复核与补修（2026-12-06，未封板）
+
+- **发布及恢复**：生产作业用标准 `age` / `zstd`，CAS 密文跨 runner 复用前验证签名绑定和实际摘要，归档及签名按摘要写入并回读，最后条件写入当日 manifest。冷备按同一布局验签、验摘要，可选失败告警。新增两日演练回归：首日中断后可重试、次日 CAS 不重传、两份备份各自恢复至空库并校验媒体；篡改 CAS 或对象删除失败不写清理完成标记。模拟存储测试不代替 R2 实测。
+- **线上防误配**：R2 不完整不降级到本地签名路由；本地签名无公开默认密钥。云清理无论 `NODE_ENV` 均需显式启用、独立只读凭据、同日签名备份。历史整本书包退役后拒绝访问，保留对象键用于审计回收。上传预签名按账户限流；共读同时保留结项无报名章节图正例和整本包拒绝反例。
+- **最终门禁**：`pnpm verify`（23 文件 / 380 例，包含 32 条锁定红队；5 迁移 / 50 表 / FTS5 / 0 FK / integrity OK），`pnpm build` 通过。红队文件和固定夹具相对 `b444aa2` 零差异。
+- **封板前**：仍须在已授权的隔离云环境完成上述两项演练，生产清理不得启用；此轮未提交、推送或部署。

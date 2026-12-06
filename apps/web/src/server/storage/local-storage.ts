@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -19,8 +19,16 @@ export const DEFAULT_LOCAL_STORAGE_ROOT = resolve(
     resolve(/* turbopackIgnore: true */ process.cwd(), ".local-storage"),
 );
 
+// Both dev handlers and URL signers run in this process. A restart invalidates
+// development URLs unless the operator explicitly configures a local secret.
+const processLocalSecret = Symbol.for("powlshaw.local-storage-signing-secret");
+const devContext = globalThis as typeof globalThis & { [processLocalSecret]?: string };
+
 export function storageSigningSecret(): string {
-  return process.env["STORAGE_SIGNING_SECRET"] ?? "powlshaw-local-storage-secret";
+  return (
+    process.env["STORAGE_SIGNING_SECRET"] ||
+    (devContext[processLocalSecret] ??= randomBytes(32).toString("hex"))
+  );
 }
 
 function signingPayload(
@@ -148,6 +156,15 @@ export class LocalStorageProvider implements StorageProvider {
     try {
       const info = await stat(this.pathFor(bucket, key));
       return { byteSize: info.size };
+    } catch {
+      return null;
+    }
+  }
+
+  async readPrefix(bucket: BucketName, key: string, length: number): Promise<Uint8Array | null> {
+    try {
+      const bytes = new Uint8Array(await readFile(this.pathFor(bucket, key)));
+      return bytes.subarray(0, Math.max(0, Math.min(length, bytes.byteLength)));
     } catch {
       return null;
     }

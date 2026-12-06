@@ -422,6 +422,8 @@ describe("cleanup gate integrity checks", () => {
           sha256: "c".repeat(64),
           bytes: 4,
           casKey: "cas/" + "d".repeat(64) + ".age",
+          cipherSha256: "e".repeat(64),
+          cipherBytes: 64,
         },
       ],
     };

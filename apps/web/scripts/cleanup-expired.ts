@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { getDatabase } from "../../../packages/db/src/client";
-import { runCleanupExpired } from "../src/server/backup/cleanup";
-import { getStorageProvider } from "../src/server/storage";
+import { cleanupEnabled, runCleanupExpired } from "../src/server/backup/cleanup";
+import { getBackupReadProvider, getStorageProvider } from "../src/server/storage";
 
 function readArg(name: string): string | undefined {
   const index = process.argv.indexOf("--" + name);
@@ -10,10 +10,14 @@ function readArg(name: string): string | undefined {
 }
 
 async function main(): Promise<void> {
+  const provider = getStorageProvider();
+  if (!cleanupEnabled(provider)) throw new Error("cleanup_disabled");
+  const gateProvider = getBackupReadProvider();
   const { client } = await getDatabase();
   const result = await runCleanupExpired({
     client,
-    provider: getStorageProvider(),
+    provider,
+    gateProvider,
     ...(readArg("date") ? { dateKey: readArg("date") as string } : {}),
   });
   console.log(JSON.stringify(result, null, 2));

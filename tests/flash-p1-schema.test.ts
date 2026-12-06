@@ -36,6 +36,7 @@ describe("T-1.1 schema + migrations", () => {
       "0001_search_documents_fts.sql",
       "0002_preserve_fts_sentence_token.sql",
       "0003_v6_delta.sql",
+      "0004_retire_book_originals.sql",
     ]);
   });
 
@@ -62,6 +63,7 @@ describe("T-1.1 schema + migrations", () => {
       await expect(migrate(legacy.client)).resolves.toEqual([
         "0002_preserve_fts_sentence_token.sql",
         "0003_v6_delta.sql",
+        "0004_retire_book_originals.sql",
       ]);
       const result = await legacy.client.execute({
         sql: "SELECT rowid, body_bigram_tokens FROM search_documents_fts WHERE search_documents_fts MATCH ?",

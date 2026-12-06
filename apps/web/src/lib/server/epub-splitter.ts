@@ -96,18 +96,68 @@ const DROP_WITH_CONTENT =
 const DROP_VOID =
   /<(script|style|iframe|object|embed|form|template|svg|math|base|link|meta)\b[^>]*\/?>/giu;
 
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&");
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  apos: "'",
+  colon: ":",
+  gt: ">",
+  lpar: "(",
+  lt: "<",
+  newline: "\n",
+  nbsp: "\u00a0",
+  quot: '"',
+  rpar: ")",
+  sol: "/",
+  tab: "\t",
+};
+
+function codePointOrEmpty(value: number): string {
+  if (!Number.isInteger(value) || value <= 0 || value > 0x10ffff) return "";
+  if (value >= 0xd800 && value <= 0xdfff) return "";
+  return String.fromCodePoint(value);
+}
+
+/**
+ * Decodes every entity the HTML tokenizer would decode in one pass. Named
+ * entities are matched by the same regex as numeric ones, so `&amp;#106;`
+ * stays literal instead of being decoded twice.
+ */
+export function decodeHtmlEntities(value: string): string {
+  return value.replace(
+    /&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,31}));/gu,
+    (match, hex: string | undefined, decimal: string | undefined, name: string | undefined) => {
+      if (hex) return codePointOrEmpty(Number.parseInt(hex, 16));
+      if (decimal) return codePointOrEmpty(Number.parseInt(decimal, 10));
+      const decoded = NAMED_ENTITIES[(name ?? "").toLowerCase()];
+      return decoded ?? match;
+    },
+  );
 }
 
 function escapeAttribute(value: string): string {
-  return value.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+const URL_SCHEME = /^([a-z][a-z0-9+.-]*):/iu;
+
+/**
+ * URL policy for sanitized EPUB content. Links may leave the site over
+ * http(s)/mailto; images only ever resolve into the archive. Everything with an
+ * obfuscated scheme (numeric entities, `&colon;`, tabs) is decoded first and
+ * then checked after stripping C0 controls and whitespace.
+ */
+function isSafeUrl(value: string, kind: "link" | "image"): boolean {
+  const compact = value.replace(/[\u0000-\u0020\u007f]+/gu, "");
+  if (compact.length === 0) return false;
+  if (compact.startsWith("//")) return false;
+  const scheme = URL_SCHEME.exec(compact)?.[1]?.toLowerCase();
+  if (!scheme) return true;
+  if (kind === "image") return false;
+  return scheme === "http" || scheme === "https" || scheme === "mailto";
 }
 
 /** Removes scripts, styles, embedded frames and inline CSS/event handlers. */
@@ -121,20 +171,23 @@ export function sanitizeEpubHtml(input: string): string {
       if (!ALLOWED_TAGS.has(name)) return "";
       if (closing === "/") return /^(br|hr|img|col)$/u.test(name) ? "" : `</${name}>`;
       const attributes: string[] = [];
+      let hasImageSource = false;
       for (const attr of rawAttrs.matchAll(
         /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu,
       )) {
         const attrName = (attr[1] ?? "").toLowerCase();
-        const rawValue = decodeEntities(attr[2] ?? attr[3] ?? "");
+        const rawValue = decodeHtmlEntities(attr[2] ?? attr[3] ?? "");
         if (!ALLOWED_ATTRS.has(attrName)) continue;
-        if (
-          (attrName === "href" || attrName === "src") &&
-          /^\s*(?:javascript|vbscript):/iu.test(rawValue)
-        ) {
-          continue;
+        if (attrName === "src" || attrName === "href") {
+          if (!isSafeUrl(rawValue, name === "img" && attrName === "src" ? "image" : "link")) {
+            continue;
+          }
         }
+        if (attrName === "src" && name === "img") hasImageSource = true;
         attributes.push(`${attrName}="${escapeAttribute(rawValue)}"`);
       }
+      // An image without a local source adds a broken request; drop the tag.
+      if (name === "img" && !hasImageSource) return "";
       const body = attributes.length > 0 ? " " + attributes.join(" ") : "";
       return `<${name}${body}${selfClosing ? " /" : ""}>`;
     },
@@ -144,7 +197,7 @@ export function sanitizeEpubHtml(input: string): string {
 function attrValue(tag: string, name: string): string | null {
   const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "iu").exec(tag);
   if (!match) return null;
-  return decodeEntities(match[1] ?? match[2] ?? "");
+  return decodeHtmlEntities(match[1] ?? match[2] ?? "");
 }
 
 function normalizePath(path: string): string {
@@ -157,15 +210,24 @@ function normalizePath(path: string): string {
   return parts.join("/");
 }
 
-function resolveHref(baseDir: string, href: string): string {
-  const clean = href.split("#")[0] ?? "";
-  let decoded = clean;
+function decodePercent(value: string): string {
   try {
-    decoded = decodeURIComponent(clean);
+    return decodeURIComponent(value);
   } catch {
     // Keep the raw href when it contains stray percent sequences.
+    return value;
   }
-  return normalizePath(baseDir.length > 0 ? `${baseDir}/${decoded}` : decoded);
+}
+
+function splitHref(href: string): { path: string; fragment: string | null } {
+  const hash = href.indexOf("#");
+  if (hash < 0) return { path: href, fragment: null };
+  return { path: href.slice(0, hash), fragment: href.slice(hash + 1) };
+}
+
+function resolveHref(baseDir: string, href: string): string {
+  const clean = decodePercent(splitHref(href).path);
+  return normalizePath(baseDir.length > 0 ? `${baseDir}/${clean}` : clean);
 }
 
 function dirOf(path: string): string {
@@ -174,7 +236,7 @@ function dirOf(path: string): string {
 }
 
 function textOf(html: string): string {
-  return decodeEntities(html.replace(/<[^>]*>/gu, " "))
+  return decodeHtmlEntities(html.replace(/<[^>]*>/gu, " "))
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -189,6 +251,139 @@ function countWords(text: string): number {
 interface ManifestItem {
   href: string;
   mediaType: string;
+  properties: string;
+}
+
+interface TocEntry {
+  path: string;
+  fragment: string;
+  title: string;
+}
+
+function parseNavToc(xml: string, baseDir: string): TocEntry[] {
+  const navMatch =
+    /<nav\b[^>]*epub:type\s*=\s*["'][^"']*\btoc\b[^"']*["'][^>]*>([\s\S]*?)<\/nav>/iu.exec(xml);
+  const scope = navMatch?.[1] ?? "";
+  const entries: TocEntry[] = [];
+  for (const match of scope.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/giu)) {
+    const href = attrValue(match[0], "href");
+    if (!href) continue;
+    const { path, fragment } = splitHref(href);
+    if (!fragment) continue;
+    entries.push({ path: resolveHref(baseDir, path), fragment, title: textOf(match[1] ?? "") });
+  }
+  return entries;
+}
+
+function parseNcxToc(xml: string, baseDir: string): TocEntry[] {
+  const entries: TocEntry[] = [];
+  for (const match of xml.matchAll(/<navPoint\b[\s\S]*?<\/navPoint>/giu)) {
+    const block = match[0];
+    const src = attrValue(/<content\b[^>]*>/iu.exec(block)?.[0] ?? "", "src");
+    if (!src) continue;
+    const { path, fragment } = splitHref(src);
+    if (!fragment) continue;
+    const title = textOf(/<text\b[^>]*>([\s\S]*?)<\/text>/iu.exec(block)?.[1] ?? "");
+    entries.push({ path: resolveHref(baseDir, path), fragment, title });
+  }
+  return entries;
+}
+
+function groupToc(entries: TocEntry[]): Map<string, TocEntry[]> {
+  const grouped = new Map<string, TocEntry[]>();
+  for (const entry of entries) {
+    const list = grouped.get(entry.path) ?? [];
+    if (!list.some((candidate) => candidate.fragment === entry.fragment)) list.push(entry);
+    grouped.set(entry.path, list);
+  }
+  return grouped;
+}
+
+function tocByPath(input: {
+  opf: string;
+  manifest: Map<string, ManifestItem>;
+  entries: Record<string, Uint8Array>;
+}): Map<string, TocEntry[]> {
+  const navItem = [...input.manifest.values()].find((item) =>
+    item.properties.split(/\s+/u).includes("nav"),
+  );
+  if (navItem) {
+    const bytes = input.entries[navItem.href];
+    if (bytes) {
+      const entries = parseNavToc(new TextDecoder("utf-8").decode(bytes), dirOf(navItem.href));
+      if (entries.length > 0) return groupToc(entries);
+    }
+  }
+  const spineTag = /<spine\b[^>]*>/iu.exec(input.opf)?.[0] ?? "";
+  const ncxId = attrValue(spineTag, "toc");
+  const ncxItem = ncxId ? input.manifest.get(ncxId) : undefined;
+  if (ncxItem) {
+    const bytes = input.entries[ncxItem.href];
+    if (bytes) {
+      const entries = parseNcxToc(new TextDecoder("utf-8").decode(bytes), dirOf(ncxItem.href));
+      if (entries.length > 0) return groupToc(entries);
+    }
+  }
+  return new Map();
+}
+
+function findFragmentIndex(html: string, fragment: string): number {
+  const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const pattern = new RegExp(
+    `<[a-zA-Z][\\w:-]*\\b[^>]*\\bid\\s*=\\s*(?:"${escaped}"|'${escaped}')[^>]*>`,
+    "iu",
+  );
+  const match = pattern.exec(html);
+  return match?.index ?? -1;
+}
+
+interface SplitSegment {
+  title: string;
+  html: string;
+}
+
+function splitAtFragments(html: string, toc: TocEntry[]): SplitSegment[] {
+  const anchors: Array<{ fragment: string; index: number; title: string }> = [];
+  for (const entry of toc) {
+    const index = findFragmentIndex(html, entry.fragment);
+    if (index >= 0) anchors.push({ fragment: entry.fragment, index, title: entry.title });
+  }
+  anchors.sort((left, right) => left.index - right.index);
+  if (anchors.length < 2) return [{ title: toc[0]?.title ?? "", html }];
+  const segments: SplitSegment[] = [];
+  for (let index = 0; index < anchors.length; index += 1) {
+    const start = index === 0 ? 0 : (anchors[index]?.index ?? 0);
+    const end = anchors[index + 1]?.index ?? html.length;
+    segments.push({
+      title: anchors[index]?.title ?? "",
+      html: html.slice(start, end),
+    });
+  }
+  return segments;
+}
+
+function collectImages(input: {
+  html: string;
+  itemHref: string;
+  manifest: Map<string, ManifestItem>;
+  entries: Record<string, Uint8Array>;
+}): EpubImage[] {
+  const images: EpubImage[] = [];
+  const seen = new Set<string>();
+  for (const img of input.html.matchAll(/<img\b[^>]*>/giu)) {
+    const src = attrValue(img[0], "src");
+    if (!src) continue;
+    const resolved = resolveHref(dirOf(input.itemHref), src);
+    if (seen.has(resolved)) continue;
+    const imageItem = [...input.manifest.values()].find(
+      (candidate) => candidate.href === resolved && candidate.mediaType.startsWith("image/"),
+    );
+    const imageBytes = input.entries[resolved];
+    if (!imageItem || !imageBytes) continue;
+    seen.add(resolved);
+    images.push({ href: resolved, src, bytes: imageBytes, mimeType: imageItem.mediaType });
+  }
+  return images;
 }
 
 export function splitEpub(bytes: Uint8Array): EpubChapter[] {
@@ -197,6 +392,10 @@ export function splitEpub(bytes: Uint8Array): EpubChapter[] {
     entries = unzipSync(bytes);
   } catch {
     throw new Error("EPUB is not a readable ZIP archive");
+  }
+  // 07 §4 R2 — DRM/obfuscation must fail before any content is trusted.
+  if (entries["META-INF/encryption.xml"]) {
+    throw new Error("EPUB is DRM-protected or font-obfuscated (META-INF/encryption.xml)");
   }
   const container = entries["META-INF/container.xml"];
   if (!container) throw new Error("EPUB is missing META-INF/container.xml");
@@ -218,6 +417,7 @@ export function splitEpub(bytes: Uint8Array): EpubChapter[] {
     manifest.set(id, {
       href: resolveHref(opfDir, href),
       mediaType: attrValue(item[0], "media-type") ?? "",
+      properties: attrValue(item[0], "properties") ?? "",
     });
   }
 
@@ -227,6 +427,10 @@ export function splitEpub(bytes: Uint8Array): EpubChapter[] {
     .filter((id): id is string => typeof id === "string" && id.length > 0);
   if (order.length === 0) throw new Error("EPUB spine is empty");
 
+  // 07 §4 R2 — a single XHTML may contain several TOC chapters; split on the
+  // published anchors instead of collapsing the whole file into one chapter.
+  const toc = tocByPath({ opf, manifest, entries });
+
   const chapters: EpubChapter[] = [];
   for (const idref of order) {
     const item = manifest.get(idref);
@@ -235,33 +439,20 @@ export function splitEpub(bytes: Uint8Array): EpubChapter[] {
     if (!chapterBytes) continue;
     const raw = new TextDecoder("utf-8").decode(chapterBytes);
     const body = /<body\b[^>]*>([\s\S]*?)<\/body>/iu.exec(raw)?.[1] ?? raw;
-    const titleMatch =
-      /<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/iu.exec(body) ??
-      /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(raw);
-    const title = textOf(titleMatch?.[1] ?? "") || `第${chapters.length + 1}章`;
-
-    const images: EpubImage[] = [];
-    const seen = new Set<string>();
-    for (const img of body.matchAll(/<img\b[^>]*>/giu)) {
-      const src = attrValue(img[0], "src");
-      if (!src) continue;
-      const resolved = resolveHref(dirOf(item.href), src);
-      if (seen.has(resolved)) continue;
-      const imageItem = [...manifest.values()].find(
-        (candidate) => candidate.href === resolved && candidate.mediaType.startsWith("image/"),
-      );
-      const imageBytes = entries[resolved];
-      if (!imageItem || !imageBytes) continue;
-      seen.add(resolved);
-      images.push({ href: resolved, src, bytes: imageBytes, mimeType: imageItem.mediaType });
+    const tocEntries = toc.get(item.href) ?? [];
+    const segments = splitAtFragments(body, tocEntries);
+    for (const segment of segments) {
+      const titleMatch =
+        /<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/iu.exec(segment.html) ??
+        /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(raw);
+      const title = segment.title || textOf(titleMatch?.[1] ?? "") || `第${chapters.length + 1}章`;
+      chapters.push({
+        index: chapters.length + 1,
+        title,
+        html: sanitizeEpubHtml(segment.html),
+        images: collectImages({ html: segment.html, itemHref: item.href, manifest, entries }),
+      });
     }
-
-    chapters.push({
-      index: chapters.length + 1,
-      title,
-      html: sanitizeEpubHtml(body),
-      images,
-    });
   }
   if (chapters.length === 0) throw new Error("EPUB contains no readable spine chapters");
   return chapters;

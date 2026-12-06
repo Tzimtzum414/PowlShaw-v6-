@@ -73,9 +73,9 @@ async function walkFiles(root: string, directory = root): Promise<string[]> {
   return files;
 }
 
-export async function packTar(root: string): Promise<Buffer> {
+export async function packTar(root: string, selectedFiles?: readonly string[]): Promise<Buffer> {
   const base = resolve(root);
-  const files = await walkFiles(base);
+  const files = selectedFiles ?? (await walkFiles(base));
   const blocks: Buffer[] = [];
   for (const file of files) {
     const absolute = join(base, file);
@@ -144,10 +144,18 @@ export async function writeEncryptedArtifact(input: {
   bundleDir: string;
   artifactPath: string;
   recipient: string;
+  manifestAndDatabaseOnly?: boolean;
+  compress?: (bytes: Uint8Array) => Buffer;
+  encrypt?: typeof ageEncrypt;
 }): Promise<EncryptedArtifact> {
-  const tar = await packTar(input.bundleDir);
-  const compressed = zstd().zstdCompressSync(tar, { params: { 100: ZSTD_LEVEL } });
-  const encrypted = ageEncrypt(compressed, input.recipient);
+  const tar = await packTar(
+    input.bundleDir,
+    input.manifestAndDatabaseOnly ? ["database.json", "manifest.json"] : undefined,
+  );
+  const compressed = input.compress
+    ? input.compress(tar)
+    : zstd().zstdCompressSync(tar, { params: { 100: ZSTD_LEVEL } });
+  const encrypted = (input.encrypt ?? ageEncrypt)(compressed, input.recipient);
   await mkdir(dirname(input.artifactPath), { recursive: true });
   const temporary = input.artifactPath + ".tmp";
   await writeFile(temporary, encrypted);

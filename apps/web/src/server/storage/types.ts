@@ -56,6 +56,12 @@ export interface StorageProvider {
   getObject(bucket: BucketName, key: string): Promise<Uint8Array | null>;
   headObject(bucket: BucketName, key: string): Promise<{ byteSize: number } | null>;
   /**
+   * Optional cheap prefix read used to validate encrypted artifacts without
+   * downloading them (for example the age header magic). Providers that cannot
+   * range-read may omit it; callers fall back to getObject().
+   */
+  readPrefix?(bucket: BucketName, key: string, length: number): Promise<Uint8Array | null>;
+  /**
    * Optional streaming digest. Ops that must hash large backup artifacts use this
    * when available and fall back to getObject() only for lightweight providers.
    */

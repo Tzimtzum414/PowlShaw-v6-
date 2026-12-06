@@ -58,6 +58,9 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
       ["author1", "author-1", "member", "active"],
       ["admin1", "admin-1", "admin", "active"],
       ["judgeAdmin", "judge-admin", "admin", "active"],
+      ["contestantAdmin", "contestant-admin", "admin", "active"],
+      ["reviewerAdmin", "reviewer-admin", "admin", "active"],
+      ["withdrawnAdmin", "withdrawn-admin", "admin", "active"],
       ["member1", "member-1", "member", "active"],
       ["curator1", "curator-1", "curator", "active"],
       ["outsider", "outsider", "member", "active"],
@@ -91,7 +94,20 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
       sql: "INSERT INTO work_authors (id, work_id, author_id) VALUES ('wa-draft','w-draft','a1'), ('wa-review','w-review','a1'), ('wa-sealed','w-sealed','a1'), ('wa-members','w-members','a1')",
       args: [],
     });
-
+    // D71 conflict fixtures: a contestant admin, a recorded free-signature
+    // reviewer, and a withdrawn contestant who is no longer conflicted.
+    await handle.client.execute({
+      sql: "INSERT INTO authors (id, slug, display_name, claimed_by_user_id, created_at) VALUES ('a-contest','a-contest','Contest', 'contestantAdmin', ?), ('a-withdrawn','a-withdrawn','Withdrawn', 'withdrawnAdmin', ?)",
+      args: [now, now],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO works (id, slug, title, visibility, created_at) VALUES ('w-contest','contest-work','Contest','published', ?), ('w-withdrawn','withdrawn-work','Withdrawn','published', ?)",
+      args: [now, now],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO work_authors (id, work_id, author_id) VALUES ('wa-contest','w-contest','a-contest'), ('wa-withdrawn','w-withdrawn','a-withdrawn')",
+      args: [],
+    });
     await handle.client.execute({
       sql: "INSERT INTO events (id, slug, title, category, created_at) VALUES ('e1','e-1','Event One','powlshaw_main', ?)",
       args: [now],
@@ -108,6 +124,17 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
       sql: "INSERT INTO event_judges (id, event_id, user_id, judge_persona_alias, created_at) VALUES ('ej1','e1','judgeAdmin','Judge', ?)",
       args: [now],
     });
+    await handle.client.execute({
+      sql: "INSERT INTO event_submissions (id, event_id, track_id, work_id, initial_submitted_at, advancement_status) VALUES ('es-contest','e1','t1','w-contest', ?, 'active'), ('es-withdrawn','e1','t1','w-withdrawn', ?, 'withdrawn')",
+      args: [now, now],
+    });
+    await handle.client.execute({
+      sql: `INSERT INTO reviews
+              (id, event_id, track_id, submission_id, judge_id, reviewer_user_id,
+               body_markdown, body_html, updated_at, created_at)
+            VALUES ('r-reviewer','e1','t1','es1','ej1','reviewerAdmin','body','<p>body</p>', ?, ?)`,
+      args: [now, now],
+    });
 
     const assets: Array<[string, string, string, string, string, number | null, string]> = [
       ["ma-pub", "work", "w-pub", "pub.webp", "published", null, "active"],
@@ -118,7 +145,8 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
       ["ma-members-draft", "work", "w-members", "members-draft.webp", "draft_only", null, "active"],
       ["ma-b1-2", "reading_book", "b1", "b1-2.webp", "published", 2, "active"],
       ["ma-b1-5", "reading_book", "b1", "b1-5.webp", "published", 5, "active"],
-      ["ma-b2", "reading_book", "b2", "b2.webp", "published", null, "active"],
+      ["ma-b2", "reading_book", "b2", "b2.webp", "published", 1, "active"],
+      ["ma-b2-original", "reading_book", "b2", "original.webp", "published", null, "active"],
       ["ma-b3", "reading_book", "b3", "b3.webp", "published", null, "active"],
       ["ma-drawer", "private_drawer", "member1", "drawer.webp", "published", null, "active"],
     ];
@@ -220,6 +248,9 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
     expect(await isWorkAuthor(handle.client, "w-sealed", "author1")).toBe(true);
     expect(await isWorkAuthor(handle.client, "w-sealed", "member1")).toBe(false);
     expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "judgeAdmin")).toBe(true);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "contestantAdmin")).toBe(true);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "reviewerAdmin")).toBe(true);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "withdrawnAdmin")).toBe(false);
     expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "admin1")).toBe(false);
   });
 });

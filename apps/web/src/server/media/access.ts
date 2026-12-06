@@ -12,6 +12,7 @@ const DENY_FORBIDDEN: MediaDecision = { allow: false, status: 403, reason: "forb
 interface AssetRow {
   storage_key: unknown;
   file_name: unknown;
+  mime_type: unknown;
   scope: unknown;
   chapter_index: unknown;
   status: unknown;
@@ -24,7 +25,7 @@ async function findAsset(
   fileName: string,
 ): Promise<AssetRow | null> {
   const result = await client.execute({
-    sql: `SELECT storage_key, file_name, scope, chapter_index, status
+    sql: `SELECT storage_key, file_name, mime_type, scope, chapter_index, status
             FROM media_assets
            WHERE owner_type = ? AND owner_id = ? AND file_name = ? AND status = 'active'
            LIMIT 1`,
@@ -52,9 +53,12 @@ export async function isWorkAuthor(
 }
 
 /**
- * True when the admin is a judge of an event containing the work. V6 keeps
- * `event_judges` as a live relation; `event_participations` is a D73 dormant
- * table and must never be consulted for authorization.
+ * True when the admin is conflicted in the blind review of this work: a judge
+ * of the containing event, an active contestant in that event (co-authors
+ * included through `authors.claimed_by_user_id`, strict alias isolation), or a
+ * recorded reviewer vote. 05 §4 R4 / D71 — a contestant curator/admin is
+ * read-only for every work of that event, never a neutral staff reader.
+ * `event_participations` stays dormant (D73) and is never consulted.
  */
 export async function isAdminEngagedWithWork(
   client: LibsqlClient,
@@ -62,11 +66,57 @@ export async function isAdminEngagedWithWork(
   userId: string,
 ): Promise<boolean> {
   const result = await client.execute({
-    sql: `SELECT 1 AS ok FROM event_submissions es
-           WHERE es.work_id = ?
-             AND EXISTS (SELECT 1 FROM event_judges ej WHERE ej.event_id = es.event_id AND ej.user_id = ?)
+    sql: `SELECT 1 AS ok FROM event_submissions target
+           WHERE target.work_id = ?
+             AND (
+               EXISTS (SELECT 1 FROM event_judges ej
+                        WHERE ej.event_id = target.event_id AND ej.user_id = ?)
+               OR EXISTS (SELECT 1 FROM event_submissions peer
+                            JOIN work_authors wa ON wa.work_id = peer.work_id
+                            JOIN authors a ON a.id = wa.author_id
+                           WHERE peer.event_id = target.event_id
+                             AND peer.advancement_status <> 'withdrawn'
+                             AND a.claimed_by_user_id = ?)
+               OR EXISTS (SELECT 1 FROM reviews r
+                           WHERE r.event_id = target.event_id
+                             AND r.reviewer_user_id = ?
+                             AND r.deleted_at IS NULL)
+             )
            LIMIT 1`,
-    args: [workId, userId],
+    args: [workId, userId, userId, userId],
+  });
+  return result.rows.length > 0;
+}
+
+/**
+ * True when the admin or curator is engaged in the blind review of an event:
+ * a judge, an active contestant (co-authors included), or a recorded reviewer.
+ * 05 §6 — the editorial desk degrades to blind read-only for such staff, so
+ * event-level imports (reviews xlsx) must be refused at presign and commit.
+ */
+export async function isAdminEngagedWithEvent(
+  client: LibsqlClient,
+  eventId: string,
+  userId: string,
+): Promise<boolean> {
+  const result = await client.execute({
+    sql: `SELECT 1 AS ok WHERE EXISTS (
+            SELECT 1 FROM event_judges ej
+             WHERE ej.event_id = ? AND ej.user_id = ?
+          ) OR EXISTS (
+            SELECT 1 FROM event_submissions peer
+              JOIN work_authors wa ON wa.work_id = peer.work_id
+              JOIN authors a ON a.id = wa.author_id
+             WHERE peer.event_id = ?
+               AND peer.advancement_status <> 'withdrawn'
+               AND a.claimed_by_user_id = ?
+          ) OR EXISTS (
+            SELECT 1 FROM reviews r
+             WHERE r.event_id = ?
+               AND r.reviewer_user_id = ?
+               AND r.deleted_at IS NULL
+          )`,
+    args: [eventId, userId, eventId, userId, eventId, userId],
   });
   return result.rows.length > 0;
 }
@@ -136,12 +186,22 @@ export async function resolveBookMedia(
 
   const asset = await findAsset(client, "reading_book", input.bookId, input.fileName);
   if (!asset) return DENY_NOT_FOUND;
+  const chapterIndex = asset.chapter_index === null ? null : Number(asset.chapter_index);
+  // 07 §4 R2 — only per-chapter illustrations are routable. A legacy whole-book
+  // package (chapter_index NULL) or a non-image asset never serves bytes.
+  if (
+    chapterIndex === null ||
+    !Number.isSafeInteger(chapterIndex) ||
+    chapterIndex < 1 ||
+    !String(asset.mime_type).startsWith("image/")
+  ) {
+    return DENY_NOT_FOUND;
+  }
 
   if (row) {
     const lockEnabled = Number(row["spoiler_lock_enabled"]) === 1;
     const lastChapter = Number(row["last_chapter_index"]);
-    const chapterIndex = asset.chapter_index === null ? null : Number(asset.chapter_index);
-    if (lockEnabled && chapterIndex !== null && chapterIndex > lastChapter) {
+    if (lockEnabled && chapterIndex > lastChapter) {
       return DENY_FORBIDDEN;
     }
   }

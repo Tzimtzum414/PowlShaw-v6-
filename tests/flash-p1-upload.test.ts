@@ -36,6 +36,7 @@ import {
   ZIP_MAX_ENTRIES,
 } from "../apps/web/src/server/uploads/validation";
 import { measureBrightness, processImage } from "../apps/web/src/server/uploads/image";
+import { sanitizeEpubHtml, splitEpub } from "../apps/web/src/lib/server/epub-splitter";
 
 const PNG_1X1_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -815,5 +816,290 @@ describe("processUploadJob reading book (07 §4 R2)", () => {
     });
     expect(book.rows[0]?.["total_chapters"]).toBe(2);
     expect(await storage.getObject("staging", job.stagingKey)).toBeNull();
+  });
+});
+
+describe("EPUB rework (07 §4 R2, D71 follow-up)", () => {
+  let handle: DatabaseHandle;
+  let root: string;
+  let storage: LocalStorageProvider;
+
+  beforeAll(async () => {
+    handle = await createMemoryDatabase();
+    await migrate(handle.client);
+    await handle.client.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, status, created_at) VALUES ('u-admin','admin','x','admin','active','2026-01-01T00:00:00.000Z')",
+    });
+    root = await mkdtemp(join(tmpdir(), "powlshaw-epub-rework-"));
+    storage = new LocalStorageProvider(root, "test-secret");
+  });
+  afterAll(async () => {
+    handle.client.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  function oneChapterEpub(): Uint8Array {
+    const enc = (value: string) => new TextEncoder().encode(value);
+    return buildStoredZip([
+      { name: "mimetype", data: enc("application/epub+zip") },
+      {
+        name: "META-INF/container.xml",
+        data: enc(
+          '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: enc(
+          '<?xml version="1.0"?><package><manifest>' +
+            '<item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>' +
+            '<item id="pic" href="pic.png" media-type="image/png"/>' +
+            '</manifest><spine><itemref idref="ch2"/></spine></package>',
+        ),
+      },
+      {
+        name: "OEBPS/ch2.xhtml",
+        data: enc('<html><body><h2>第二章</h2><p>只有一章</p><img src="pic.png"/></body></html>'),
+      },
+      { name: "OEBPS/pic.png", data: pngBytes() },
+    ]);
+  }
+
+  async function upload(bookId: string, bytes: Uint8Array) {
+    const job = await createUploadJob(handle.client, {
+      uploaderUserId: "u-admin",
+      purpose: "reading_book",
+      targetEntityId: bookId,
+      expectedMime: "application/epub+zip",
+      declaredBytes: bytes.byteLength,
+    });
+    await storage.putObject("staging", job.stagingKey, bytes, {
+      contentType: "application/epub+zip",
+    });
+    return processUploadJob(job.jobId, { client: handle.client, storage });
+  }
+
+  it("keeps chapter ids across a reupload, keeps unmatched bubbles and retires old media", async () => {
+    await handle.client.execute({
+      sql: `INSERT INTO reading_books
+              (id, slug, title, book_author, copyright_basis, uploaded_by_id, created_at)
+            VALUES ('rb-reup','book-reup','书','作者','club_internal_study','u-admin','2026-01-01T00:00:00.000Z')`,
+    });
+    const first = await upload("rb-reup", sampleEpub());
+    expect(first.status).toBe("committed");
+    const firstChapters = await handle.client.execute({
+      sql: "SELECT id, chapter_index, sanitized_html FROM reading_chapters WHERE book_id = 'rb-reup' ORDER BY chapter_index",
+    });
+    expect(firstChapters.rows.length).toBe(2);
+    const firstId = String(firstChapters.rows[0]?.["id"]);
+    const secondId = String(firstChapters.rows[1]?.["id"]);
+    // Width/height must survive the sanitiser so chapter pages never shift.
+    expect(String(firstChapters.rows[0]?.["sanitized_html"])).toMatch(/width="1" height="1"/);
+
+    await handle.client.execute({
+      sql: `INSERT INTO margin_bubbles
+              (id, target_type, target_id, user_id, display_name, quote_exact, note_text, created_at, updated_at)
+            VALUES ('b1','book_chapter',?,'u-admin','admin','第二章','note','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`,
+      args: [secondId],
+    });
+    const oldAssets = await handle.client.execute({
+      sql: "SELECT storage_key FROM media_assets WHERE owner_type = 'reading_book' AND owner_id = 'rb-reup'",
+    });
+    const oldKey = String(oldAssets.rows[0]?.["storage_key"]);
+
+    const second = await upload("rb-reup", oneChapterEpub());
+    expect(second.status).toBe("committed");
+    const newChapters = await handle.client.execute({
+      sql: "SELECT id FROM reading_chapters WHERE book_id = 'rb-reup'",
+    });
+    expect(newChapters.rows.length).toBe(1);
+    const newId = String(newChapters.rows[0]?.["id"]);
+    // Chapter 1 keeps its identity (same chapter_index). The dropped chapter 2
+    // quote "第二章" is a bare heading with no context: it must NOT be force
+    // migrated onto an unrelated chapter; the bubble stays on the retired id
+    // and the reader's note is preserved for the historical fold.
+    expect(newId).toBe(firstId);
+    const bubble = await handle.client.execute({
+      sql: "SELECT target_id FROM margin_bubbles WHERE id = 'b1'",
+    });
+    expect(bubble.rows[0]?.["target_id"]).toBe(secondId);
+
+    const assets = await handle.client.execute({
+      sql: "SELECT storage_key FROM media_assets WHERE owner_type = 'reading_book' AND owner_id = 'rb-reup'",
+    });
+    expect(assets.rows.length).toBe(1);
+    expect(String(assets.rows[0]?.["storage_key"])).not.toBe(oldKey);
+    expect(await storage.getObject("media", oldKey)).toBeNull();
+  });
+
+  it("moves a bubble when its exact quote survives in exactly one new chapter", async () => {
+    await handle.client.execute({
+      sql: `INSERT INTO reading_books
+              (id, slug, title, book_author, copyright_basis, uploaded_by_id, created_at)
+            VALUES ('rb-move','book-move','书','作者','club_internal_study','u-admin','2026-01-01T00:00:00.000Z')`,
+    });
+    const quote = "这一段是旧版第二章里独特而完整的长句，重新切分后仍然原样出现在新的章节之中。";
+    const enc = (value: string) => new TextEncoder().encode(value);
+    const twoChapters = buildStoredZip([
+      { name: "mimetype", data: enc("application/epub+zip") },
+      {
+        name: "META-INF/container.xml",
+        data: enc(
+          '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: enc(
+          '<?xml version="1.0"?><package><manifest>' +
+            '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' +
+            '<item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>' +
+            '</manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>',
+        ),
+      },
+      {
+        name: "OEBPS/ch1.xhtml",
+        data: enc("<html><body><h1>第一章</h1><p>开头</p></body></html>"),
+      },
+      {
+        name: "OEBPS/ch2.xhtml",
+        data: enc(`<html><body><h2>第二章</h2><p>${quote}</p></body></html>`),
+      },
+    ]);
+    const first = await upload("rb-move", twoChapters);
+    expect(first.status).toBe("committed");
+    const before = await handle.client.execute({
+      sql: "SELECT id FROM reading_chapters WHERE book_id = 'rb-move' ORDER BY chapter_index",
+    });
+    const firstId = String(before.rows[0]?.["id"]);
+    const secondId = String(before.rows[1]?.["id"]);
+    await handle.client.execute({
+      sql: `INSERT INTO margin_bubbles
+              (id, target_type, target_id, user_id, display_name, quote_exact, note_text, created_at, updated_at)
+            VALUES ('b-move','book_chapter',?,'u-admin','admin',?,'note','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`,
+      args: [secondId, quote],
+    });
+    const merged = buildStoredZip([
+      { name: "mimetype", data: enc("application/epub+zip") },
+      {
+        name: "META-INF/container.xml",
+        data: enc(
+          '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: enc(
+          '<?xml version="1.0"?><package><manifest>' +
+            '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' +
+            '</manifest><spine><itemref idref="ch1"/></spine></package>',
+        ),
+      },
+      {
+        name: "OEBPS/ch1.xhtml",
+        data: enc(`<html><body><h1>第一章</h1><p>开头</p><p>${quote}</p></body></html>`),
+      },
+    ]);
+    const second = await upload("rb-move", merged);
+    expect(second.status).toBe("committed");
+    const bubble = await handle.client.execute({
+      sql: "SELECT target_id FROM margin_bubbles WHERE id = 'b-move'",
+    });
+    expect(bubble.rows[0]?.["target_id"]).toBe(firstId);
+  });
+
+  it("rejects DRM-protected packages before storing any chapter", async () => {
+    await handle.client.execute({
+      sql: `INSERT INTO reading_books
+              (id, slug, title, book_author, copyright_basis, uploaded_by_id, created_at)
+            VALUES ('rb-drm','book-drm','书','作者','club_internal_study','u-admin','2026-01-01T00:00:00.000Z')`,
+    });
+    const enc = (value: string) => new TextEncoder().encode(value);
+    const drm = buildStoredZip([
+      { name: "mimetype", data: enc("application/epub+zip") },
+      {
+        name: "META-INF/container.xml",
+        data: enc(
+          '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: "META-INF/encryption.xml",
+        data: enc('<?xml version="1.0"?><encryption><EncryptedData/></encryption>'),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: enc(
+          '<?xml version="1.0"?><package><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>',
+        ),
+      },
+      { name: "OEBPS/ch1.xhtml", data: enc("<html><body><p>正文</p></body></html>") },
+    ]);
+    const outcome = await upload("rb-drm", drm);
+    expect(outcome.status).toBe("failed");
+    if (outcome.status === "failed") expect(outcome.error).toMatch(/DRM-protected/);
+    const chapters = await handle.client.execute({
+      sql: "SELECT id FROM reading_chapters WHERE book_id = 'rb-drm'",
+    });
+    expect(chapters.rows.length).toBe(0);
+  });
+
+  it("splits a single spine item at TOC fragments", () => {
+    const enc = (value: string) => new TextEncoder().encode(value);
+    const epub = buildStoredZip([
+      { name: "mimetype", data: enc("application/epub+zip") },
+      {
+        name: "META-INF/container.xml",
+        data: enc(
+          '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: enc(
+          '<?xml version="1.0"?><package><manifest>' +
+            '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' +
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>' +
+            '</manifest><spine><itemref idref="ch1"/></spine></package>',
+        ),
+      },
+      {
+        name: "OEBPS/nav.xhtml",
+        data: enc(
+          '<html><body><nav epub:type="toc"><ol>' +
+            '<li><a href="ch1.xhtml#s2">二</a></li><li><a href="ch1.xhtml#s3">三</a></li>' +
+            "</ol></nav></body></html>",
+        ),
+      },
+      {
+        name: "OEBPS/ch1.xhtml",
+        data: enc(
+          "<html><body><h1>开篇</h1><p>a</p><h2 id='s2'>二</h2><p>b</p><h2 id='s3'>三</h2><p>c</p></body></html>",
+        ),
+      },
+    ]);
+    const chapters = splitEpub(epub);
+    expect(chapters.length).toBe(2);
+    expect(chapters[0]?.title).toBe("二");
+    expect(chapters[1]?.title).toBe("三");
+    expect(chapters[1]?.html).toContain("c");
+  });
+
+  it("decodes numeric and named entities before URL checks and drops remote images", () => {
+    const dirty =
+      '<p><a href="&#106;avascript:alert(1)">a</a>' +
+      '<a href="jav&#x61;script:alert(1)">b</a>' +
+      '<a href="javascript&colon;alert(1)">c</a>' +
+      '<a href="https://ok.example/x">ok</a>' +
+      '<img src="https://evil.example/x.png" alt="x"/></p>';
+    const clean = sanitizeEpubHtml(dirty);
+    expect(clean).not.toMatch(/javascript/i);
+    expect(clean).not.toContain("evil.example");
+    expect(clean).toContain('href="https://ok.example/x"');
+  });
+
+  it("rejects PDF packages at the reading_book policy", () => {
+    expect(policyForPurpose("reading_book").allowed).toEqual(["application/epub+zip"]);
+    expect(policyForPurpose("reading_book").allowed).not.toContain("application/pdf");
   });
 });

@@ -1,5 +1,6 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { SessionActor } from "../auth/session";
+import { isAdminEngagedWithEvent, isAdminEngagedWithWork, isWorkAuthor } from "../media/access";
 import type { UploadPurpose } from "./jobs";
 
 export type UploadTargetDenial = "target_required" | "target_not_found" | "forbidden";
@@ -12,37 +13,6 @@ async function workVisibility(client: LibsqlClient, workId: string): Promise<str
   });
   const row = result.rows[0];
   return row ? String(row["visibility"]) : null;
-}
-
-/** 04 §4 R4 / D71 — judges of an event containing the sealed work are conflicted. */
-async function isJudgeOfWorkEvent(
-  client: LibsqlClient,
-  workId: string,
-  userId: string,
-): Promise<boolean> {
-  const result = await client.execute({
-    sql: `SELECT 1 AS ok FROM event_submissions es
-            JOIN event_judges ej ON ej.event_id = es.event_id
-           WHERE es.work_id = ? AND ej.user_id = ?
-           LIMIT 1`,
-    args: [workId, userId],
-  });
-  return result.rows.length > 0;
-}
-
-async function isWorkAuthor(
-  client: LibsqlClient,
-  workId: string,
-  userId: string,
-): Promise<boolean> {
-  const result = await client.execute({
-    sql: `SELECT 1 AS ok FROM work_authors wa
-            JOIN authors a ON a.id = wa.author_id
-           WHERE wa.work_id = ? AND a.claimed_by_user_id = ?
-           LIMIT 1`,
-    args: [workId, userId],
-  });
-  return result.rows.length > 0;
 }
 
 /**
@@ -67,10 +37,10 @@ export async function authorizeUploadTarget(
       if (visibility === null) return { ok: false, reason: "target_not_found" };
       const author = await isWorkAuthor(client, targetEntityId, actor.id);
       if (admin) {
-        // 04 §4 R4 / D71: a contestant or judge admin never touches a sealed
-        // work that is not theirs, even through the upload pipeline.
+        // 04 §4 R4 / D71: a contestant, co-author or judge admin never touches
+        // a sealed work that is not theirs, even through the upload pipeline.
         if (visibility === "submitted_sealed" && !author) {
-          if (await isJudgeOfWorkEvent(client, targetEntityId, actor.id)) {
+          if (await isAdminEngagedWithWork(client, targetEntityId, actor.id)) {
             return { ok: false, reason: "forbidden" };
           }
         }
@@ -96,7 +66,14 @@ export async function authorizeUploadTarget(
       });
       if (event.rows.length === 0) return { ok: false, reason: "target_not_found" };
       // 06 §4 R2 — only the editorial workbench (curator/admin) imports workbooks.
-      if (admin || actor.role === "curator") return { ok: true };
+      if (admin || actor.role === "curator") {
+        // 05 §6 — a competing, judging, or reviewing staff member is blinded and
+        // read-only for the event: no workbook import, at presign or commit.
+        if (await isAdminEngagedWithEvent(client, targetEntityId, actor.id)) {
+          return { ok: false, reason: "forbidden" };
+        }
+        return { ok: true };
+      }
       return { ok: false, reason: "forbidden" };
     }
   }

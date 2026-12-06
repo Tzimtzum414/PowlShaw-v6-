@@ -6,7 +6,10 @@
     "engagedAdmin": "judgeAdmin",
     "member": "member1",
     "curator": "curator1",
-    "outsider": "outsider"
+    "outsider": "outsider",
+    "contestantAdmin": "contestantAdmin",
+    "reviewerAdmin": "reviewerAdmin",
+    "withdrawnAdmin": "withdrawnAdmin"
   },
   "cases": [
     {
@@ -122,6 +125,30 @@
       "expect": "deny403"
     },
     {
+      "id": "works-sealed-contestant-admin",
+      "route": "works",
+      "ref": "sealed-work",
+      "file": "sealed.webp",
+      "actor": "contestantAdmin",
+      "expect": "deny403"
+    },
+    {
+      "id": "works-sealed-reviewer-admin",
+      "route": "works",
+      "ref": "sealed-work",
+      "file": "sealed.webp",
+      "actor": "reviewerAdmin",
+      "expect": "deny403"
+    },
+    {
+      "id": "works-sealed-withdrawn-admin",
+      "route": "works",
+      "ref": "sealed-work",
+      "file": "sealed.webp",
+      "actor": "withdrawnAdmin",
+      "expect": "allow"
+    },
+    {
       "id": "works-members-anon",
       "route": "works",
       "ref": "members-work",
@@ -200,6 +227,14 @@
       "file": "b2.webp",
       "actor": "member",
       "expect": "allow"
+    },
+    {
+      "id": "books-original-is-not-routable-after-conclusion",
+      "route": "books",
+      "ref": "b2",
+      "file": "original.webp",
+      "actor": "member",
+      "expect": "deny404"
     },
     {
       "id": "books-concluded-anon",

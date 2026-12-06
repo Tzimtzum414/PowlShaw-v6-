@@ -58,8 +58,10 @@ export function policyForPurpose(purpose: string, options: { pro?: boolean } = {
     case "work_media":
       return { allowed: IMAGE_MIMES, maxBytes: MAX_IMAGE_BYTES };
     case "reading_book":
+      // 07 §4 R2 — the reader pipeline only splits EPUB. PDF is not silently
+      // accepted: it is rejected at validation instead of failing the job later.
       return {
-        allowed: ["application/epub+zip", "application/pdf"],
+        allowed: ["application/epub+zip"],
         maxBytes: options.pro ? MAX_EPUB_BYTES_PRO : MAX_EPUB_BYTES,
       };
     case "work_docx":

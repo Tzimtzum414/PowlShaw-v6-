@@ -1,8 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getDatabase } from "../../../../../../../packages/db/src/client";
-import { runCleanupExpired } from "../../../../server/backup/cleanup";
-import { getStorageProvider } from "../../../../server/storage";
+import { cleanupEnabled, runCleanupExpired } from "../../../../server/backup/cleanup";
+import { getBackupReadProvider, getStorageProvider } from "../../../../server/storage";
 
 export const maxDuration = 300;
 
@@ -30,19 +30,48 @@ export async function POST(request: Request): Promise<NextResponse> {
   if (auth === "unauthorized") {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-
-  const { client } = await getDatabase();
-  const result = await runCleanupExpired({ client, provider: getStorageProvider() });
-  if (!result.ok) {
+  // Production cleanup is a separate, explicit opt-in: possessing the bearer
+  // secret must not silently enable destructive retention work.
+  if (!cleanupEnabled()) {
     return NextResponse.json(
-      { ok: false, error: "backup_gate_failed", reason: result.gate.reason },
-      { status: 409, headers: { "cache-control": "private, no-store" } },
+      { ok: false, error: "cleanup_disabled" },
+      { status: 503, headers: { "cache-control": "private, no-store" } },
+    );
+  }
+
+  let provider;
+  let gateProvider;
+  try {
+    provider = getStorageProvider();
+    gateProvider = getBackupReadProvider();
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "backup_read_credentials_missing" },
+      { status: 503, headers: { "cache-control": "private, no-store" } },
+    );
+  }
+  const { client } = await getDatabase();
+  const result = await runCleanupExpired({
+    client,
+    provider,
+    gateProvider,
+  });
+  if (!result.ok) {
+    const gateFailed = result.verifiedAt === null;
+    return NextResponse.json(
+      {
+        ok: false,
+        error: gateFailed ? "backup_gate_failed" : "cleanup_incomplete",
+        ...(gateFailed ? { reason: result.gate.reason } : { errors: result.errors }),
+      },
+      { status: gateFailed ? 409 : 500, headers: { "cache-control": "private, no-store" } },
     );
   }
   return NextResponse.json(
     {
       ok: true,
       verifiedAt: result.verifiedAt,
+      completedAt: result.completedAt,
       artifact: result.gate.artifactKey,
       deleted: result.deleted,
       batches: result.batches,

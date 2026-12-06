@@ -1,5 +1,13 @@
-import { createHash, createHmac } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  createHash,
+  createHmac,
+  createPrivateKey,
+  createPublicKey,
+  randomUUID,
+  sign as signBytes,
+  verify as verifyBytes,
+} from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { TABLE_NAMES, type TableName } from "@powlshaw/contracts";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
@@ -15,6 +23,65 @@ const CAS_KEY_PREFIX = "cas/";
 const CAS_FILE_PATTERN = /^[0-9a-f]{64}\.age$/u;
 
 const TABLE_SET = new Set<string>(TABLE_NAMES);
+
+/** `age` v1 emits this ASCII header before the stanza body. */
+const AGE_MAGIC = new Uint8Array(Buffer.from("age-encryption.org/v1\n", "utf8"));
+
+function startsWithMagic(bytes: Uint8Array, magic: Uint8Array): boolean {
+  if (bytes.byteLength < magic.byteLength) return false;
+  for (let index = 0; index < magic.byteLength; index += 1) {
+    if (bytes[index] !== magic[index]) return false;
+  }
+  return true;
+}
+
+/** 01 §R8 — the only artifact name the daily job produces. */
+export function backupArtifactName(dateKey: string): string {
+  return `disaster-${dateKey}.tar.zst.age`;
+}
+
+/** Detached Ed25519 signature over the exact manifest bytes the gate reads. */
+export function manifestSignatureKey(dateKey: string, digest?: string): string {
+  const name = `manifest-${dateKey}.json.sig`;
+  return digest ? `signatures/${digest}/${name}` : name;
+}
+
+export function signManifestBytes(manifestBytes: Uint8Array, privateKeyBase64: string): string {
+  const key = createPrivateKey({
+    key: Buffer.from(privateKeyBase64, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  return signBytes(null, manifestBytes, key).toString("base64");
+}
+
+export function verifyManifestBytes(
+  manifestBytes: Uint8Array,
+  signatureBase64: string,
+  publicKeyBase64: string,
+): boolean {
+  try {
+    const key = createPublicKey({
+      key: Buffer.from(publicKeyBase64, "base64"),
+      format: "der",
+      type: "spki",
+    });
+    return verifyBytes(null, manifestBytes, key, Buffer.from(signatureBase64.trim(), "base64"));
+  } catch {
+    return false;
+  }
+}
+
+async function readPrefix(
+  provider: StorageProvider,
+  bucket: "backups",
+  key: string,
+  length: number,
+): Promise<Uint8Array | null> {
+  if (provider.readPrefix) return provider.readPrefix(bucket, key, length);
+  const bytes = await provider.getObject(bucket, key);
+  return bytes ? bytes.subarray(0, Math.min(length, bytes.byteLength)) : null;
+}
 
 export interface TableDump {
   name: TableName;
@@ -32,6 +99,10 @@ export interface MediaEntry {
   sha256: string;
   bytes: number;
   casKey: string;
+  /** SHA-256 of the sealed CAS ciphertext; verified independently by the gate. */
+  cipherSha256?: string;
+  /** Ciphertext byte length; the gate compares it with the stored object size. */
+  cipherBytes?: number;
 }
 
 export interface BackupArtifact {
@@ -52,6 +123,8 @@ export interface DisasterManifest {
   tables: Array<{ name: string; rows: number }>;
   media: MediaEntry[];
   artifact: BackupArtifact | null;
+  /** Cloud publication uses digest-addressed dependencies and commits the day last. */
+  publication?: "immutable-v1";
 }
 
 export interface RestoreReport {
@@ -69,8 +142,16 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function casObjectKey(plainSha256: string, hmacKey: string): string {
-  const digest = createHmac("sha256", hmacKey).update(plainSha256).digest("hex");
+/**
+ * Content-addressed name for one sealed plaintext digest.
+ *
+ * `namespace` scopes the HMAC to the backup recipient/key generation, so a
+ * recipient rotation never reuses ciphertext sealed to the previous key while
+ * the default (no namespace) preserves existing pools byte for byte.
+ */
+export function casObjectKey(plainSha256: string, hmacKey: string, namespace?: string): string {
+  const material = namespace ? `${namespace}:${plainSha256}` : plainSha256;
+  const digest = createHmac("sha256", hmacKey).update(material).digest("hex");
   return `${CAS_KEY_PREFIX}${digest}.age`;
 }
 
@@ -246,6 +327,7 @@ async function walkFiles(root: string): Promise<string[]> {
 export async function collectMedia(
   mediaDir: string,
   hmacKey: string,
+  namespace?: string,
 ): Promise<{ entries: MediaEntry[]; files: Array<{ path: string; storageKey: string }> }> {
   const root = resolve(mediaDir);
   const files: Array<{ path: string; storageKey: string }> = [];
@@ -261,7 +343,7 @@ export async function collectMedia(
       storageKey,
       sha256,
       bytes: bytes.byteLength,
-      casKey: casObjectKey(sha256, hmacKey),
+      casKey: casObjectKey(sha256, hmacKey, namespace),
     });
   }
   return { entries, files };
@@ -282,6 +364,8 @@ export interface WriteBundleInput {
   dateKey?: string;
   now?: Date;
   casHmacKey?: string;
+  /** Scopes CAS names to the backup recipient/key generation. */
+  casKeyNamespace?: string;
 }
 
 interface ExpectedMedia {
@@ -323,7 +407,12 @@ export interface WriteBundleResult {
 }
 
 export function devCasHmacKey(): string {
-  return process.env["BACKUP_CAS_HMAC_KEY"] ?? "powlshaw-local-backup-cas-key";
+  const hmacKey = process.env["BACKUP_CAS_HMAC_KEY"];
+  if (hmacKey) return hmacKey;
+  if (process.env["NODE_ENV"] === "production" || process.env["R2_ENDPOINT"]) {
+    throw new Error("BACKUP_CAS_HMAC_KEY is required for cloud backups");
+  }
+  return "powlshaw-local-backup-cas-key";
 }
 
 export async function writeDisasterBundle(input: WriteBundleInput): Promise<WriteBundleResult> {
@@ -361,7 +450,7 @@ export async function writeDisasterBundle(input: WriteBundleInput): Promise<Writ
         storageKey: item.storageKey,
         sha256: item.sha256,
         bytes: item.bytes,
-        casKey: casObjectKey(item.sha256, hmacKey),
+        casKey: casObjectKey(item.sha256, hmacKey, input.casKeyNamespace),
       });
     }
     if (missing.length > 0) {
@@ -373,7 +462,7 @@ export async function writeDisasterBundle(input: WriteBundleInput): Promise<Writ
     if (!input.mediaDir) {
       throw new Error("writeDisasterBundle requires mediaDir or mediaSource");
     }
-    const collected = await collectMedia(input.mediaDir, hmacKey);
+    const collected = await collectMedia(input.mediaDir, hmacKey, input.casKeyNamespace);
     entries = collected.entries;
     for (const file of collected.files) {
       const target = join(mediaRoot, file.storageKey);
@@ -400,11 +489,75 @@ export async function writeDisasterBundle(input: WriteBundleInput): Promise<Writ
 export async function finalizeManifest(
   manifestPath: string,
   artifact: BackupArtifact,
+  publication?: DisasterManifest["publication"],
 ): Promise<DisasterManifest> {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as DisasterManifest;
   manifest.artifact = artifact;
+  if (publication) manifest.publication = publication;
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
   return manifest;
+}
+
+export function manifestPublicKey(signingKey: string): string {
+  const key = createPrivateKey({
+    key: Buffer.from(signingKey, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  if (key.asymmetricKeyType !== "ed25519") throw new Error("backup signing key must be Ed25519");
+  return createPublicKey(key).export({ format: "der", type: "spki" }).toString("base64");
+}
+
+export interface ImmutableBackupStore {
+  read(key: string): Promise<{ bytes: Uint8Array; metadata: Record<string, string> } | null>;
+  /** False means the key already exists. Other storage errors must throw. */
+  create(key: string, bytes: Uint8Array, metadata?: Record<string, string>): Promise<boolean>;
+}
+
+export function backupArtifactStorageKey(artifact: BackupArtifact, immutable: boolean): string {
+  return immutable ? `artifacts/${artifact.sha256}/${artifact.name}` : artifact.name;
+}
+
+export async function publishImmutableBackup(input: {
+  store: ImmutableBackupStore;
+  manifestBytes: Uint8Array;
+  artifactBytes: Uint8Array;
+  signingKey: string;
+}): Promise<boolean> {
+  const { store, manifestBytes, artifactBytes, signingKey } = input;
+  const { artifact, createdAt, dateKey, publication } = JSON.parse(
+    Buffer.from(manifestBytes).toString("utf8"),
+  ) as DisasterManifest;
+  const snapshotDate = new Date(createdAt);
+  if (Number.isNaN(snapshotDate.getTime()) || backupDateKey(snapshotDate) !== dateKey) {
+    throw new Error("snapshot does not belong to the requested Beijing backup date");
+  }
+  if (
+    publication !== "immutable-v1" ||
+    !/^\d{8}$/u.test(dateKey) ||
+    !artifact ||
+    artifact.codec !== "zstd" ||
+    artifact.encrypted !== true ||
+    artifact.name !== backupArtifactName(dateKey) ||
+    artifact.bytes !== artifactBytes.byteLength ||
+    !startsWithMagic(artifactBytes, AGE_MAGIC) ||
+    artifact.sha256 !== sha256Hex(artifactBytes)
+  )
+    throw new Error("manifest does not match the artifact to publish");
+  const signatureKey = manifestSignatureKey(dateKey, sha256Hex(manifestBytes));
+  const signature = Buffer.from(signManifestBytes(manifestBytes, signingKey), "utf8");
+  async function ensure(key: string, bytes: Uint8Array): Promise<void> {
+    await store.create(key, bytes);
+    const existing = await store.read(key);
+    if (!existing || !Buffer.from(bytes).equals(existing.bytes)) {
+      throw new Error(`immutable backup dependency failed read-back: ${key}`);
+    }
+  }
+  await ensure(backupArtifactStorageKey(artifact, true), artifactBytes);
+  await ensure(signatureKey, signature);
+  // Only the fixed manifest key commits the day. If the attempt failed before
+  // here, a fresh runner can safely publish a new artifact and signature.
+  return store.create(`manifest-${dateKey}.json`, manifestBytes);
 }
 
 export interface MaterializeCasInput {
@@ -412,19 +565,28 @@ export interface MaterializeCasInput {
   casDir: string;
   manifest: DisasterManifest;
   recipient: string;
+  remote?: { store: ImmutableBackupStore; signingKey: string };
+  encrypt?: typeof ageEncrypt;
 }
 
 /**
  * 01 §R8 — the recoverable media pool is the encrypted CAS objects, not the
  * plaintext copies used to build the artifact. Each unique casKey is sealed
  * once so restore never needs the plaintext bundle on disk.
+ *
+ * A local `.cas-index.json` binds every ciphertext file to the plaintext digest
+ * it was sealed from. Reuse is only allowed when that binding still matches, so
+ * a truncated or stale file is re-sealed instead of silently uploaded.
  */
 export async function materializeCasPool(
   input: MaterializeCasInput,
 ): Promise<{ objects: number; bytes: number }> {
   const bundleDir = resolve(input.bundleDir);
   const casDir = resolve(input.casDir);
-  await mkdir(casDir, { recursive: true });
+  if (!input.remote) await mkdir(casDir, { recursive: true });
+  const indexPath = join(casDir, ".cas-index.json");
+  const index = input.remote ? {} : await loadCasIndex(indexPath);
+  const publicKey = input.remote ? manifestPublicKey(input.remote.signingKey) : null;
   const sources = new Map<string, { storageKey: string; sha256: string; bytes: number }>();
   for (const entry of input.manifest.media) {
     const fileName = casFileName(entry.casKey);
@@ -440,31 +602,158 @@ export async function materializeCasPool(
       });
     }
   }
+  const sealedByFile = new Map<string, { cipherSha256: string; cipherBytes: number }>();
   let bytesTotal = 0;
   for (const [fileName, source] of sources) {
-    const target = join(casDir, fileName);
-    // Content-addressed and immutable: an object already in the pool is the
-    // same plaintext, so the daily job never re-encrypts the whole corpus.
-    try {
-      const existing = await stat(target);
-      if (existing.isFile() && existing.size > 0) {
-        bytesTotal += existing.size;
-        continue;
+    const seal = async () => {
+      const plaintext = new Uint8Array(await readFile(join(bundleDir, "media", source.storageKey)));
+      if (plaintext.byteLength !== source.bytes || sha256Hex(plaintext) !== source.sha256) {
+        throw new Error(`media checksum mismatch while sealing ${source.storageKey}`);
       }
-    } catch {
-      // Missing or unreadable: seal a fresh object below.
+      const bytes = (input.encrypt ?? ageEncrypt)(plaintext, input.recipient);
+      if (!startsWithMagic(bytes, AGE_MAGIC)) {
+        throw new Error(`age encryption produced a malformed object for ${source.storageKey}`);
+      }
+      return bytes;
+    };
+    if (input.remote && publicKey) {
+      const { store, signingKey } = input.remote;
+      const key = CAS_KEY_PREFIX + fileName;
+      const evidence = (cipherSha256: string, cipherBytes: number) =>
+        Buffer.from(
+          JSON.stringify([
+            "powlshaw-cas-binding-v1",
+            key,
+            source.sha256,
+            source.bytes,
+            cipherSha256,
+            cipherBytes,
+          ]),
+        );
+      let persisted = await store.read(key);
+      if (!persisted) {
+        const bytes = await seal();
+        const signature = signManifestBytes(
+          evidence(sha256Hex(bytes), bytes.byteLength),
+          signingKey,
+        );
+        // The signature and ciphertext are committed atomically. On a race, use
+        // the winner's evidence, never the freshly generated losing ciphertext.
+        await store.create(key, bytes, { "cas-signature": signature });
+        persisted = await store.read(key);
+      }
+      const cipherSha256 = persisted && sha256Hex(persisted.bytes);
+      const cipherBytes = persisted?.bytes.byteLength ?? 0;
+      if (
+        !persisted ||
+        !cipherSha256 ||
+        cipherBytes <= source.bytes ||
+        !startsWithMagic(persisted.bytes, AGE_MAGIC) ||
+        !verifyManifestBytes(
+          evidence(cipherSha256, cipherBytes),
+          persisted.metadata["cas-signature"] ?? "",
+          publicKey,
+        )
+      ) {
+        throw new Error(`invalid stored CAS ciphertext evidence for ${key}`);
+      }
+      sealedByFile.set(fileName, { cipherSha256, cipherBytes });
+      bytesTotal += cipherBytes;
+      continue;
     }
-    const plaintext = new Uint8Array(
-      await readFile(join(bundleDir, "media", assertSafeKey(source.storageKey))),
-    );
-    if (plaintext.byteLength !== source.bytes || sha256Hex(plaintext) !== source.sha256) {
-      throw new Error(`media checksum mismatch while sealing ${source.storageKey}`);
+    const target = join(casDir, fileName);
+    const indexed = index[fileName];
+    let sealed: Uint8Array | null = null;
+    if (indexed?.sha256 === source.sha256 && indexed.recipient === input.recipient) {
+      try {
+        const bytes = new Uint8Array(await readFile(target));
+        if (
+          bytes.byteLength === indexed.bytes &&
+          sha256Hex(bytes) === indexed.cipherSha256 &&
+          startsWithMagic(bytes, AGE_MAGIC)
+        ) {
+          sealed = bytes;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
     }
-    const sealed = ageEncrypt(plaintext, input.recipient);
-    await writeFile(target, sealed);
+    if (!sealed) {
+      sealed = await seal();
+      await writeFileAtomically(target, sealed);
+    }
+    const cipherSha256 = sha256Hex(sealed);
+    index[fileName] = {
+      sha256: source.sha256,
+      bytes: sealed.byteLength,
+      cipherSha256,
+      recipient: input.recipient,
+    };
+    sealedByFile.set(fileName, { cipherSha256, cipherBytes: sealed.byteLength });
     bytesTotal += sealed.byteLength;
   }
+  for (const entry of input.manifest.media) {
+    const sealed = sealedByFile.get(casFileName(entry.casKey));
+    if (!sealed) throw new Error(`CAS object not materialized for ${entry.casKey}`);
+    entry.cipherSha256 = sealed.cipherSha256;
+    entry.cipherBytes = sealed.cipherBytes;
+  }
+  if (!input.remote) {
+    await writeFileAtomically(indexPath, new TextEncoder().encode(JSON.stringify(index)));
+  }
+  // The uploaded manifest carries the ciphertext evidence the offline gate and
+  // the cold node can check without the plaintext bundle.
+  await writeFileAtomically(
+    join(bundleDir, "manifest.json"),
+    new TextEncoder().encode(JSON.stringify(input.manifest, null, 2)),
+  );
   return { objects: sources.size, bytes: bytesTotal };
+}
+
+interface CasIndexEntry {
+  sha256: string;
+  bytes: number;
+  cipherSha256: string;
+  recipient: string;
+}
+
+async function loadCasIndex(path: string): Promise<Record<string, CasIndexEntry>> {
+  try {
+    const parsed = JSON.parse(await readFile(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const index: Record<string, CasIndexEntry> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== "object") continue;
+      const entry = value as Partial<CasIndexEntry>;
+      if (
+        typeof entry.sha256 === "string" &&
+        /^[0-9a-f]{64}$/u.test(entry.sha256) &&
+        typeof entry.bytes === "number" &&
+        Number.isSafeInteger(entry.bytes) &&
+        entry.bytes > 0 &&
+        typeof entry.cipherSha256 === "string" &&
+        /^[0-9a-f]{64}$/u.test(entry.cipherSha256) &&
+        typeof entry.recipient === "string"
+      ) {
+        index[key] = {
+          sha256: entry.sha256,
+          bytes: entry.bytes,
+          cipherSha256: entry.cipherSha256,
+          recipient: entry.recipient,
+        };
+      }
+    }
+    return index;
+  } catch {
+    return {};
+  }
+}
+
+/** Same-directory temp file + rename: a crash never leaves a half-written object. */
+async function writeFileAtomically(path: string, bytes: Uint8Array): Promise<void> {
+  const temp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(temp, bytes);
+  await rename(temp, path);
 }
 
 export interface RestoreInput {
@@ -645,12 +934,32 @@ export interface BackupGateResult {
   manifest: DisasterManifest | null;
 }
 
+/**
+ * The gate's independent ground truth: live media objects that predate the
+ * manifest snapshot. Row counts are not compared because legitimate writes
+ * between the backup and the cleanup would otherwise invalidate a sound
+ * backup; every pre-existing object must still appear in the sealed manifest.
+ */
+export interface BackupExpectation {
+  media: ReadonlyArray<{ storageKey: string; createdAt: string }>;
+}
+
+/** SQLite CURRENT_TIMESTAMP ("YYYY-MM-DD HH:MM:SS", UTC) or ISO-8601. */
+function snapshotEpoch(value: string): number {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/u.exec(value.trim());
+  const parsed = Date.parse(match ? `${match[1]}T${match[2]}Z` : value);
+  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
+}
+
 /** 01 §R8 — cleanup never trusts request claims; it re-reads the backups bucket itself. */
 export async function verifyDailyBackup(input: {
   provider: StorageProvider;
   dateKey: string;
+  /** Live DB snapshot counts + live media key set; without it only self-consistency is checked. */
+  expectation?: BackupExpectation;
+  manifestPublicKey?: string;
 }): Promise<BackupGateResult> {
-  const artifactKey = `disaster-${input.dateKey}.tar.zst.age`;
+  const artifactKey = backupArtifactName(input.dateKey);
   const manifestKey = `manifest-${input.dateKey}.json`;
   const manifestHead = await input.provider.headObject("backups", manifestKey);
   if (!manifestHead || manifestHead.byteSize <= 0) {
@@ -710,7 +1019,12 @@ export async function verifyDailyBackup(input: {
   }
   // A manifest that does not name a concrete artifact proves nothing about
   // the backup, so the gate refuses instead of synthesising a key.
-  if (!manifest.artifact || manifest.artifact.bytes <= 0 || !manifest.artifact.sha256) {
+  if (
+    !manifest.artifact ||
+    !Number.isSafeInteger(manifest.artifact.bytes) ||
+    manifest.artifact.bytes <= 0 ||
+    !/^[0-9a-f]{64}$/u.test(String(manifest.artifact.sha256))
+  ) {
     return {
       ok: false,
       reason: "artifact_not_recorded",
@@ -729,6 +1043,71 @@ export async function verifyDailyBackup(input: {
       artifactSha256: null,
       manifest,
     };
+  }
+  // The daily job has exactly one artifact name; a manifest pointing anywhere
+  // else is not evidence of today's backup.
+  if (manifest.artifact.name !== artifactKey) {
+    return {
+      ok: false,
+      reason: "artifact_name_mismatch",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  if (manifest.artifact.codec !== "zstd" || manifest.artifact.encrypted !== true) {
+    return {
+      ok: false,
+      reason: "artifact_format",
+      artifactKey,
+      manifestKey,
+      artifactSha256: null,
+      manifest,
+    };
+  }
+  // Production requires a detached Ed25519 signature over the exact manifest
+  // bytes; the manifest is the only thing that authorises deletion, so its
+  // provenance cannot rest on the same bucket it describes.
+  const immutable = manifest.publication === "immutable-v1";
+  if (immutable || input.provider.mode === "r2" || process.env["NODE_ENV"] === "production") {
+    const signatureBytes = await input.provider.getObject(
+      "backups",
+      manifestSignatureKey(input.dateKey, immutable ? manifestSha256 : undefined),
+    );
+    const publicKey = input.manifestPublicKey ?? process.env["BACKUP_MANIFEST_PUBLIC_KEY"];
+    if (!signatureBytes) {
+      return {
+        ok: false,
+        reason: "manifest_signature_missing",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    if (!publicKey) {
+      return {
+        ok: false,
+        reason: "manifest_signature_unconfigured",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    if (
+      !verifyManifestBytes(manifestBytes, Buffer.from(signatureBytes).toString("utf8"), publicKey)
+    ) {
+      return {
+        ok: false,
+        reason: "manifest_signature_invalid",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
   }
   const createdAt = new Date(manifest.createdAt);
   if (Number.isNaN(createdAt.getTime()) || backupDateKey(createdAt) !== manifest.dateKey) {
@@ -780,6 +1159,7 @@ export async function verifyDailyBackup(input: {
       manifest,
     };
   }
+  const expectation = input.expectation;
   if (!Array.isArray(manifest.media)) {
     return {
       ok: false,
@@ -790,9 +1170,9 @@ export async function verifyDailyBackup(input: {
       manifest,
     };
   }
-  // Every media row in the snapshot must name a distinct, readable CAS
-  // ciphertext: a manifest that omits media cannot authorise deletion.
-  const seenCas = new Map<string, string>();
+  // Every media row in the snapshot must name a distinct CAS ciphertext whose
+  // bytes, size and SHA-256 are independently re-derived from the bucket.
+  const seenCas = new Map<string, { sha256: string; cipherSha256: string; cipherBytes: number }>();
   const seenMediaKeys = new Set<string>();
   for (const entry of manifest.media) {
     if (
@@ -800,7 +1180,10 @@ export async function verifyDailyBackup(input: {
       typeof entry.storageKey !== "string" ||
       !/^[0-9a-f]{64}$/u.test(String(entry.sha256)) ||
       !Number.isSafeInteger(entry.bytes) ||
-      entry.bytes <= 0
+      entry.bytes <= 0 ||
+      !/^[0-9a-f]{64}$/u.test(String(entry.cipherSha256)) ||
+      !Number.isSafeInteger(entry.cipherBytes) ||
+      (entry.cipherBytes as number) <= entry.bytes
     ) {
       return {
         ok: false,
@@ -836,9 +1219,13 @@ export async function verifyDailyBackup(input: {
       };
     }
     seenMediaKeys.add(safeKey);
-    const priorSha = seenCas.get(entry.casKey);
-    if (priorSha !== undefined) {
-      if (priorSha !== entry.sha256) {
+    const prior = seenCas.get(entry.casKey);
+    if (prior) {
+      if (
+        prior.sha256 !== entry.sha256 ||
+        prior.cipherSha256 !== entry.cipherSha256 ||
+        prior.cipherBytes !== entry.cipherBytes
+      ) {
         return {
           ok: false,
           reason: "manifest_media_collision",
@@ -861,10 +1248,109 @@ export async function verifyDailyBackup(input: {
         manifest,
       };
     }
-    seenCas.set(entry.casKey, entry.sha256);
+    // The ciphertext is never smaller than its payload and its recorded size
+    // must match the stored object exactly before any bytes are trusted.
+    if (casHead.byteSize <= entry.bytes || casHead.byteSize !== entry.cipherBytes) {
+      return {
+        ok: false,
+        reason: "cas_size_mismatch",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    const casPrefix = await readPrefix(
+      input.provider,
+      "backups",
+      entry.casKey,
+      AGE_MAGIC.byteLength,
+    );
+    if (!casPrefix || !startsWithMagic(casPrefix, AGE_MAGIC)) {
+      return {
+        ok: false,
+        reason: "cas_format",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    const casDigest = input.provider.hashObject
+      ? await input.provider.hashObject("backups", entry.casKey)
+      : await input.provider
+          .getObject("backups", entry.casKey)
+          .then((bytes) =>
+            bytes ? { byteSize: bytes.byteLength, sha256: sha256Hex(bytes) } : null,
+          );
+    if (!casDigest) {
+      return {
+        ok: false,
+        reason: "cas_unreadable",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    if (casDigest.byteSize !== entry.cipherBytes) {
+      return {
+        ok: false,
+        reason: "cas_size_mismatch",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    if (casDigest.sha256 !== entry.cipherSha256) {
+      return {
+        ok: false,
+        reason: "cas_checksum_mismatch",
+        artifactKey,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
+    seenCas.set(entry.casKey, {
+      sha256: entry.sha256,
+      cipherSha256: entry.cipherSha256,
+      cipherBytes: entry.cipherBytes,
+    });
   }
 
-  const key = manifest.artifact.name.length > 0 ? manifest.artifact.name : artifactKey;
+  if (expectation) {
+    // Objects written after the manifest snapshot are legitimately absent.
+    for (const item of expectation.media) {
+      let key: string;
+      try {
+        key = assertSafeKey(item.storageKey);
+      } catch {
+        return {
+          ok: false,
+          reason: "manifest_snapshot_mismatch",
+          artifactKey,
+          manifestKey,
+          artifactSha256: null,
+          manifest,
+        };
+      }
+      if (snapshotEpoch(item.createdAt) > snapshotEpoch(manifest.createdAt)) continue;
+      if (!seenMediaKeys.has(key)) {
+        return {
+          ok: false,
+          reason: "manifest_snapshot_mismatch",
+          artifactKey,
+          manifestKey,
+          artifactSha256: null,
+          manifest,
+        };
+      }
+    }
+  }
+
+  const key = backupArtifactStorageKey(manifest.artifact, immutable);
   const head = await input.provider.headObject("backups", key);
   if (!head || head.byteSize <= 0) {
     return {
@@ -885,6 +1371,19 @@ export async function verifyDailyBackup(input: {
       artifactSha256: null,
       manifest,
     };
+  }
+  if (immutable || input.provider.mode === "r2") {
+    const prefix = await readPrefix(input.provider, "backups", key, AGE_MAGIC.byteLength);
+    if (!prefix || head.byteSize <= AGE_MAGIC.byteLength || !startsWithMagic(prefix, AGE_MAGIC)) {
+      return {
+        ok: false,
+        reason: "artifact_invalid_encryption",
+        artifactKey: key,
+        manifestKey,
+        artifactSha256: null,
+        manifest,
+      };
+    }
   }
   const expectedSha = manifest.artifact.sha256;
   const digest = input.provider.hashObject

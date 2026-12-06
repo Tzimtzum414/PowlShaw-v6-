@@ -18,6 +18,7 @@ import { createDatabase } from "../packages/db/src/client";
 import { migrate } from "../packages/db/src/migrate";
 
 const NOW = new Date("2026-12-03T00:00:00.000Z");
+const AGE_MAGIC = Buffer.from("age-encryption.org/v1\n", "utf8");
 const DATE_KEY = "20261203";
 const OLD = "2024-01-01T00:00:00.000Z";
 const RECENT = "2026-12-02T00:00:00.000Z";
@@ -93,8 +94,17 @@ async function publishBackup(
   bundleDir: string,
   artifactName = `disaster-${DATE_KEY}.tar.zst.age`,
 ): Promise<void> {
-  const artifact = Buffer.from("backup-artifact-bytes");
+  const artifact = Buffer.concat([AGE_MAGIC, Buffer.from("backup-artifact-bytes")]);
   await writeFile(join(bundleDir, artifactName), artifact);
+  const casDir = join(bundleDir, "cas-pool");
+  // Sealing first patches manifest.json with the ciphertext digests; the
+  // published manifest must be the exact patched bytes.
+  await materializeCasPool({
+    bundleDir,
+    casDir,
+    manifest: JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8")),
+    recipient: generateAgeIdentity().recipient,
+  });
   const { createHash } = await import("node:crypto");
   const manifest = JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8"));
   manifest.artifact = {
@@ -115,14 +125,8 @@ async function publishBackup(
     contentType: "application/octet-stream",
   });
   // The cleanup gate must see every CAS ciphertext the manifest references.
-  const casDir = join(bundleDir, "cas-pool");
-  await materializeCasPool({
-    bundleDir,
-    casDir,
-    manifest,
-    recipient: generateAgeIdentity().recipient,
-  });
   for (const name of await readdir(casDir)) {
+    if (!name.endsWith(".age")) continue;
     await provider.putObject(
       "backups",
       `cas/${name}`,
@@ -273,6 +277,9 @@ describe("cleanup backup gate", () => {
     const mediaDir = await makeDir("powlshaw-media-");
     await mkdir(join(mediaDir, "works/w1"), { recursive: true });
     await writeFile(join(mediaDir, "works/w1/old.png"), Buffer.from([9]));
+    // The snapshot expectation compares every media_assets row with the
+    // manifest, so the fixture must mirror R2 completely (m-fresh too).
+    await writeFile(join(mediaDir, "works/w1/fresh.png"), Buffer.from([8]));
     const written = await writeDisasterBundle({ client: db.client, bundleDir, mediaDir, now: NOW });
     expect(written.manifest.tables).toHaveLength(50);
 
@@ -347,7 +354,7 @@ describe("cleanup backup gate", () => {
     await writeDisasterBundle({ client: db.client, bundleDir, mediaDir, now: NOW });
     db.client.close();
 
-    const artifact = Buffer.alloc(6 * 1024 * 1024, 7);
+    const artifact = Buffer.concat([AGE_MAGIC, Buffer.alloc(6 * 1024 * 1024, 7)]);
     const { createHash } = await import("node:crypto");
     const artifactName = `disaster-${DATE_KEY}.tar.zst.age`;
     const artifactSha256 = createHash("sha256").update(artifact).digest("hex");

@@ -133,6 +133,47 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
       ok: true,
     });
   });
+
+  it("degrades a curator or admin who is engaged with the event to blind read-only", async () => {
+    // A curator serving as this event's judge must not see raw vote workbooks.
+    await handle.client.execute({
+      sql: "INSERT INTO event_judges (id, event_id, user_id, judge_persona_alias, created_at) VALUES ('j2','e1','u-curator','judge2',?)",
+      args: [NOW],
+    });
+    expect(
+      await authorizeUploadTarget(
+        handle.client,
+        actor("u-curator", "curator"),
+        "reviews_xlsx",
+        "e1",
+      ),
+    ).toEqual({ ok: false, reason: "forbidden" });
+
+    // An admin whose work is in the event is equally a participant.
+    await handle.client.execute({
+      sql: "INSERT INTO authors (id, slug, display_name, claimed_by_user_id, created_at) VALUES ('a2','a-2','Admin Author','u-admin',?)",
+      args: [NOW],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO works (id, slug, title, created_at) VALUES ('w2','w-2','Entry',?)",
+      args: [NOW],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO work_authors (id, work_id, author_id, role) VALUES ('wa2','w2','a2','owner')",
+      args: [],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO event_tracks (id, event_id, slug, name) VALUES ('t1','e1','main','Main')",
+      args: [],
+    });
+    await handle.client.execute({
+      sql: "INSERT INTO event_submissions (id, event_id, track_id, work_id, initial_submitted_at, advancement_status) VALUES ('s1','e1','t1','w2',?,'passed')",
+      args: [NOW],
+    });
+    expect(
+      await authorizeUploadTarget(handle.client, actor("u-admin", "admin"), "reviews_xlsx", "e1"),
+    ).toEqual({ ok: false, reason: "forbidden" });
+  });
 });
 
 describe("processUploadJob staging ownership", () => {

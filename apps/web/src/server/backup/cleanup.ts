@@ -1,18 +1,29 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { StorageProvider } from "../storage/types";
-import { backupDateKey, type BackupGateResult, verifyDailyBackup } from "./bundle";
+import {
+  backupDateKey,
+  type BackupExpectation,
+  type BackupGateResult,
+  verifyDailyBackup,
+} from "./bundle";
 
 export interface CleanupResult {
   ok: boolean;
   gate: BackupGateResult;
+  /** When the daily backup gate passed; null when it did not. */
   verifiedAt: string | null;
+  /** When every deletion (including object removal) finished; null on partial failure. */
+  completedAt: string | null;
   deleted: Record<string, number>;
   batches: number;
+  errors: string[];
 }
 
 export interface CleanupInput {
   client: LibsqlClient;
   provider: StorageProvider;
+  /** Read-only backups credential; defaults to `provider` for local/legacy setups. */
+  gateProvider?: StorageProvider;
   now?: Date;
   batchSize?: number;
   /** Injectable for tests; defaults to 01 §R8 daily Beijing date. */
@@ -24,6 +35,27 @@ const MAX_BATCH_LOOPS = 200;
 
 function isoFrom(now: Date, ageMs = 0): string {
   return new Date(now.getTime() - ageMs).toISOString();
+}
+
+/**
+ * The gate's independent ground truth: live media objects and when they were
+ * created. Row counts are deliberately not compared — legitimate writes
+ * between the backup and the cleanup must not invalidate a sound backup — but
+ * every object that existed at snapshot time must be in the sealed manifest.
+ */
+async function snapshotExpectation(client: LibsqlClient): Promise<BackupExpectation> {
+  const media = await client.execute({
+    sql: "SELECT storage_key, created_at FROM media_assets WHERE status <> 'deleted'",
+    args: [],
+  });
+  return {
+    media: media.rows
+      .map((row) => ({
+        storageKey: String(row["storage_key"] ?? ""),
+        createdAt: String(row["created_at"] ?? ""),
+      }))
+      .filter((entry) => entry.storageKey.length > 0 && entry.createdAt.length > 0),
+  };
 }
 
 async function deleteBatched(
@@ -66,18 +98,23 @@ async function pruneStagedMedia(
     for (const row of pending.rows) {
       const storageKey = String(row["storage_key"]);
       try {
+        // Both providers already treat a missing key as a successful DELETE.
+        // A failed DELETE is never proof of absence (HEAD may be unavailable too).
         await provider.deleteObject("media", storageKey);
+        ids.push(String(row["id"]));
       } catch {
+        // Keep the only pointer to a blob that may still exist for the next run.
         objectErrors += 1;
       }
-      ids.push(String(row["id"]));
     }
-    const placeholders = ids.map(() => "?").join(", ");
-    const result = await client.execute({
-      sql: `DELETE FROM media_assets WHERE id IN (${placeholders})`,
-      args: ids,
-    });
-    deleted += result.rowsAffected;
+    if (ids.length > 0) {
+      const placeholders = ids.map(() => "?").join(", ");
+      const result = await client.execute({
+        sql: `DELETE FROM media_assets WHERE id IN (${placeholders})`,
+        args: ids,
+      });
+      deleted += result.rowsAffected;
+    }
     batches += 1;
     if (pending.rows.length < batchSize) break;
   }
@@ -88,26 +125,55 @@ async function pruneStagedMedia(
  * 01 §R8 — the cleanup job is only allowed to run after the day's disaster
  * backup has been independently verified from the backups bucket.
  */
+export function cleanupEnabled(provider?: Pick<StorageProvider, "mode">): boolean {
+  return (
+    process.env["CLEANUP_ENABLED"] === "1" ||
+    (provider?.mode !== "r2" &&
+      !process.env["R2_ENDPOINT"] &&
+      process.env["NODE_ENV"] !== "production")
+  );
+}
+
 export async function runCleanupExpired(input: CleanupInput): Promise<CleanupResult> {
+  if (!cleanupEnabled(input.provider)) throw new Error("cleanup_disabled");
+  if (
+    input.provider.mode === "r2" &&
+    (input.gateProvider?.mode !== "r2" || input.gateProvider === input.provider)
+  ) {
+    throw new Error("backup_read_credentials_required");
+  }
   const now = input.now ?? new Date();
+  const today = backupDateKey(now);
+  if (
+    input.dateKey &&
+    input.dateKey !== today &&
+    (input.provider.mode === "r2" ||
+      process.env["NODE_ENV"] === "production" ||
+      process.env["R2_ENDPOINT"])
+  ) {
+    throw new Error("cleanup_requires_same_day_backup");
+  }
   const batchSize = input.batchSize ?? 500;
+  const expectation = await snapshotExpectation(input.client);
   const gate = await verifyDailyBackup({
-    provider: input.provider,
-    dateKey: input.dateKey ?? backupDateKey(now),
+    provider: input.gateProvider ?? input.provider,
+    dateKey: input.dateKey ?? today,
+    expectation,
   });
   const empty: Record<string, number> = {};
   if (!gate.ok) {
-    return { ok: false, gate, verifiedAt: null, deleted: empty, batches: 0 };
+    return {
+      ok: false,
+      gate,
+      verifiedAt: null,
+      completedAt: null,
+      deleted: empty,
+      batches: 0,
+      errors: [gate.reason],
+    };
   }
 
   const verifiedAt = now.toISOString();
-  await input.client.execute({
-    sql: `INSERT INTO site_settings (key, value_json, updated_by_id, updated_at)
-          VALUES ('backup.last_verified_at', ?, NULL, ?)
-          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    args: [JSON.stringify(verifiedAt), verifiedAt],
-  });
-
   const deleted: Record<string, number> = {};
   let batches = 1;
 
@@ -194,8 +260,44 @@ export async function runCleanupExpired(input: CleanupInput): Promise<CleanupRes
     batchSize,
   );
   deleted["media_assets_staged"] = staged.deleted;
-  deleted["media_objects_staged"] = staged.deleted - staged.objectErrors;
+  deleted["media_objects_staged"] = staged.deleted;
   batches += staged.batches;
 
-  return { ok: true, gate, verifiedAt, deleted, batches };
+  const completedAt = new Date().toISOString();
+  if (staged.objectErrors > 0) {
+    // 01 §R8 — a verified backup only authorises a *complete* purge. Leave the
+    // "last verified" marker untouched so the next run retries the leftovers.
+    await input.client.execute({
+      sql: `INSERT INTO site_settings (key, value_json, updated_by_id, updated_at)
+            VALUES ('cleanup.last_failed_at', ?, NULL, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      args: [JSON.stringify(completedAt), completedAt],
+    });
+    return {
+      ok: false,
+      gate,
+      verifiedAt,
+      completedAt: null,
+      deleted,
+      batches,
+      errors: [`${staged.objectErrors} staged media objects could not be removed`],
+    };
+  }
+
+  // The marker is evidence of a *completed* verified purge, never a promise.
+  // If any deletion above throws, `backup.last_verified_at` stays untouched.
+  await input.client.execute({
+    sql: `INSERT INTO site_settings (key, value_json, updated_by_id, updated_at)
+          VALUES ('backup.last_verified_at', ?, NULL, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [JSON.stringify(verifiedAt), verifiedAt],
+  });
+  await input.client.execute({
+    sql: `INSERT INTO site_settings (key, value_json, updated_by_id, updated_at)
+          VALUES ('cleanup.last_completed_at', ?, NULL, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [JSON.stringify(completedAt), completedAt],
+  });
+
+  return { ok: true, gate, verifiedAt, completedAt, deleted, batches, errors: [] };
 }

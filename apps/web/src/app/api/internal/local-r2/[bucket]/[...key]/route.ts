@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { localStorageAllowed } from "../../../../../../server/storage";
 import {
   LocalStorageProvider,
   DEFAULT_LOCAL_STORAGE_ROOT,
@@ -68,6 +69,7 @@ interface RouteContext {
 
 /** Local R2 emulation: signed PUT with an exact byte count, signed GET. */
 export async function PUT(request: Request, context: RouteContext): Promise<Response> {
+  if (!localStorageAllowed()) return new Response(null, { status: 404 });
   const { bucket, key } = await context.params;
   const storageKey = key.map((part) => decodeURIComponent(part)).join("/");
   if (!isBucketName(bucket)) return NextResponse.json({ error: "unknown_bucket" }, { status: 404 });
@@ -111,6 +113,7 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
 }
 
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
+  if (!localStorageAllowed()) return new Response(null, { status: 404 });
   const { bucket, key } = await context.params;
   const storageKey = key.map((part) => decodeURIComponent(part)).join("/");
   if (!isBucketName(bucket)) return NextResponse.json({ error: "unknown_bucket" }, { status: 404 });
