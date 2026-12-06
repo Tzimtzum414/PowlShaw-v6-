@@ -1,28 +1,27 @@
 /*
  * PowlShaw V6.0 Visual Design System Tokens (`docs/superpowers/specs/v6/02-design-system.md`)
- * Four Switchable Papers (宣白月晕 / 冷素瓷白 / 破晓玉白 / 极白画廊) × Four Night Inkstones
- * 4% Core Accent: Day Vermilion (#B2342C / #9E2A22) | Night 3-Tier Kiln Red (#CC6258 / #F09F95 / #9E3E37 static hairline only)
- * Strictly uses `@theme inline` + `in oklab` + `--spacing-*` per Tailwind CSS v4 mandate.
+ * Layer 1: Four Switchable Papers (宣白月晕 / 冷素瓷白 / 破晓玉白 / 极白画廊) × Four Night Inkstones
+ * Layer 2: Five Registered Accent Zones (`src/config/zone-tokens.ts`: core / prologue / salon / wander / works)
+ *   - Core/Prologue: Day Vermilion (#B2342C / #9E2A22) | Night 3-Tier Kiln Red (#CC6258 / #F09F95 / #9E3E37 static hairline only)
+ *   - Salon: Celadon Green (#2B665B / #35786C) | Night Moon Celadon (#82C2B5 / #65A89B)
+ *   - Wander: Graphite Silver (#4F545C / #636973) | Night Moon Silver (#AEB6C2 / #949EAA)
+ * Strictly uses `@theme inline` + explicit 640/1024/1280 breakpoints (`--breakpoint-md: initial`) + `in oklab`.
  */
 
 :root,
 :root[data-paper="washi"] {
   color-scheme: light dark;
 
-  /* 1. Scale, Grid & Inner-Book Folio Geometry (`02 §2.2`) */
+  /* 1. Scale, Grid & Inner-Book Folio Geometry (`02 §2.2`, D74) */
   --u: 1em;
   --lh: 1.92em;
   --lh-mobile: 1.78em;
   --book-font-size: 1rem;
-  --col-nav: 13.5rem;
-  --col-aside: 15.5rem;
-  --margin-bubble-min: 11rem;
   --measure-book: min(100%, clamp(32em, 40em, 720px));
   --font-marginalia-size: max(12.5px, 0.8em);
   --page-padding-top: calc(3 * var(--lh));
   --page-padding-bottom: calc(4 * var(--lh));
   --page-padding-inline: 4rem;
-  --washi-grain-opacity: 0.05;
   /* Editorial vertical rhythm tokens (kept in :root so Tailwind v4 numeric `p-1..4`/`gap-1..4` stay intact) */
   --spacing-q: calc(0.25 * var(--lh));
   --spacing-h: calc(0.5 * var(--lh));
@@ -32,14 +31,13 @@
   --spacing-4: calc(4 * var(--lh));
 
   /* 2. Physical Shell Heights (`02 §2.1–2.2`, D70, D74) */
-  --header-eyebrow-h: 0px;
   --header-main-h: 58px;
   --reader-eyebrow-h: 34px;
   --reader-mobile-bar-h: 48px;
   --shell-total-h: var(--header-main-h);
   --shell-visible-h: var(--shell-total-h);
 
-  /* 3. Six-Tier Typography Stacks (`02 §4.1`, zero font-weight: 800, zero Inter) */
+  /* 3. Six-Tier Typography Stacks (`02 §4.1`, `"Noto Serif SC"` first-class, zero font-weight: 800, zero Inter) */
   --font-display-serif:
     "PS-CJK-Punct-Display", "Newsreader", "GenRyuMin", "GenRyuMin Fallback", "Noto Serif SC",
     "Source Han Serif SC", "Source Han Serif SC Fallback", Georgia, serif;
@@ -48,9 +46,11 @@
     "Source Han Serif SC", "Source Han Serif SC Fallback", Georgia, serif;
   --font-marginalia:
     "PS-CJK-Punct-Kai", "Newsreader Italic", "LXGW WenKai Screen", "LXGW WenKai Screen Fallback",
-    "Kaiti SC", serif;
-  --font-edition-numeral: "Newsreader", "Newsreader Fallback", Georgia, serif;
-  --font-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, monospace;
+    "Kaiti SC", "KaiTi", serif;
+  --font-en: "Newsreader", "Newsreader Fallback", Georgia, "Times New Roman", serif;
+  --font-edition-numeral: var(--font-en);
+  --font-mono:
+    "JetBrains Mono", "JetBrains Mono Fallback", "Source Code Pro", ui-monospace, monospace;
   --font-ui:
     system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC",
     "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
@@ -60,7 +60,6 @@
   --dur-hover: 140ms;
   --dur-page-fade: 180ms;
   --dur-gate-frame: 220ms;
-  --dur-flip-digit: 240ms;
   --dur-stamp: 320ms;
   --dur-bird-return: 370ms;
   --dur-unmask: 480ms;
@@ -72,7 +71,6 @@
   --bg-editorial: var(--bg-page);
   --bg-book-page: var(--bg-sheet);
   --bg-subtle: var(--bg-whisper);
-  --bg-washi-frame: #edeae1;
   --ink-primary: #1b1a18;
   --ink-secondary: #53504a;
   --ink-muted: #716d65;
@@ -88,7 +86,8 @@
   --accent-indigo: #264663;
   --accent-indigo-ink: #1d364d;
 
-  /* 6. Track & Zone Accents (`02 §3.2`) */
+  /* 6. Track & Zone Accents (`02 §3.2`, `05 §5`) */
+  --track-literary: var(--accent-vermilion);
   --track-fantasy: #b2342c;
   --track-scifi: #264663;
   --track-out-of-comp: #69645c;
@@ -98,7 +97,7 @@
   --zone-wander-accent: #636973;
   --zone-wander-ink: #4f545c;
 
-  /* 7. Six Special-Event Traditional Palettes */
+  /* 7. Six Special-Event Traditional Palettes (historical archive compatibility) */
   --palette-shiqing: #1f5c78;
   --palette-shiqing-ink: #1b526b;
   --palette-tenghuang: #8c6200;
@@ -114,22 +113,33 @@
 
   --ev-accent: var(--palette-shiqing);
   --ev-accent-ink: var(--palette-shiqing-ink);
-  --faction-a: var(--palette-canglv);
-  --faction-a-ink: var(--palette-canglv-ink);
-  --faction-b: var(--palette-jiangzi);
-  --faction-b-ink: var(--palette-jiangzi-ink);
 
-  /* 8. Deterministic Derived Interactive States (`02 §3.3`, strictly `in oklab`) */
+  /* 8. Centralized Semi-Transparent State & Halo Tokens (`02 §3.3`, strictly `in oklab`, culori-verified) */
+  --surface-mark-done: color-mix(in oklab, var(--ink-primary) 8%, var(--bg-sheet));
+  --border-mark-done: color-mix(in oklab, var(--ink-primary) 46%, var(--bg-sheet));
+  --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 10%, var(--bg-sheet));
+  --border-mark-reading: var(--accent-vermilion);
+  --surface-mark-want: transparent;
+  --border-mark-want: var(--border-control);
+  --surface-bubble-drop: color-mix(in oklab, var(--accent-vermilion) 12%, var(--bg-sheet));
+  --surface-bubble-drop-active: color-mix(in oklab, var(--accent-vermilion) 20%, var(--bg-sheet));
+  --surface-diff-del: color-mix(in oklab, var(--accent-vermilion) 11%, var(--bg-sheet));
+  --surface-diff-ins: color-mix(in oklab, var(--zone-salon-accent) 11%, var(--bg-sheet));
   --sel-bg: color-mix(in oklab, var(--zone-accent) 14%, transparent);
   --hl-bg: color-mix(in oklab, #8c6200 18%, transparent);
   --row-rule-l3: color-mix(in oklab, var(--ink-primary) 8%, transparent);
-  --halo-accent: color-mix(in oklab, var(--zone-accent) 4%, transparent);
+  --halo-pct: 4%;
+  --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
+  --halo-ink: color-mix(in oklab, var(--ink-primary) var(--halo-pct), transparent);
+  --bg-header-frost: color-mix(in oklab, var(--bg-page) 86%, transparent);
+  --bg-backdrop: color-mix(in oklab, var(--ink-primary) 34%, transparent);
+  --shadow-popover: 0 10px 28px color-mix(in oklab, var(--ink-primary) 10%, transparent);
   --heimu-bg: var(--ink-primary);
   --heimu-revealed-bg: var(--bg-whisper);
   --disabled-fg: var(--ink-muted);
   --disabled-border: var(--border-control);
 
-  /* 9. Work-Scoped Color Contract Defaults */
+  /* 9. Work-Scoped Color Contract Defaults (`D11`) */
   --ws-paper: var(--bg-sheet);
   --ws-ink: var(--ink-primary);
   --ws-ink-soft: var(--ink-secondary);
@@ -152,7 +162,6 @@
   --bg-page: #f6f6f4;
   --bg-sheet: #ffffff;
   --bg-whisper: #f1f1ee;
-  --bg-washi-frame: #e9e9e5;
   --ink-primary: #1b1b19;
   --ink-secondary: #52514d;
   --ink-muted: #6e6c66;
@@ -163,7 +172,6 @@
   --bg-page: #f4f6f6;
   --bg-sheet: #ffffff;
   --bg-whisper: #edf1f1;
-  --bg-washi-frame: #e4e9e9;
   --ink-primary: #191c1d;
   --ink-secondary: #4d5456;
   --ink-muted: #656d70;
@@ -174,7 +182,6 @@
   --bg-page: #fafafa;
   --bg-sheet: #ffffff;
   --bg-whisper: #f4f4f3;
-  --bg-washi-frame: #ececeb;
   --ink-primary: #1a1a1a;
   --ink-secondary: #525252;
   --ink-muted: #6e6e6e;
@@ -184,24 +191,23 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]),
   :root:not([data-theme="light"])[data-paper="washi"] {
-    --washi-grain-opacity: 0.04;
     --bg-page: #141311;
     --bg-sheet: #1c1a18;
     --bg-whisper: #22201d;
-    --bg-washi-frame: #0c0b09;
     --ink-primary: #ebe6dd;
     --ink-secondary: #bcb5a9;
     --ink-muted: #989084;
     --border-hair: rgba(235, 230, 221, 0.1);
     --border-control: #7e786e;
 
-    /* V6 Night Three-Tier Kiln Red (`02 §3.2`) */
+    /* V6 Night Three-Tier Kiln Red (`02 §3.2`, `D75`: `#9E3E37` static decorative hairline ONLY) */
     --accent-vermilion: #cc6258;
     --accent-vermilion-ink: #f09f95;
     --accent-hair: #9e3e37;
     --accent-indigo: #86a3ba;
     --accent-indigo-ink: #afc6d8;
 
+    --track-literary: #cc6258;
     --track-fantasy: #cc6258;
     --track-scifi: #86a3ba;
     --track-out-of-comp: #999184;
@@ -224,9 +230,19 @@
     --palette-zheshi: #de9268;
     --palette-zheshi-ink: #e39a72;
 
+    --surface-mark-done: color-mix(in oklab, var(--ink-primary) 12%, var(--bg-sheet));
+    --border-mark-done: color-mix(in oklab, var(--ink-primary) 52%, var(--bg-sheet));
+    --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
+    --surface-bubble-drop: color-mix(in oklab, var(--accent-vermilion) 18%, var(--bg-sheet));
+    --surface-bubble-drop-active: color-mix(in oklab, var(--accent-vermilion) 26%, var(--bg-sheet));
+    --surface-diff-del: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
+    --surface-diff-ins: color-mix(in oklab, var(--zone-salon-accent) 14%, var(--bg-sheet));
     --hl-bg: color-mix(in oklab, #ddb052 20%, transparent);
-    --halo-accent: color-mix(in oklab, var(--zone-accent) 8%, transparent);
+    --halo-pct: 8%;
+    --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
+    --halo-ink: color-mix(in oklab, var(--ink-primary) var(--halo-pct), transparent);
     --row-rule-l3: color-mix(in oklab, var(--ink-primary) 9%, transparent);
+    --shadow-popover: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
   }
   :root:not([data-theme="light"])[data-paper="porcelain"] {
     --bg-page: #131312;
@@ -258,24 +274,23 @@
 :root[data-theme="dark"],
 :root[data-theme="dark"][data-paper="washi"] {
   color-scheme: dark;
-  --washi-grain-opacity: 0.04;
   --bg-page: #141311;
   --bg-sheet: #1c1a18;
   --bg-whisper: #22201d;
-  --bg-washi-frame: #0c0b09;
   --ink-primary: #ebe6dd;
   --ink-secondary: #bcb5a9;
   --ink-muted: #989084;
   --border-hair: rgba(235, 230, 221, 0.1);
   --border-control: #7e786e;
 
-  /* V6 Night Three-Tier Kiln Red (`02 §3.2`) */
+  /* V6 Night Three-Tier Kiln Red (`02 §3.2`, `D75`: `#9E3E37` static decorative hairline ONLY) */
   --accent-vermilion: #cc6258;
   --accent-vermilion-ink: #f09f95;
   --accent-hair: #9e3e37;
   --accent-indigo: #86a3ba;
   --accent-indigo-ink: #afc6d8;
 
+  --track-literary: #cc6258;
   --track-fantasy: #cc6258;
   --track-scifi: #86a3ba;
   --track-out-of-comp: #999184;
@@ -298,9 +313,19 @@
   --palette-zheshi: #de9268;
   --palette-zheshi-ink: #e39a72;
 
+  --surface-mark-done: color-mix(in oklab, var(--ink-primary) 12%, var(--bg-sheet));
+  --border-mark-done: color-mix(in oklab, var(--ink-primary) 52%, var(--bg-sheet));
+  --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
+  --surface-bubble-drop: color-mix(in oklab, var(--accent-vermilion) 18%, var(--bg-sheet));
+  --surface-bubble-drop-active: color-mix(in oklab, var(--accent-vermilion) 26%, var(--bg-sheet));
+  --surface-diff-del: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
+  --surface-diff-ins: color-mix(in oklab, var(--zone-salon-accent) 14%, var(--bg-sheet));
   --hl-bg: color-mix(in oklab, #ddb052 20%, transparent);
-  --halo-accent: color-mix(in oklab, var(--zone-accent) 8%, transparent);
+  --halo-pct: 8%;
+  --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
+  --halo-ink: color-mix(in oklab, var(--ink-primary) var(--halo-pct), transparent);
   --row-rule-l3: color-mix(in oklab, var(--ink-primary) 9%, transparent);
+  --shadow-popover: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
 }
 
 :root[data-theme="dark"][data-paper="porcelain"] {
@@ -332,6 +357,30 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
+}
+
+/* Layer 2 Five-Zone Accent Scoping (`src/config/zone-tokens.ts`, `02 §3.2`) */
+[data-zone="core"],
+[data-zone="prologue"],
+[data-zone="works"] {
+  --zone-accent: var(--accent-vermilion);
+  --zone-accent-ink: var(--accent-vermilion-ink);
+  --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
+  --sel-bg: color-mix(in oklab, var(--zone-accent) 14%, transparent);
+}
+
+[data-zone="salon"] {
+  --zone-accent: var(--zone-salon-accent);
+  --zone-accent-ink: var(--zone-salon-ink);
+  --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
+  --sel-bg: color-mix(in oklab, var(--zone-accent) 14%, transparent);
+}
+
+[data-zone="wander"] {
+  --zone-accent: var(--zone-wander-accent);
+  --zone-accent-ink: var(--zone-wander-ink);
+  --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
+  --sel-bg: color-mix(in oklab, var(--zone-accent) 14%, transparent);
 }
 
 /* Foreign-language passages remove `PS-CJK-Punct-*` to preserve native Latin punctuation */
@@ -370,20 +419,6 @@
 [data-event-accent="zheshi"] {
   --ev-accent: var(--palette-zheshi);
   --ev-accent-ink: var(--palette-zheshi-ink);
-}
-
-/* Faction Orthogonal Complementary Pairs */
-[data-faction-pair="canglv_jiangzi"] {
-  --faction-a: var(--palette-canglv);
-  --faction-a-ink: var(--palette-canglv-ink);
-  --faction-b: var(--palette-jiangzi);
-  --faction-b-ink: var(--palette-jiangzi-ink);
-}
-[data-faction-pair="jiangzi_tenghuang"] {
-  --faction-a: var(--palette-jiangzi);
-  --faction-a-ink: var(--palette-jiangzi-ink);
-  --faction-b: var(--palette-tenghuang);
-  --faction-b-ink: var(--palette-tenghuang-ink);
 }
 
 /* Shell & Responsive Folio Geometry Overrides (`02 §2.2`, D74) */
@@ -425,14 +460,10 @@
   }
 }
 
-@media (min-width: 1280px) and (max-width: 1439px) {
-  [data-workbench="three-column"] {
-    --page-padding-inline: 1.5rem;
-  }
-}
-
+/* Tailwind CSS v4 `@theme inline` — locks 640/1024/1280 breakpoints and erases default `md: 768px` (`02 §2.2`, D74) */
 @theme inline {
   --breakpoint-sm: 640px;
+  --breakpoint-md: initial;
   --breakpoint-lg: 1024px;
   --breakpoint-xl: 1280px;
 
@@ -440,7 +471,6 @@
   --color-sheet: var(--bg-sheet);
   --color-whisper: var(--bg-whisper);
   --color-editorial: var(--bg-editorial);
-  --color-washi-frame: var(--bg-washi-frame);
   --color-book-page: var(--bg-book-page);
   --color-subtle: var(--bg-subtle);
   --color-ink-primary: var(--ink-primary);
@@ -450,18 +480,21 @@
   --color-border-control: var(--border-control);
   --color-vermilion: var(--accent-vermilion);
   --color-vermilion-ink: var(--accent-vermilion-ink);
+  --color-zone-accent: var(--zone-accent);
+  --color-zone-accent-ink: var(--zone-accent-ink);
+  --color-salon-accent: var(--zone-salon-accent);
+  --color-salon-ink: var(--zone-salon-ink);
+  --color-wander-accent: var(--zone-wander-accent);
+  --color-wander-ink: var(--zone-wander-ink);
   --color-indigo: var(--accent-indigo);
   --color-indigo-ink: var(--accent-indigo-ink);
+  --color-track-literary: var(--track-literary);
   --color-track-fantasy: var(--track-fantasy);
   --color-track-scifi: var(--track-scifi);
   --color-track-out-of-comp: var(--track-out-of-comp);
   --color-track-special: var(--track-special);
   --color-ev-accent: var(--ev-accent);
   --color-ev-accent-ink: var(--ev-accent-ink);
-  --color-faction-a: var(--faction-a);
-  --color-faction-a-ink: var(--faction-a-ink);
-  --color-faction-b: var(--faction-b);
-  --color-faction-b-ink: var(--faction-b-ink);
 
   --spacing-lh-q: calc(0.25 * var(--lh));
   --spacing-lh-h: calc(0.5 * var(--lh));
@@ -477,5 +510,5 @@
   --radius-xl: 0px;
   --radius-2xl: 0px;
   --radius-3xl: 0px;
-  --radius-full: 0px;
+  --radius-full: 9999px;
 }

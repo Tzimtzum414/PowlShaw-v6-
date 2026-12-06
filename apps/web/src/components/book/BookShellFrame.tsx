@@ -11,8 +11,13 @@ import {
 import Link from "next/link";
 import { SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
+import {
+  applyPaperToDom,
+  applyThemeSettingToDom,
+  DayNightPaperPopover,
+  V6_PAPERS,
+} from "@/components/primitives/DayNightPaperPopover";
 import { PaperDrawer } from "@/components/primitives/overlays";
-import { ThemeToggleButton } from "@/components/primitives/ThemeToggleButton";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
 const FONT_SIZE_STEPS_PX = [14, 15.5, 17, 19, 21] as const;
@@ -56,14 +61,12 @@ export interface BookShellFrameProps {
 }
 
 /**
- * `(book)` immersive inner-book responsive zero-CLS shell (`02 §3.1–3.2, §R6`, `D45`, `D57`, `D64`):
- * - Pointer-split `.ps-system-ui` reading bar (`34px` fine / `44px` coarse + `64px` masthead = `98px` / `108px`)
- * - `< 640px` merged `48px` single-bar header (`< 400px` abbreviates `[←]` & `[纸本]` with full `aria-label`)
- * - Scroll past `100vh`:
- *   - Desktop `>= 1024px` + `pointer: fine`: retracts ONLY the `64px` masthead via `transform`, keeping the `34px` `.ps-system-ui` bar pinned
- *   - Mobile `< 640px` or `pointer: coarse`: retracts full header via `transform` (never mutates layout flow -> `CLS = 0`) and mounts
- *     a `1px` top progress line + persistent bottom-edge `.ps-system-ui` `[标准纸本]` escape badge; re-summons on `>= 48px` upward scroll,
- *     bottom-edge tap, open drawer/popover, or keyboard focus inside the header (strictly NO top-edge tap gesture).
+ * V6 `(book)` Immersive Inner-Book Shell (`00 §4.2`, `02 §2.1–2.2`, `D74`):
+ * - Strictly scoped to `/works/[slug]*` and `/reading/[slug]/[chapter]` (plus `/specimen-book` verification route).
+ * - Shares active four-paper `--bg-page` ground and elevated `--bg-sheet` pure-white single-column golden folio
+ *   (`--measure-book: min(100%, clamp(32em, 40em, 720px))`) with zero V5 3-column squeeze or dark washi tint.
+ * - Uses `position: sticky` + `transform: translateY(-100%)` compositor collapse driven by `data-header-collapsed`
+ *   which synchronously maintains `--shell-visible-h` (`tokens.css`) for exact `scroll-margin-top` and `CLS = 0`.
  */
 export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   useRoutePopoverCleanup();
@@ -135,7 +138,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
     }
   };
 
-  const { readerBar, nav } = SITE_COPY.chrome;
+  const { readerBar, nav, topbar } = SITE_COPY.chrome;
   const activeFontSizePx = FONT_SIZE_STEPS_PX[fontStepIndex] ?? 17;
   const isRetractedVisual = retracted && !toolsDrawerOpen && !headerHasFocus;
 
@@ -146,11 +149,13 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   return (
     <div
       data-shell="book"
+      data-zone="works"
+      data-header-collapsed={isRetractedVisual ? "true" : "false"}
       data-standard-paper={standardPaper ? "true" : "false"}
       style={bookScopeStyle}
-      className="ps-washi-frame flex min-h-dvh flex-col text-[var(--ink-primary)]"
+      className="flex min-h-dvh flex-col bg-[var(--bg-page)] text-[var(--ink-primary)]"
     >
-      {/* Constant 1px Top Reading Progress Line (`z-[103]`, always visible when scrolled) */}
+      {/* Constant 1px Top Reading Progress Line (`z-[103]`) */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed top-0 right-0 left-0 z-[103] h-[1px] bg-transparent"
@@ -161,10 +166,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         />
       </div>
 
-      {/* Zero-CLS Document Flow Spacer: reserves exact `--shell-total-h` permanently */}
-      <div aria-hidden="true" className="h-[var(--shell-total-h)] w-full shrink-0" />
-
-      {/* Fixed Header Layer (`z-[102]`): transforms smoothly without altering document flow */}
+      {/* Sticky + Transform Compositor Header (`02 §2.1–2.2`, `D74` — zero fixed spacer, zero CLS) */}
       <header
         onFocusCapture={() => {
           setHeaderHasFocus(true);
@@ -175,14 +177,10 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
             setHeaderHasFocus(false);
           }
         }}
-        className={`fixed top-0 right-0 left-0 z-[102] transition-transform duration-[180ms] ease-[var(--ease-editorial)] ${
-          isRetractedVisual
-            ? "max-lg:-translate-y-full [@media(pointer:coarse)]:-translate-y-full"
-            : "translate-y-0"
-        }`}
+        className="ps-book-sticky-shell"
       >
-        {/* Mobile < 640px Merged 48px Single-Bar Immersive Header (`< 400px` abbreviations) */}
-        <div className="ps-system-ui flex h-[var(--reader-mobile-bar-h)] items-center justify-between gap-2 border-b border-[var(--ws-accent)] px-3 font-[family-name:var(--font-ui)] text-[0.8rem] sm:hidden">
+        {/* Mobile < 640px Merged 48px Single-Bar Immersive Header (`< 400px` compact abbreviations) */}
+        <div className="ps-system-ui flex h-[var(--reader-mobile-bar-h)] items-center justify-between gap-2 border-b border-[var(--ws-accent)] px-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium sm:hidden">
           <Link
             href="/home"
             aria-label={readerBar.back}
@@ -192,7 +190,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
             <span className="min-[400px]:hidden">[ {readerBar.backCompact} ]</span>
           </Link>
 
-          <span className="min-w-0 flex-1 truncate text-center font-[family-name:var(--font-display-serif)] text-[0.85rem] text-[var(--ink-secondary)]">
+          <span className="min-w-0 flex-1 truncate text-center font-[family-name:var(--font-display-serif)] text-[0.88rem] text-[var(--ink-secondary)]">
             {SITE_COPY.prologue.brandTitle}
           </span>
 
@@ -223,11 +221,11 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
           </button>
         </div>
 
-        {/* Desktop & Tablet >= 640px Pointer-Split Reading Eyebrow + 64px Masthead */}
+        {/* Desktop & Tablet >= 640px Pointer-Split Reading Eyebrow + 58px Main Bar */}
         <div className="hidden sm:block">
           {/* 34px (fine) / 44px (coarse) Solid Opaque `.ps-system-ui` Reading Eyebrow (`z-[102]`) */}
           <div className="ps-system-ui relative z-[102] border-b border-[var(--ws-accent)]">
-            <div className="mx-auto flex h-[var(--reader-eyebrow-h)] max-w-[1440px] items-center justify-between px-6 font-[family-name:var(--font-ui)] text-[0.78rem] text-[var(--ink-secondary)]">
+            <div className="mx-auto flex h-[var(--reader-eyebrow-h)] max-w-[1200px] items-center justify-between px-6 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
               <Link
                 href="/home"
                 className="inline-flex min-h-[34px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
@@ -254,11 +252,11 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                   disabled={fontStepIndex <= 0}
                   aria-label={readerBar.fontDecreaseAria}
                   onClick={() => adjustFontStep(-1)}
-                  className="inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:text-[var(--ink-muted)] [@media(pointer:coarse)]:min-h-[44px]"
+                  className="inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:text-[var(--ink-muted)] [@media(pointer:coarse)]:min-h-[44px]"
                 >
                   [ {readerBar.fontDecrease} ]
                 </button>
-                <span className="font-[family-name:var(--font-mono)] text-[0.72rem] text-[var(--ink-muted)] tabular-nums">
+                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
                   {activeFontSizePx}px
                 </span>
                 <button
@@ -266,66 +264,60 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                   disabled={fontStepIndex >= FONT_SIZE_STEPS_PX.length - 1}
                   aria-label={readerBar.fontIncreaseAria}
                   onClick={() => adjustFontStep(1)}
-                  className="inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:text-[var(--ink-muted)] [@media(pointer:coarse)]:min-h-[44px]"
+                  className="inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:text-[var(--ink-muted)] [@media(pointer:coarse)]:min-h-[44px]"
                 >
                   [ {readerBar.fontIncrease} ]
                 </button>
 
-                <ThemeToggleButton variant="eyebrow" />
+                <DayNightPaperPopover variant="eyebrow" />
               </div>
             </div>
           </div>
 
-          {/* 64px Main Masthead (`z-[101]`): slides up behind `.ps-system-ui` on desktop `pointer: fine` scroll */}
-          <div
-            className={`relative z-[101] border-b border-[var(--border-hair)] bg-[var(--bg-editorial)] transition-transform duration-[180ms] ease-[var(--ease-editorial)] ${
-              isRetractedVisual
-                ? "lg:[@media(pointer:fine)]:-translate-y-full lg:[@media(pointer:fine)]:pointer-events-none"
-                : "translate-y-0"
-            }`}
-          >
-            <div className="mx-auto flex h-[var(--header-main-h)] max-w-[1440px] items-center justify-between px-6">
+          {/* 58px Main Bar (`z-[101]`): slides behind the 34px eyebrow on desktop fine scroll */}
+          <div className="ps-book-main-bar relative z-[101] border-b border-[var(--border-hair)] bg-[var(--bg-header-frost)] backdrop-blur-[10px]">
+            <div className="mx-auto flex h-[var(--header-main-h)] max-w-[1200px] items-center justify-between px-6">
               <Link
                 href="/home"
                 aria-label={nav.brandHomeAriaLabel}
-                className="inline-flex min-h-[44px] items-center text-[var(--ink-primary)] no-underline"
+                className="inline-flex min-h-[44px] items-center gap-2 text-[var(--ink-primary)] no-underline"
               >
                 <BrandMark size={24} showWordmark />
               </Link>
 
               <nav
                 aria-label={nav.mobileDrawerTitle}
-                className="flex items-center gap-4 font-[family-name:var(--font-ui)] text-[0.8rem] text-[var(--ink-secondary)]"
+                className="flex items-center gap-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]"
               >
                 <Link
                   href="/powlshaw"
                   className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
                 >
-                  [ {nav.powlshaw} ]
+                  {nav.powlshaw}
+                </Link>
+                <Link
+                  href="/reviews"
+                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+                >
+                  {nav.reviews}
                 </Link>
                 <Link
                   href="/reading"
                   className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
                 >
-                  [ {nav.reading} ]
+                  {nav.reading}
                 </Link>
                 <Link
-                  href="/archive"
+                  href="/search"
                   className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
                 >
-                  [ {nav.archive} ]
-                </Link>
-                <Link
-                  href="/inbox"
-                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  [ {nav.inbox} ]
+                  {nav.search}
                 </Link>
                 <Link
                   href="/desk"
                   className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
                 >
-                  [ {nav.desk} ]
+                  {topbar.accountMenuUpload}
                 </Link>
               </nav>
             </div>
@@ -333,20 +325,21 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         </div>
       </header>
 
-      {/* Inner-Book Floating Sheet (`0px` right-angle, zero grain on `--bg-book-page`, `1px` border on `lg+`) */}
-      <main className="ps-book-main mx-auto w-full max-w-[808px] flex-1 px-0 py-0 sm:my-[var(--spacing-1)]">
-        <div
+      {/* V6 Pure Single-Column Golden Folio (`--bg-sheet`, `--measure-book: min(100%, clamp(32em, 40em, 720px))`) */}
+      <main className="mx-auto w-full max-w-[848px] flex-1 px-0 py-0 sm:my-[var(--spacing-1)] sm:px-4">
+        <article
           style={{ fontSize: "var(--book-font-size)" }}
-          className="ps-book-main-sheet min-h-[65dvh] bg-[var(--bg-book-page)] px-[var(--page-padding-inline)] pt-[var(--page-padding-top)] pb-[var(--page-padding-bottom)] lg:border lg:border-[var(--border-hair)]"
+          className="min-h-[65dvh] bg-[var(--bg-sheet)] px-[var(--page-padding-inline)] pt-[var(--page-padding-top)] pb-[var(--page-padding-bottom)] lg:border lg:border-[var(--border-hair)]"
         >
-          {children}
-        </div>
+          <div className="mx-auto w-full max-w-[var(--measure-book)]">{children}</div>
+        </article>
       </main>
 
-      {/* Mobile & Coarse-Pointer Persistent Bottom-Edge `[标准纸本]` Escape Badge when Header Retracts (`02 §R6`, Redline #6) */}
+      {/* Mobile & Coarse-Pointer Persistent Bottom-Edge `[标准纸本]` Escape Badge when Header Collapses */}
       <div
-        className={`ps-system-ui fixed right-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-[103] flex items-center gap-1 border border-[var(--border-control)] px-2 font-[family-name:var(--font-ui)] text-[0.76rem] transition-opacity duration-[150ms] lg:[@media(pointer:fine)]:hidden ${
-          isRetractedVisual ? "opacity-100" : "pointer-events-none opacity-0"
+        inert={!isRetractedVisual}
+        className={`ps-system-ui fixed right-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-[103] flex items-center gap-1 border border-[var(--border-control)] px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-opacity duration-[150ms] sm:[@media(pointer:fine)]:hidden ${
+          isRetractedVisual ? "visible opacity-100" : "invisible pointer-events-none opacity-0"
         }`}
       >
         <button
@@ -359,22 +352,22 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         </button>
         <button
           type="button"
-          aria-label={nav.mobileDrawerTitle}
+          aria-label={SITE_COPY.pages.salon.collapsedExpandAction}
           onClick={() => setRetracted(false)}
-          className="inline-flex min-h-[44px] cursor-pointer items-center border-l border-[var(--border-hair)] bg-transparent pl-2 pr-1 text-[var(--ink-secondary)]"
+          className="inline-flex min-h-[44px] cursor-pointer items-center border-l border-[var(--border-hair)] bg-transparent pr-1 pl-2 text-[var(--ink-secondary)]"
         >
           [ ↑ ]
         </button>
       </div>
 
-      {/* Mobile Bottom Reading Tools & Navigation Drawer (`< 640px`) */}
+      {/* Mobile Bottom Reading Tools & Four-Paper Drawer (`< 640px`) */}
       <PaperDrawer
         open={toolsDrawerOpen}
         onClose={() => setToolsDrawerOpen(false)}
         title={readerBar.mobileToolsTrigger}
         side="bottom"
       >
-        <div className="flex flex-col gap-4 font-[family-name:var(--font-ui)] text-[0.84rem]">
+        <div className="flex flex-col gap-4 font-[family-name:var(--font-ui)] text-[13px] font-medium">
           <div className="flex items-center justify-between border-b border-[var(--border-hair)] pb-3">
             <span className="text-[var(--ink-muted)]">
               {readerBar.fontDecrease} / {readerBar.fontIncrease}
@@ -385,11 +378,11 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                 disabled={fontStepIndex <= 0}
                 aria-label={readerBar.fontDecreaseAria}
                 onClick={() => adjustFontStep(-1)}
-                className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--ink-primary)] bg-transparent px-3 text-[var(--ink-primary)] disabled:border-dashed disabled:border-[var(--border-control)] disabled:text-[var(--ink-muted)]"
+                className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--ink-primary)] bg-transparent px-3 font-[family-name:var(--font-mono)] text-[var(--ink-primary)] disabled:border-dashed disabled:border-[var(--border-control)] disabled:text-[var(--ink-muted)]"
               >
                 {readerBar.fontDecrease}
               </button>
-              <span className="font-[family-name:var(--font-mono)] text-[0.8rem] tabular-nums">
+              <span className="font-[family-name:var(--font-mono)] text-[12.5px] tabular-nums">
                 {activeFontSizePx}px
               </span>
               <button
@@ -397,22 +390,52 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                 disabled={fontStepIndex >= FONT_SIZE_STEPS_PX.length - 1}
                 aria-label={readerBar.fontIncreaseAria}
                 onClick={() => adjustFontStep(1)}
-                className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--ink-primary)] bg-transparent px-3 text-[var(--ink-primary)] disabled:border-dashed disabled:border-[var(--border-control)] disabled:text-[var(--ink-muted)]"
+                className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--ink-primary)] bg-transparent px-3 font-[family-name:var(--font-mono)] text-[var(--ink-primary)] disabled:border-dashed disabled:border-[var(--border-control)] disabled:text-[var(--ink-muted)]"
               >
                 {readerBar.fontIncrease}
               </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-3">
-            <button
-              type="button"
-              onClick={toggleStandardPaper}
-              className="inline-flex min-h-[44px] cursor-pointer items-center bg-transparent px-1 text-[var(--ink-primary)] underline-offset-[0.2em] hover:underline"
-            >
-              [ {standardPaper ? readerBar.originalSkin : readerBar.standardPaper} ]
-            </button>
-            <ThemeToggleButton variant="drawer" />
+          <div className="flex flex-col gap-2 border-b border-[var(--border-hair)] pb-3">
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { key: "light", label: topbar.themeLightFull },
+                  { key: "dark", label: topbar.themeDarkFull },
+                  {
+                    key: "system",
+                    label: `${SITE_COPY.prologue.themeLightLabel}/${SITE_COPY.prologue.themeDarkLabel}`,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => applyThemeSettingToDom(item.key, true)}
+                  className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-1 text-[12px] text-[var(--ink-primary)]"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {V6_PAPERS.map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => applyPaperToDom(p.key, true)}
+                  className="flex min-h-[44px] cursor-pointer items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[12px] text-[var(--ink-primary)]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
+                    style={{ backgroundColor: p.dayHex }}
+                  />
+                  <span>{p.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <nav aria-label={nav.mobileDrawerTitle} className="grid grid-cols-2 gap-2">
@@ -420,15 +443,15 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
               { label: nav.powlshaw, href: "/powlshaw" },
               { label: nav.events, href: "/events" },
               { label: nav.reading, href: "/reading" },
+              { label: nav.reviews, href: "/reviews" },
               { label: nav.salon, href: "/salon" },
-              { label: nav.archive, href: "/archive" },
-              { label: nav.desk, href: "/desk" },
+              { label: nav.search, href: "/search" },
             ].map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setToolsDrawerOpen(false)}
-                className="flex min-h-[44px] items-center border border-[var(--border-hair)] px-3 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-subtle)]"
+                className="flex min-h-[44px] items-center border border-[var(--border-hair)] px-3 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
               >
                 {item.label}
               </Link>

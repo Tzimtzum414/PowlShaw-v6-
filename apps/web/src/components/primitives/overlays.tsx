@@ -44,6 +44,8 @@ export function PaperDialog({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
+      const autoTarget = dialog.querySelector<HTMLElement>("[autofocus], [data-dialog-autofocus]");
+      autoTarget?.focus();
     } else if (!open && dialog.open) {
       dialog.close();
       dialog.returnValue = "";
@@ -164,6 +166,8 @@ export function PaperDrawer({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
+      const autoTarget = dialog.querySelector<HTMLElement>("[autofocus], [data-dialog-autofocus]");
+      autoTarget?.focus();
     } else if (!open && dialog.open) {
       dialog.close();
       dialog.returnValue = "";
@@ -205,7 +209,7 @@ export function PaperDrawer({
           dialogRef.current?.close();
         }
       }}
-      className={`ps-paper-drawer m-0 h-dvh max-h-none w-dvw max-w-none border-0 bg-transparent p-0 text-[var(--ink-primary)] ${layoutClass}`}
+      className={`ps-paper-drawer inset-0 m-0 h-full max-h-none w-full max-w-none border-0 bg-transparent p-0 text-[var(--ink-primary)] ${layoutClass}`}
     >
       <div
         ref={sheetRef}

@@ -3,16 +3,14 @@ import { SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
 
 export interface ColophonProps {
-  publishedWorks?: number;
-  totalWords?: number;
   className?: string;
 }
 
 /**
  * V6 Publication Colophon (`09 §2.2`, `D69`, `D70`):
  * - `32px` vermilion A1b bird seal with `½ --lh` clear safety zone
- * - Founding year `EST. 2017` (zero statistics per D69)
- * - Links: RSS, `关于破晓` (`/about`), `[ 返扉页 ]` (`/`).
+ * - Founding year `EST. 2017` + 3 configurable editorial colophon lines (zero work/word totals per D69)
+ * - Links: RSS, `关于破晓` (`/about`, exclusively in footer), `[ 返扉页 ]` (`/`).
  */
 export function Colophon({ className = "" }: Readonly<ColophonProps>) {
   const { colophon } = SITE_COPY.chrome;
@@ -28,22 +26,19 @@ export function Colophon({ className = "" }: Readonly<ColophonProps>) {
           </div>
           <div className="flex flex-col gap-1 pt-1">
             <p className="m-0 font-[family-name:var(--font-display-serif)] text-[0.94rem] tracking-[0.04em] text-[var(--ink-primary)]">
-              破晓写作组 ·{" "}
-              <span className="font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-muted)]">
-                EST. 2017
-              </span>
+              {colophon.foundedLabel}
             </p>
             <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-secondary)]">
-              {colophon.acknowledgementNote}
+              {colophon.line1} · {colophon.line3}
             </p>
             <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-              当代东亚独立文学季刊与十年虚构档案馆
+              {colophon.line2}
             </p>
           </div>
         </div>
 
         <nav
-          aria-label="出版奥付导航"
+          aria-label={colophon.aboutLabel}
           className="flex flex-wrap items-center gap-x-4 gap-y-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)]"
         >
           <Link
@@ -56,7 +51,7 @@ export function Colophon({ className = "" }: Readonly<ColophonProps>) {
             href="/about"
             className="inline-flex min-h-[44px] items-center text-[var(--ink-muted)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
           >
-            [ 关于破晓 ]
+            [ {colophon.aboutLabel} ]
           </Link>
           <Link
             href="/"

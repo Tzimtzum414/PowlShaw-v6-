@@ -797,12 +797,12 @@ export function formatSiteCopy(
  * Kept as a separate frozen export so `SITE_COPY` leaf keys remain 1:1 synchronized with `@powlshaw/contracts` `CopyOverrideKey`.
  */
 export const SPECIMEN_COPY = Object.freeze({
-  pageTitle: "D29 视觉定调样张",
-  eyebrow: "P1 · 视觉定调与排印工程签收卷",
-  heading: "破晓季刊排印规范与九项定调样张",
-  lead: "本卷同屏陈列暖昼清润和纸与暖墨夜灯下墨纸、三档无缝纸纹、五级开源字体与全角标点挤压、十六枚公版博物铜版题饰、形色正交双编码、排印控件与四项仪式动效，供主创实机目视签收。",
-  openBookWorkbenchLink: "进入内书三栏工作台样张（1280px [A+ 21px] 几何核验） →",
-  backToEditorialSpecimen: "← 返回外刊九项总览样张",
+  pageTitle: "V6.0 视觉定调与三大高危原语样张",
+  eyebrow: "P1-V6 · 四案素纸、五色区白名单与 PROTOTYPE-FIRST 签收卷",
+  heading: "破晓 V6.0 设计系统定调与高危原语样张",
+  lead: "本卷同屏呈现四案可切换素纸 × 夜间温润墨砚、五色区白名单、ArictiaButton / GateFrameButton、28px 柔和点格子与 20px 圆滴气泡，并先行隔离打样 CycleWheel⇄EditionStrip、纯 SVG SilkLayer 与空房间 Canvas 2D 竖排 CJK 导出。",
+  openBookWorkbenchLink: "进入内书单栏黄金书页样张（1280px [A+ 21px] & sticky 上收核验） →",
+  backToEditorialSpecimen: "← 返回外刊 V6 总览样张",
   sections: {
     s1Eyebrow: "签收一 · 纸墨色板与 3+9 骨架",
     s1Title: "暖昼 / 暖墨夜四底三墨与旧版冷灰淘汰对照",
@@ -870,19 +870,19 @@ export const SPECIMEN_COPY = Object.freeze({
     s9OgPreviewLabel: "动态 OG 迷你排印封面（1200×630 比例与 300px 社交缩略图实测）",
   },
   bookWorkbench: {
-    pageTitle: "内书三栏工作台几何样张",
-    tocHeading: "卷目导航（固定 13.5rem）",
-    tocToggleMobile: "展开卷目抽屉",
+    pageTitle: "内书单栏黄金书页与覆盖抽屉样张",
+    tocHeading: "分章目录抽屉",
+    tocToggleMobile: "展开目录抽屉",
     chapters: [
       { index: "01", title: "第一章 · 子午线上的旧浑仪", words: 3420 },
       { index: "02", title: "第二章 · 压叶标本与冬夜来信", words: 4180 },
       { index: "03", title: "第三章 · 潮汐钟表匠的旁注", words: 3890 },
       { index: "04", title: "第四章 · 破晓前的最后一班列车", words: 5120 },
     ],
-    workEyebrow: "第十届破晓正赛 · 科幻赛道参评卷",
+    workEyebrow: "第十届破晓正赛 · 无分类主卷",
     workTitle: "子午线上的旧浑仪与潮汐来信",
     workLead:
-      "谨以此卷核验 1280px 视口下 [A+ 21px] 三栏全开零水平溢出，以及移动端 48px 单栏沉浸报头与底边常驻逃生角标。",
+      "谨以此卷核验 1280px 视口下 [A+ 21px] 单栏黄金书页与覆盖式抽屉零水平溢出，以及移动端 48px 单栏沉浸报头 sticky+transform 上收与底边逃生角标。",
     workAuthor: "执笔：木墨 · 审校：破晓编委会",
     workCatalogSlip:
       "馆藏编目签 · 抽选词签：〔子午线〕〔压叶标本〕〔夜行列车〕 · 装帧策略：跟随全站昼夜纸墨",

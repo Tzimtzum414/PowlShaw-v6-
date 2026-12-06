@@ -5,7 +5,7 @@
 
 html {
   scrollbar-gutter: stable;
-  background-color: var(--bg-editorial);
+  background-color: var(--bg-page);
   color: var(--ink-primary);
   font-family: var(--font-body-serif);
   font-size: 17px;
@@ -37,7 +37,7 @@ html {
 body {
   margin: 0;
   min-height: 100dvh;
-  background-color: var(--bg-editorial);
+  background-color: var(--bg-page);
   color: var(--ink-primary);
 }
 
@@ -47,8 +47,14 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent-indigo);
+  outline: 2px solid var(--ink-primary);
   outline-offset: 2px;
+}
+
+/* Programmatic route-focus heading targets remain screen-reader focused without painting a spurious visual box */
+h1[tabindex="-1"]:focus,
+h1[tabindex="-1"]:focus-visible {
+  outline: none;
 }
 
 [id] {
@@ -59,7 +65,7 @@ body {
   text-decoration-skip-ink: none;
 }
 
-/* Prose Hyperlinks & Blockquotes (`02 §R1.4, §R3.2`, `D64`) */
+/* Prose Hyperlinks & Blockquotes (`02 §3.3`) */
 .ps-prose a {
   color: var(--accent-indigo-ink);
   text-decoration: underline 1px color-mix(in oklab, currentColor 45%, transparent);
@@ -88,7 +94,7 @@ body {
   }
 }
 
-/* Mutually exclusive CJK paragraph modes (`02 §R0`, `D64`) */
+/* Mutually exclusive CJK paragraph modes */
 .ps-prose[data-paragraph-mode="cjk_indent"] p {
   margin-block: 0;
   text-indent: 2em;
@@ -99,53 +105,28 @@ body {
   text-indent: 0;
 }
 
-/* Inner-Book Washi Frame Pre-Baked Seamless AVIF Tile (`02 §3.1`, Redline #3, zero feTurbulence) */
-.ps-washi-frame {
-  position: relative;
-  background-color: var(--bg-washi-frame);
-  isolation: isolate;
+/* Shape + Color Dual-Encoded Revision Diff (`D75`) */
+.ps-diff-del {
+  background-color: var(--surface-diff-del);
+  color: var(--accent-vermilion-ink);
+  text-decoration: line-through 1.5px var(--accent-vermilion-ink);
+  padding-inline: 0.15em;
 }
 
-.ps-washi-frame::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-image: var(--washi-grain-image);
-  background-repeat: repeat;
-  background-size: 256px 256px;
-  mix-blend-mode: multiply;
-  opacity: var(--washi-grain-opacity);
+.ps-diff-ins {
+  background-color: var(--surface-diff-ins);
+  color: var(--zone-salon-ink);
+  text-decoration: underline 1.5px var(--zone-salon-ink);
+  text-underline-offset: 0.18em;
+  padding-inline: 0.15em;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .ps-washi-frame::before {
-    mix-blend-mode: screen;
-  }
-}
-
-:root[data-theme="dark"] .ps-washi-frame::before {
-  mix-blend-mode: screen;
-}
-
-/* System reading chrome stays 100% solid opaque without grain bleed (`02 §3.1, §R6`) */
+/* System reading chrome stays 100% solid opaque on active four-paper ground */
 .ps-system-ui {
-  background-color: var(--bg-washi-frame);
+  background-color: var(--bg-page);
 }
 
-/* Expand BookShellFrame outer wrapper automatically when hosting a 3-column reading workbench (`02 §3.2`) */
-.ps-book-main:has([data-workbench="three-column"]) {
-  max-width: 1360px;
-}
-
-.ps-book-main-sheet:has(> [data-workbench="three-column"]) {
-  background-color: transparent;
-  border-width: 0;
-  padding: 0;
-}
-
-/* Pixel-snapped Orthogonal Track & Faction Glyphs (`02 §R1.2`, `D60`) */
+/* Pixel-snapped Orthogonal Track Glyphs (`02 §6`) */
 .ps-glyph-size {
   width: clamp(6px, 0.42em, 9px);
   height: clamp(6px, 0.42em, 9px);
@@ -153,30 +134,17 @@ body {
   height: round(nearest, clamp(6px, 0.42em, 9px), 1px);
 }
 
-/* Functional Square-Miter Icons & Cartographer 0.5px High-DPI Rule (`02 §R5, §R9`) */
+/* Functional Square-Miter Icon Stroke (`02 §6`: locked 1.35px square/miter) */
 .ps-engraved-icon {
-  stroke-width: 1.5px;
-}
-
-.ps-cartography-fine {
-  stroke-width: 1px;
-  opacity: 0.65;
-}
-
-@media (min-resolution: 2dppx) {
-  .ps-engraved-icon {
-    stroke-width: 1.25px;
-  }
-  .ps-cartography-fine {
-    stroke-width: 0.5px;
-    opacity: 1;
-  }
+  stroke-width: 1.35px;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
 }
 
 /* Prologue Dual-Hairline Interlocking GateFrameButton (`02 §5.1.1`, `D66`, Scheme B) */
->>>>>>> 52f5239 (feat(ui): build font subsets, etchings pipeline, design tokens, primitives and specimen pages)
 .ps-gate-btn {
   --gate-stroke: var(--ink-primary);
+  --gate-tint: var(--halo-accent);
   position: relative;
   display: inline-flex;
   min-width: 196px;
@@ -194,8 +162,8 @@ body {
   color: var(--ink-primary);
   text-decoration: none;
   transition:
-    background-color 220ms ease,
-    color 220ms ease;
+    background-color var(--dur-gate-frame) ease,
+    color var(--dur-gate-frame) ease;
 }
 
 .ps-gate-btn[data-tone="secondary"] {
@@ -230,14 +198,14 @@ body {
   .ps-gate-btn::before,
   .ps-gate-btn::after {
     transition:
-      translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-color 220ms ease;
+      translate var(--dur-gate-frame) var(--ease-editorial),
+      border-color var(--dur-gate-frame) ease;
   }
 
   .ps-gate-diamond {
     transition:
-      rotate 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      color 220ms ease;
+      rotate var(--dur-gate-frame) var(--ease-editorial),
+      color var(--dur-gate-frame) ease;
   }
 
   .ps-gate-btn:hover::before,
@@ -255,30 +223,120 @@ body {
 
 .ps-gate-btn:hover,
 .ps-gate-btn:focus-visible {
-  background-color: var(--bg-subtle);
+  background-color: var(--gate-tint);
   color: var(--ink-primary);
 }
 
 .ps-gate-btn:hover .ps-gate-diamond,
 .ps-gate-btn:focus-visible .ps-gate-diamond {
-  color: var(--accent-vermilion);
+  color: var(--zone-accent, var(--accent-vermilion));
 }
 
 .ps-gate-btn:focus-visible {
-  outline: 2px solid var(--accent-indigo);
+  outline: 2px solid var(--ink-primary);
   outline-offset: 6px;
 }
 
 .ps-gate-btn:active {
   background-color: var(--ink-primary);
-  color: var(--bg-editorial);
+  color: var(--bg-page);
 }
 
 .ps-gate-btn:active .ps-gate-diamond {
   color: currentColor;
 }
 
-/* WorkIndexRow Hover Bar & Title Nudge (`02 §R4`, `D62`) */
+/* V6 Primary Ritual Action: Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
+.ps-arictia-btn {
+  --offset: 6px;
+  --bsize: 1px;
+  --arictia-hover-bg: var(--halo-accent);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 20px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-body-serif);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: var(--zone-accent-ink, var(--accent-vermilion-ink));
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 var(--bsize) currentColor;
+  transition:
+    background-color 0.55s ease,
+    color 0.35s ease;
+}
+
+@media (pointer: coarse) {
+  .ps-arictia-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+.ps-arictia-btn[data-tone="ink"] {
+  --arictia-hover-bg: var(--halo-ink);
+  color: var(--ink-primary);
+}
+
+.ps-arictia-btn[data-tone="secondary"] {
+  --arictia-hover-bg: var(--halo-ink);
+  color: var(--ink-secondary);
+}
+
+.ps-arictia-btn:disabled,
+.ps-arictia-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  color: var(--disabled-fg);
+  box-shadow: inset 0 0 0 var(--bsize) var(--disabled-border);
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]),
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--arictia-hover-bg);
+}
+
+.ps-arictia-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 8px;
+}
+
+.ps-arictia-btn__h,
+.ps-arictia-btn__v {
+  position: absolute;
+  pointer-events: none;
+  transition: transform 0.58s var(--ease-editorial);
+}
+
+.ps-arictia-btn__h {
+  inset: 0 calc(var(--offset) * -1);
+  border-top: var(--bsize) solid currentColor;
+  border-bottom: var(--bsize) solid currentColor;
+}
+
+.ps-arictia-btn__v {
+  inset: calc(var(--offset) * -1) 0;
+  border-left: var(--bsize) solid currentColor;
+  border-right: var(--bsize) solid currentColor;
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h {
+  transform: scaleX(0);
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v {
+  transform: scaleY(0);
+}
+
+/* WorkIndexRow Hover Bar & Title Nudge */
 .ps-work-row::before {
   content: "";
   position: absolute;
@@ -303,14 +361,14 @@ body {
   transform: translateX(2px);
 }
 
-/* Eliminate duplicate 2px rule when a SectionRule or masthead immediately precedes ControlStrip (`02 §R4`, `D62`) */
+/* Eliminate duplicate 2px rule when a SectionRule or masthead immediately precedes ControlStrip (zero `!important`) */
 .ps-section-rule:has(+ [data-control-strip]),
 .ps-masthead-band:has(+ [data-control-strip]) {
-  border-bottom-width: 0 !important;
-  border-top-width: 0 !important;
+  border-bottom-width: 0;
+  border-top-width: 0;
 }
 
-/* Inline Heimu Spoiler Block (`02 §R1.4`) */
+/* Inline Heimu Spoiler Block (`02 §3.3`) */
 .ps-block-heimu {
   background-color: var(--heimu-bg);
   color: var(--heimu-bg);
@@ -328,7 +386,7 @@ body {
   color: var(--ink-primary);
 }
 
-/* ProseFigure Smart Dark Softening & Line-Art Paperization (`02 §R4`, `D61`) */
+/* ProseFigure Smart Dark Softening & Line-Art Paperization (`02 §6`) */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"])
     .ps-prose-figure
@@ -356,13 +414,13 @@ body {
   mix-blend-mode: screen;
 }
 
-/* Native Modal `<dialog>`, Drawer & Popover Anchor Containment (`modern-web-guidance` `dialog` + `02 §R6`) */
+/* Native Modal `<dialog>`, Drawer & Popover Anchor Containment (`modern-web-guidance`) */
 dialog:modal {
   overscroll-behavior: contain;
 }
 
 dialog::backdrop {
-  background-color: color-mix(in oklab, var(--ink-primary) 34%, transparent);
+  background-color: var(--bg-backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -371,14 +429,29 @@ dialog.ps-paper-drawer[open] {
   display: flex;
 }
 
+/* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1, §5.2`, `modern-web-guidance` `viewport-aware-dropdowns`) */
+.ps-paper-popover {
+  border: 1px solid var(--border-control);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  padding: 0.9rem 1rem;
+  box-shadow: var(--shadow-popover);
+}
+
 @supports (position-area: block-end) {
-  [popover] {
+  .ps-paper-popover[data-anchored="true"] {
     inset: auto;
     margin: 0;
+    margin-block-start: 8px;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
   }
 }
 
-/* Work-Skin Canvas Isolation Guard (`02 §R4, §R6`) */
+/* Work-Skin Canvas Isolation Guard (`02 §3.2`) */
 .work-skin-canvas {
   position: relative;
   isolation: isolate;
@@ -387,12 +460,17 @@ dialog.ps-paper-drawer[open] {
   color: var(--ws-ink);
 }
 
-/* Four Ritual Moments & View Transitions (`02 §R6`, `D26`, `D41`, `D66`) */
+/* Three V6 Ritual Moments & View Transitions (`02 §6`, `D66`, `D75`) */
 ::view-transition {
   pointer-events: none;
 }
 
 ::view-transition-group(.ps-bird-morph) {
+  animation-duration: var(--dur-bird-return);
+  animation-timing-function: var(--ease-editorial);
+}
+
+::view-transition-group(.ps-edition-morph) {
   animation-duration: var(--dur-bird-return);
   animation-timing-function: var(--ease-editorial);
 }
@@ -417,28 +495,12 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
-@keyframes ps-digit-roll {
-  from {
-    opacity: 0;
-    transform: translateY(0.55em);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .ps-ritual-stamp {
   animation: ps-stamp-settle var(--dur-stamp) var(--ease-editorial) both;
 }
 
 .ps-ritual-unmask-bar {
   animation: ps-unmask-wipe var(--dur-unmask) var(--ease-editorial) forwards;
-}
-
-.ps-ritual-digit {
-  display: inline-block;
-  animation: ps-digit-roll var(--dur-flip-digit) var(--ease-editorial) both;
 }
 
 /* V6 Dual-Scheme Media Branching (`modern-web-guidance` `dark-mode-toggle`) — zero JS flash */
@@ -465,9 +527,7 @@ dialog.ps-paper-drawer[open] {
 
 /* V6 `/home` L2 Inverted Tower Architectural Geometry (`>= 1024px`) */
 .ps-home-spire-scope {
-  /* Spire X measured inward from the 1200px container's inner right edge (tracks min(750px, 50vw) exact centerline) */
   --spire-x-right: calc(0.5 * min(750px, 50vw) - max(24px, 50vw - 576px));
-  /* Balanced gap G = clamp(54px, 5vw, 76px) left of the spire centerline -> unified 71–75% editorial track */
   --track-mr: 0px;
 }
 
@@ -481,7 +541,6 @@ dialog.ps-paper-drawer[open] {
   .ps-home-clock-track {
     width: calc(100% - var(--track-mr) - 1.5rem);
   }
-  /* 1px Literary Clock divider & 2px Recent Works rule cleanly part around the piercing spire (±24px breathing break) */
   .ps-pierced-hairline-1px {
     height: 1px;
     background: linear-gradient(
@@ -517,72 +576,6 @@ dialog.ps-paper-drawer[open] {
     height: 2px;
     background-color: var(--ink-primary);
   }
-}
-
-/* V6 Primary Ritual Action: Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
-.ps-arictia-btn {
-  --offset: 6px;
-  --bsize: 1px;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 7px 20px;
-  background: transparent;
-  border: 0;
-  font-family: var(--font-body-serif);
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  color: var(--zone-accent-ink, var(--accent-vermilion-ink));
-  text-decoration: none;
-  cursor: pointer;
-  box-shadow: inset 0 0 0 var(--bsize) currentColor;
-  transition:
-    background-color 0.45s ease,
-    color 0.3s ease;
-}
-@media (pointer: coarse) {
-  .ps-arictia-btn {
-    min-height: 44px;
-    min-width: 44px;
-  }
-}
-.ps-arictia-btn[data-tone="ink"] {
-  color: var(--ink-primary);
-}
-.ps-arictia-btn:hover,
-.ps-arictia-btn:focus-visible {
-  background-color: var(--halo-accent);
-}
-.ps-arictia-btn:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 8px;
-}
-.ps-arictia-btn__h,
-.ps-arictia-btn__v {
-  position: absolute;
-  pointer-events: none;
-  transition: transform 0.56s var(--ease-editorial);
-}
-.ps-arictia-btn__h {
-  inset: 0 calc(var(--offset) * -1);
-  border-top: var(--bsize) solid currentColor;
-  border-bottom: var(--bsize) solid currentColor;
-}
-.ps-arictia-btn__v {
-  inset: calc(var(--offset) * -1) 0;
-  border-left: var(--bsize) solid currentColor;
-  border-right: var(--bsize) solid currentColor;
-}
-.ps-arictia-btn:hover .ps-arictia-btn__h,
-.ps-arictia-btn:focus-visible .ps-arictia-btn__h {
-  transform: scaleX(0);
-}
-.ps-arictia-btn:hover .ps-arictia-btn__v,
-.ps-arictia-btn:focus-visible .ps-arictia-btn__v {
-  transform: scaleY(0);
 }
 
 /* V6 Native `<details>` Announcement Accordion (`09 §2.2` + `modern-web-guidance` `accordion`) */
@@ -640,37 +633,74 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
-/* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1`, `modern-web-guidance`) */
-.ps-paper-popover {
-  margin: 0;
-  border: 1px solid var(--border-control);
-  background-color: var(--bg-sheet);
-  color: var(--ink-primary);
-  padding: 0.9rem 1rem;
-  box-shadow: 0 10px 28px color-mix(in oklab, var(--ink-primary) 10%, transparent);
-}
-:root[data-theme="dark"] .ps-paper-popover {
-  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
+/* V6 `(book)` Sticky + Transform Header Collapse (`02 §2.1–2.2`, `D74`) */
+.ps-book-sticky-shell {
+  position: sticky;
+  top: 0;
+  z-index: 102;
+  transition: transform var(--dur-page-fade) var(--ease-editorial);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ps-arictia-btn:hover .ps-arictia-btn__h,
-  .ps-arictia-btn:focus-visible .ps-arictia-btn__h,
-  .ps-arictia-btn:hover .ps-arictia-btn__v,
-  .ps-arictia-btn:focus-visible .ps-arictia-btn__v {
+.ps-book-main-bar {
+  transition: transform var(--dur-page-fade) var(--ease-editorial);
+}
+
+[data-shell="book"][data-header-collapsed="true"] .ps-book-main-bar {
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+@media (pointer: coarse), (max-width: 639px) {
+  [data-shell="book"][data-header-collapsed="true"] .ps-book-sticky-shell {
+    transform: translateY(-100%);
+    pointer-events: none;
+  }
+  [data-shell="book"][data-header-collapsed="true"] .ps-book-main-bar {
     transform: none;
   }
+}
+
+/* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */
+@media (prefers-reduced-motion: reduce) {
+  .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
+  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
+  .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
+  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v {
+    transform: none;
+  }
+  .ps-ritual-stamp,
+  .ps-ritual-unmask-bar {
+    animation: none;
+  }
+  .ps-gate-btn,
+  .ps-gate-btn::before,
+  .ps-gate-btn::after,
+  .ps-gate-diamond,
+  .ps-arictia-btn,
+  .ps-arictia-btn__h,
+  .ps-arictia-btn__v,
+  .ps-work-row::before,
+  .ps-work-row-title,
+  .ps-block-heimu,
+  .ps-bulletin-summary,
+  .ps-bulletin-summary::before,
+  .ps-book-sticky-shell,
+  .ps-book-main-bar,
+  .ps-prose a,
   *,
   *::before,
   *::after {
-    animation-duration: 0s !important;
-    animation-delay: 0s !important;
-    transition-duration: 0s !important;
+    animation-duration: 0.001ms;
+    animation-delay: 0s;
+    transition-duration: 0.001ms;
+    scroll-behavior: auto;
   }
+  ::view-transition-group(.ps-bird-morph),
+  ::view-transition-group(.ps-edition-morph),
   ::view-transition-group(*),
   ::view-transition-old(*),
   ::view-transition-new(*) {
-    animation: none !important;
-    animation-duration: 0s !important;
+    animation: none;
+    animation-duration: 0s;
   }
 }

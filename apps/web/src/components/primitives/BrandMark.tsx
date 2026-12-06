@@ -13,6 +13,8 @@ export interface BrandMarkProps {
   variant?: "ink" | "vermilion";
   size?: 24 | 32 | 48 | 56;
   showWordmark?: boolean;
+  /** Hides the Latin `PowlShaw` suffix below `640px` (`02 §2.1`) so narrow 390px mobile headers never crowd. */
+  hideLatinOnMobile?: boolean;
   /**
    * Enables Ritual ④ "Bird Return" (`ps-brand-seal` / `ps-brand-wordmark`).
    * MUST only be enabled on the single primary visible brand mark per page (never inside hidden drawers or collapsed duplicate bars).
@@ -27,6 +29,7 @@ export function BrandMark({
   variant = "ink",
   size = 24,
   showWordmark = false,
+  hideLatinOnMobile = false,
   enableViewTransition = false,
   interactiveHover = true,
   ariaLabel,
@@ -57,9 +60,13 @@ export function BrandMark({
   );
 
   const wordmarkNode = showWordmark ? (
-    <span className="w-fit font-[family-name:var(--font-display-serif)] text-[1.06rem] leading-none font-normal tracking-[0.03em] text-[var(--ink-primary)]">
-      <span>{brandTitle}</span>{" "}
-      <span lang="en" className="tracking-[0.06em]" style={{ fontVariantCaps: "all-small-caps" }}>
+    <span className="w-fit whitespace-nowrap font-[family-name:var(--font-display-serif)] text-[1.06rem] leading-none font-normal tracking-[0.03em] text-[var(--ink-primary)]">
+      <span>{brandTitle}</span>
+      <span
+        lang="en"
+        className={`ml-1.5 tracking-[0.06em] ${hideLatinOnMobile ? "hidden sm:inline" : "inline"}`}
+        style={{ fontVariantCaps: "all-small-caps" }}
+      >
         {brandLatin}
       </span>
     </span>

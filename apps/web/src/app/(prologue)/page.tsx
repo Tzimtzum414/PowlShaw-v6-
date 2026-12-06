@@ -2,8 +2,8 @@ import { ViewTransition } from "react";
 import type { Metadata } from "next";
 import { PROLOGUE_EPIGRAPH_INIT_SCRIPT, PROLOGUE_EPIGRAPH_LEAD } from "@powlshaw/contracts";
 import { BrandMark } from "@/components/primitives/BrandMark";
+import { DayNightPaperPopover } from "@/components/primitives/DayNightPaperPopover";
 import { GateFrameButton } from "@/components/primitives/GateFrameButton";
-import { ThemeToggleButton } from "@/components/primitives/ThemeToggleButton";
 import { DEFAULT_EPIGRAPH_POOL, SITE_COPY } from "@/config/site-copy";
 
 export const metadata: Metadata = {
@@ -25,9 +25,13 @@ export default function ProloguePage() {
   const serializedPool = JSON.stringify(DEFAULT_EPIGRAPH_POOL).replace(/</g, "\\u003c");
 
   return (
-    <main className="flex min-h-dvh flex-col justify-between px-6 py-6 sm:px-10">
+    <main
+      data-shell="prologue"
+      data-zone="prologue"
+      className="flex min-h-dvh flex-col justify-between bg-[var(--bg-page)] px-6 py-6 sm:px-10"
+    >
       <div className="flex justify-end">
-        <ThemeToggleButton variant="prologue" />
+        <DayNightPaperPopover />
       </div>
 
       <section className="mx-auto flex w-full max-w-[38rem] flex-col items-center text-center">
@@ -98,7 +102,7 @@ export default function ProloguePage() {
 
       <footer
         lang="en"
-        className="text-center font-[family-name:var(--font-mono)] text-[0.75rem] tracking-[0.08em] text-[var(--ink-muted)] tabular-nums"
+        className="text-center font-[family-name:var(--font-mono)] text-[12px] tracking-[0.08em] text-[var(--ink-muted)] tabular-nums"
       >
         {copy.colophonLabel}
       </footer>

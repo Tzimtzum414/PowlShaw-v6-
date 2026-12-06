@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ArictiaButton } from "@/components/primitives/ArictiaButton";
 import { EditionNumeral } from "@/components/primitives/EditionNumeral";
 import { Stamp } from "@/components/primitives/Stamp";
 import {
@@ -111,12 +112,9 @@ export function HomeEditorialExperience() {
 
               {/* Single Primary Ritual CTA (`ArictiaButton`) + Secondary Review Link (zero Empty Room CTA) */}
               <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
-                <Link href="/powlshaw" className="ps-arictia-btn">
-                  <span aria-hidden="true" className="ps-arictia-btn__h" />
-                  <span aria-hidden="true" className="ps-arictia-btn__v" />
-                  <span aria-hidden="true">✥</span>
-                  <span>展读本届文集</span>
-                </Link>
+                <ArictiaButton href="/powlshaw" leadingGlyph="✥">
+                  展读本届文集
+                </ArictiaButton>
                 <Link
                   href="/reviews"
                   className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.25em] hover:text-[var(--accent-vermilion-ink)] hover:underline"
@@ -202,8 +200,13 @@ export function HomeEditorialExperience() {
                       <span className="font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]">
                         {work.author}
                       </span>
-                      <span className="hidden font-[family-name:var(--font-mono)] text-[11.5px] text-[var(--ink-muted)] tabular-nums sm:inline">
-                        {work.words.toLocaleString("en-US")} 字
+                      <span className="hidden items-baseline gap-0.5 text-[var(--ink-muted)] sm:inline-flex">
+                        <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
+                          {work.words.toLocaleString("en-US")}
+                        </span>
+                        <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                          字
+                        </span>
                       </span>
                     </div>
                   </Link>

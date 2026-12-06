@@ -12,7 +12,8 @@ export default function EditorialLayout({ children }: Readonly<{ children: React
   return (
     <div
       data-shell="editorial"
-      className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--bg-page)] text-[var(--ink-primary)] transition-colors duration-[180ms]"
+      data-zone="core"
+      className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--bg-page)] text-[var(--ink-primary)]"
     >
       <EditorialHeader />
       <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 pt-[var(--spacing-1)] pb-[var(--spacing-2)] sm:px-6">

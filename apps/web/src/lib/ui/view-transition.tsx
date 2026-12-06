@@ -88,9 +88,10 @@ export function useRoutePopoverCleanup() {
     openPopovers.forEach((el) => {
       if (typeof el.hidePopover === "function" && el.matches(":popover-open")) {
         try {
+          el.setAttribute("data-route-closing", "true");
           el.hidePopover();
         } catch {
-          // Ignore already-closed popover.
+          el.removeAttribute("data-route-closing");
         }
       }
     });

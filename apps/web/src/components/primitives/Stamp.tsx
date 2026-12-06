@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import { SITE_COPY } from "@/config/site-copy";
 
-export type StampVariant =
-  "finalist" | "canon" | "apocrypha" | "new" | "updated" | "ink" | "vermilion-ink";
+export type StampVariant = "finalist" | "new" | "updated" | "ink" | "vermilion-ink";
 
 export interface StampProps {
   variant?: StampVariant;
@@ -16,8 +15,9 @@ export interface StampProps {
 }
 
 /**
- * `0px` right-angle typographic micro-stamp (`02 §R4, §R5`, `AST-03/04`).
- * Sub-24px vermilion stamps (`NEW`, `UPD`, `vermilion-ink`) strictly use `--accent-vermilion-ink` (AAA `>= 7.19:1`), never `--accent-vermilion`.
+ * `0px` right-angle typographic micro-stamp (`02 §3.2, §4.1`).
+ * - Sub-24px vermilion stamps strictly use `--accent-vermilion-ink` (`>= 7.4:1` day / `>= 8.4:1` night).
+ * - Chinese micro-stamps (`决赛入围`) obey Layer 0 (`>= 12px`, `--font-ui`, `font-weight: 500`).
  */
 export function Stamp({
   variant = "ink",
@@ -30,25 +30,20 @@ export function Stamp({
   const defaultLabel =
     variant === "finalist"
       ? glyphs.stampFinalist
-      : variant === "canon"
-        ? glyphs.stampCanon
-        : variant === "apocrypha"
-          ? glyphs.stampApocrypha
-          : variant === "new"
-            ? glyphs.stampNew
-            : variant === "updated"
-              ? glyphs.stampUpdated
-              : null;
+      : variant === "new"
+        ? glyphs.stampNew
+        : variant === "updated"
+          ? glyphs.stampUpdated
+          : null;
 
-  const isBracketedLore = variant === "canon" || variant === "apocrypha";
-  const isDashedVermilion =
-    variant === "new" || variant === "updated" || variant === "vermilion-ink";
+  const isMonoBadge = variant === "new" || variant === "updated";
+  const isVermilionTextBadge = variant === "vermilion-ink";
 
-  const visualClasses = isBracketedLore
-    ? "px-1 py-0.5 font-[family-name:var(--font-ui)] text-[0.75rem] tracking-[0.04em] text-[var(--ink-secondary)]"
-    : isDashedVermilion
-      ? "border border-dashed border-[var(--accent-vermilion-ink)] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[0.7rem] leading-none tracking-[0.06em] text-[var(--accent-vermilion-ink)]"
-      : "border border-[var(--ink-primary)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[0.74rem] leading-none tracking-[0.04em] text-[var(--ink-primary)]";
+  const visualClasses = isMonoBadge
+    ? "border border-dashed border-[var(--accent-vermilion-ink)] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium leading-none tracking-[0.06em] text-[var(--accent-vermilion-ink)]"
+    : isVermilionTextBadge
+      ? "border border-dashed border-[var(--accent-vermilion-ink)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none tracking-[0.04em] text-[var(--accent-vermilion-ink)]"
+      : "border border-[var(--ink-primary)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none tracking-[0.04em] text-[var(--ink-primary)]";
 
   const ritualClass = ritualAnimate ? "ps-ritual-stamp" : "";
 

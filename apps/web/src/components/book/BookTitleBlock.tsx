@@ -1,50 +1,52 @@
 import type { ReactNode } from "react";
 import type { TrackVariant } from "@powlshaw/contracts";
-import { formatSiteCopy, SITE_COPY } from "@/config/site-copy";
 import { TrackGlyph } from "@/components/primitives/TrackGlyph";
 
 export interface BookTitleBlockProps {
   eyebrow: string;
   trackVariant?: TrackVariant;
+  motifTag?: string | null;
   isTeaRoom?: boolean;
   title: string;
   subtitleHook?: string | null;
   authorLine: ReactNode;
   wordCount: number;
   publishedDateLabel?: string | null;
-  /**
-   * Optional event rule / BP credential slip rendered inside a `1px` top-and-bottom double horizontal hairline (`02 §R4`, zero 4-sided box).
-   */
-  catalogSlip?: ReactNode;
   className?: string;
 }
 
 /**
- * Inner-book left-aligned staggered folio header (`02 §R0, §R4`, `D64`):
- * Eyebrow (`13.6px --ink-muted` + `TrackGlyph`) -> `GenRyuMin` title (`33px–41.5px`, `1.35` leading) ->
- * `2em` indented `LXGW WenKai` lead -> hairline byline & tabular metadata -> optional `1px` double-rule catalog slip -> `2 --lh` before prose.
+ * Inner-book left-aligned staggered folio header (`02 §6`, `04`, `D69`):
+ * Eyebrow (`12px --font-ui 500`) -> `GenRyuMin` / `Noto Serif SC` title ->
+ * `2em` indented `LXGW WenKai` lead -> hairline byline, optional `motifTag`, & tabular word count.
  */
 export function BookTitleBlock({
   eyebrow,
   trackVariant,
+  motifTag,
   isTeaRoom = false,
   title,
   subtitleHook,
   authorLine,
   wordCount,
   publishedDateLabel,
-  catalogSlip,
   className = "",
 }: Readonly<BookTitleBlockProps>) {
-  const formattedWords = formatSiteCopy(SITE_COPY.pages.work.wordCountTemplate, {
-    words: wordCount.toLocaleString("en-US"),
-  });
+  const formattedCount = wordCount.toLocaleString("en-US");
 
   return (
     <header className={`mb-[var(--spacing-2)] text-left ${className}`.trim()}>
-      <div className="mb-[var(--spacing-h)] flex items-center gap-2 font-[family-name:var(--font-ui)] text-[0.8rem] tracking-[0.14em] text-[var(--ink-muted)]">
+      <div className="mb-[var(--spacing-h)] flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
         {trackVariant ? <TrackGlyph track={trackVariant} isTeaRoom={isTeaRoom} /> : null}
         <span>{eyebrow}</span>
+        {motifTag ? (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="font-[family-name:var(--font-marginalia)] text-[0.86rem] font-normal tracking-[0.04em] text-[var(--ink-secondary)]">
+              {motifTag}
+            </span>
+          </>
+        ) : null}
       </div>
 
       <h1
@@ -60,19 +62,22 @@ export function BookTitleBlock({
         </p>
       ) : null}
 
-      <div className="mt-[var(--spacing-1)] flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-[var(--border-hair)] pt-2.5 font-[family-name:var(--font-ui)] text-[0.8rem] text-[var(--ink-muted)]">
+      <div className="mt-[var(--spacing-1)] flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t border-[var(--border-hair)] pt-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)]">
         <div className="text-[var(--ink-secondary)]">{authorLine}</div>
-        <div className="flex items-baseline gap-3 font-[family-name:var(--font-mono)] text-[0.76rem] tabular-nums">
-          <span>{formattedWords}</span>
-          {publishedDateLabel ? <span>· {publishedDateLabel}</span> : null}
+        <div className="flex items-baseline gap-3">
+          <span className="inline-flex items-baseline gap-0.5">
+            <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
+              {formattedCount}
+            </span>
+            <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">字</span>
+          </span>
+          {publishedDateLabel ? (
+            <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
+              · {publishedDateLabel}
+            </span>
+          ) : null}
         </div>
       </div>
-
-      {catalogSlip ? (
-        <div className="mt-[var(--spacing-h)] border-y border-[var(--border-hair)] py-2.5 font-[family-name:var(--font-ui)] text-[0.78rem] leading-[1.65] text-[var(--ink-secondary)]">
-          {catalogSlip}
-        </div>
-      ) : null}
     </header>
   );
 }
