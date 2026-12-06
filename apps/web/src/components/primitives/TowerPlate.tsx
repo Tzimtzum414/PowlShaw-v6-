@@ -1,6 +1,7 @@
-import { TOWER_TONE_MANIFEST, type TowerToneKey } from "@/lib/ui/tower-plates-manifest.generated";
+import type { TowerToneKey } from "@powlshaw/contracts";
+import { TOWER_TONE_MANIFEST } from "@/lib/ui/tower-plates-manifest.generated";
 
-export type { TowerToneKey } from "@/lib/ui/tower-plates-manifest.generated";
+export type { TowerToneKey } from "@powlshaw/contracts";
 
 export interface TowerPlateProps {
   /**

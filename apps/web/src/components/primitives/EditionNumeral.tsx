@@ -10,7 +10,7 @@ export interface EditionNumeralProps {
 /**
  * Large `Newsreader` light (`300`) edition / archive numeral (`02 §R0, §R3.1, §R4`).
  * Explicitly sets `lang="en"` and `--font-edition-numeral` so `PS-CJK-Punct` is never mounted.
- * `hero` uses `clamp(88px, 14vw, 176px)` to prevent 3-digit archive counts from colliding with top-right etchings at 640/768/1024px.
+ * `hero` uses `clamp(88px, 14vw, 176px)` to prevent 3-digit edition numerals from colliding with top-right `TowerPlate` at 640/1024px.
  */
 export function EditionNumeral({
   children,

@@ -1,11 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { TOWER_TONE_KEYS, type TowerToneKey } from "@powlshaw/contracts";
 import { SPECIMEN_COPY } from "@/config/site-copy";
-import {
-  TOWER_TONE_KEYS,
-  TOWER_TONE_MANIFEST,
-  type TowerToneKey,
-} from "@/lib/ui/tower-plates-manifest.generated";
+import { TOWER_TONE_MANIFEST } from "@/lib/ui/tower-plates-manifest.generated";
 import { BookTitleBlock } from "@/components/book/BookTitleBlock";
 import {
   SpecimenInteractiveLab,

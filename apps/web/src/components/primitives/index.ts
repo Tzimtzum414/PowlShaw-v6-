@@ -19,7 +19,6 @@ export {
 export { EditionNumeral, type EditionNumeralProps } from "./EditionNumeral";
 export { EditionStrip, type EditionStripProps } from "./EditionStrip";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
-export { Etching, type EtchingProps } from "./Etching";
 export { Fleuron, type FleuronProps, type FleuronVariant } from "./Fleuron";
 export {
   DangerConfirmAction,

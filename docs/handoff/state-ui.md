@@ -10,9 +10,9 @@ Status: approved (2026-12-07)
 ## 1. 当前工作树与分支状态
 
 - **工作树**：`e:\Tzimtzum\powlshaw-ui`（分支 `feat/ui`）
-- **基线同步**：已基于 `main`（`974dd1e`，Phase 0c 冻结契约与 V6 `site-copy.ts`）完成 rebase
+- **基线同步**：已基于 `main`（`93b6e59`，V6.0 契约收束：5 档红调东京塔 `TOWER_TONE_KEYS`、纯文字白立方空房间、`/plates/*` 不可变缓存）完成 rebase 与旧铜版终极清理
 - **前置已保留重资产与拍板项**：
-  - 5 款开源字体分片与 `PS-CJK-Punct-*`、16 枚铜版题饰 SVG 与 `CREDITS.md`；
+  - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
   - `A1b · 黄金均衡档` 品牌印（`brand-mark.svg` / Favicon / `BrandMark.tsx`）；
   - `/home` 锁死 3D 倒悬东京塔与 `L2` 刺线不遮字轨道（`1d81d02`，本阶段仅补齐 `<ArictiaButton>` 复用与 `12px` 字数标签 Layer 0 合规）；
   - Round 2/3 拍板 `sw-theme-eclipse`（先锋日蚀双环 / 残月刻弧）作为 `DayNightPaperPopover` 触发图标。
