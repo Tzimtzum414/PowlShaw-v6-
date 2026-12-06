@@ -1,0 +1,60 @@
+/**
+ * POST /api/admin/users/[id]/status — admin role and lifecycle governance
+ * (03 §4 R1).
+ *
+ * The path id always wins over a conflicting `userId` in the body. An admin may
+ * not suspend or deactivate themselves; the defensive cookie clear below exists
+ * for a future self-targeting path and never weakens the 400 contract.
+ */
+import { NextResponse } from "next/server";
+import { adminUpdateUserStatusInputSchema } from "@powlshaw/contracts";
+import { getDatabase } from "../../../../../../server/db";
+import { updateUserStatus } from "../../../../../../server/auth/identity";
+import {
+  authenticateRequest,
+  clearSessionCookies,
+} from "../../../../../../server/auth/session-store";
+import { privateJson, withPrivateNoStore } from "../../../../../../server/http/private-response";
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+): Promise<Response> {
+  const handle = await getDatabase();
+  const auth = await authenticateRequest(handle.client, request);
+  if (!auth.actor) return privateJson({ error: "unauthorized" }, 401);
+  if (auth.actor.role !== "admin") return privateJson({ error: "forbidden" }, 403);
+
+  const { id } = await context.params;
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return privateJson({ error: "invalid_json" }, 400);
+  }
+
+  const merged =
+    body !== null && typeof body === "object" && !Array.isArray(body)
+      ? { ...(body as Record<string, unknown>), userId: id }
+      : { userId: id };
+  const parsed = adminUpdateUserStatusInputSchema.safeParse(merged);
+  if (!parsed.success) return privateJson({ error: "invalid_input" }, 400);
+  if (parsed.data.userId === auth.actor.id && parsed.data.status !== "active") {
+    return privateJson({ error: "cannot_modify_self" }, 400);
+  }
+
+  const result = await updateUserStatus(handle.client, {
+    targetUserId: parsed.data.userId,
+    status: parsed.data.status,
+    role: parsed.data.role,
+    requirePreReview: parsed.data.requirePreReview,
+    actorId: auth.actor.id,
+  });
+  if (!result.ok) return privateJson({ error: result.code }, result.status);
+
+  const response = NextResponse.json(result, { status: 200, headers: withPrivateNoStore() });
+  if (result.status !== "active" && parsed.data.userId === auth.actor.id) {
+    clearSessionCookies(response);
+  }
+  return response;
+}
