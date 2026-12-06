@@ -3,18 +3,19 @@ import { Colophon } from "@/components/editorial/Colophon";
 import { EditorialHeader } from "@/components/editorial/EditorialHeader";
 
 /**
- * V6 `(editorial)` shell (`00 §4.2`, `02 §2.1`, `D70`, `D74`):
- * `EditorialHeader` + pure `--bg-editorial` canvas + `Colophon` (`EST. 2017`, `关于破晓`, `[ 返扉页 ]`).
- * Zero `headers()` / `cookies()` calls in layout to preserve `cacheComponents` static shells.
+ * V6 `(editorial)` shell (`02 §2.1, §3.1`, `D70`, `D74`):
+ * - Single-layer `58px` sticky translucent masthead + four switchable papers
+ * - `overflow-x-clip` preserves `position: sticky` while allowing hero architectural bleeds with zero horizontal scroll
+ * - Zero `headers()` / `cookies()` calls to preserve `cacheComponents` static shells
  */
 export default function EditorialLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <div
       data-shell="editorial"
-      className="flex min-h-dvh flex-col bg-[var(--bg-editorial)] text-[var(--ink-primary)]"
+      className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--bg-page)] text-[var(--ink-primary)] transition-colors duration-[180ms]"
     >
       <EditorialHeader />
-      <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-[var(--spacing-2)] sm:px-6">
+      <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 pt-[var(--spacing-1)] pb-[var(--spacing-2)] sm:px-6">
         {children}
       </main>
       <Colophon />

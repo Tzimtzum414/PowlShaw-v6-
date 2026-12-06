@@ -52,7 +52,7 @@ body {
 }
 
 [id] {
-  scroll-margin-top: calc(var(--shell-total-h) + 12px);
+  scroll-margin-top: calc(var(--shell-visible-h, var(--shell-total-h)) + 12px);
 }
 
 :lang(zh) a {
@@ -441,7 +441,225 @@ dialog.ps-paper-drawer[open] {
   animation: ps-digit-roll var(--dur-flip-digit) var(--ease-editorial) both;
 }
 
+/* V6 Dual-Scheme Media Branching (`modern-web-guidance` `dark-mode-toggle`) — zero JS flash */
+.ps-mode-night {
+  display: none;
+}
+.ps-mode-day {
+  display: block;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ps-mode-day {
+    display: none;
+  }
+  :root:not([data-theme="light"]) .ps-mode-night {
+    display: block;
+  }
+}
+:root[data-theme="dark"] .ps-mode-day {
+  display: none;
+}
+:root[data-theme="dark"] .ps-mode-night {
+  display: block;
+}
+
+/* V6 `/home` L2 Inverted Tower Architectural Geometry (`>= 1024px`) */
+.ps-home-spire-scope {
+  /* Spire X measured inward from the 1200px container's inner right edge (tracks min(750px, 50vw) exact centerline) */
+  --spire-x-right: calc(0.5 * min(750px, 50vw) - max(24px, 50vw - 576px));
+  /* Balanced gap G = clamp(54px, 5vw, 76px) left of the spire centerline -> unified 71–75% editorial track */
+  --track-mr: 0px;
+}
+
+@media (min-width: 1024px) {
+  .ps-home-spire-scope {
+    --track-mr: max(0px, calc(var(--spire-x-right) + clamp(54px, 5vw, 76px)));
+  }
+  .ps-home-track {
+    width: calc(100% - var(--track-mr));
+  }
+  .ps-home-clock-track {
+    width: calc(100% - var(--track-mr) - 1.5rem);
+  }
+  /* 1px Literary Clock divider & 2px Recent Works rule cleanly part around the piercing spire (±24px breathing break) */
+  .ps-pierced-hairline-1px {
+    height: 1px;
+    background: linear-gradient(
+      to left,
+      var(--border-hair) 0,
+      var(--border-hair) max(0px, calc(var(--spire-x-right) - 34px)),
+      transparent max(0px, calc(var(--spire-x-right) - 34px)),
+      transparent calc(var(--spire-x-right) + 34px),
+      var(--border-hair) calc(var(--spire-x-right) + 34px),
+      var(--border-hair) 100%
+    );
+  }
+  .ps-pierced-rule-2px {
+    height: 2px;
+    background: linear-gradient(
+      to left,
+      var(--ink-primary) 0,
+      var(--ink-primary) max(0px, calc(var(--spire-x-right) - 24px)),
+      transparent max(0px, calc(var(--spire-x-right) - 24px)),
+      transparent calc(var(--spire-x-right) + 24px),
+      var(--ink-primary) calc(var(--spire-x-right) + 24px),
+      var(--ink-primary) 100%
+    );
+  }
+}
+
+@media (max-width: 1023px) {
+  .ps-pierced-hairline-1px {
+    height: 1px;
+    background-color: var(--border-hair);
+  }
+  .ps-pierced-rule-2px {
+    height: 2px;
+    background-color: var(--ink-primary);
+  }
+}
+
+/* V6 Primary Ritual Action: Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
+.ps-arictia-btn {
+  --offset: 6px;
+  --bsize: 1px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 20px;
+  background: transparent;
+  border: 0;
+  font-family: var(--font-body-serif);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  color: var(--zone-accent-ink, var(--accent-vermilion-ink));
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 var(--bsize) currentColor;
+  transition:
+    background-color 0.45s ease,
+    color 0.3s ease;
+}
+@media (pointer: coarse) {
+  .ps-arictia-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+.ps-arictia-btn[data-tone="ink"] {
+  color: var(--ink-primary);
+}
+.ps-arictia-btn:hover,
+.ps-arictia-btn:focus-visible {
+  background-color: var(--halo-accent);
+}
+.ps-arictia-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 8px;
+}
+.ps-arictia-btn__h,
+.ps-arictia-btn__v {
+  position: absolute;
+  pointer-events: none;
+  transition: transform 0.56s var(--ease-editorial);
+}
+.ps-arictia-btn__h {
+  inset: 0 calc(var(--offset) * -1);
+  border-top: var(--bsize) solid currentColor;
+  border-bottom: var(--bsize) solid currentColor;
+}
+.ps-arictia-btn__v {
+  inset: calc(var(--offset) * -1) 0;
+  border-left: var(--bsize) solid currentColor;
+  border-right: var(--bsize) solid currentColor;
+}
+.ps-arictia-btn:hover .ps-arictia-btn__h,
+.ps-arictia-btn:focus-visible .ps-arictia-btn__h {
+  transform: scaleX(0);
+}
+.ps-arictia-btn:hover .ps-arictia-btn__v,
+.ps-arictia-btn:focus-visible .ps-arictia-btn__v {
+  transform: scaleY(0);
+}
+
+/* V6 Native `<details>` Announcement Accordion (`09 §2.2` + `modern-web-guidance` `accordion`) */
+.ps-bulletin-item {
+  border-bottom: 1px solid var(--row-rule-l3);
+}
+.ps-bulletin-item:last-child {
+  border-bottom: 0;
+}
+.ps-bulletin-summary {
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  padding: 0.72rem 0.25rem;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-editorial);
+}
+.ps-bulletin-summary::-webkit-details-marker {
+  display: none;
+}
+.ps-bulletin-summary:hover {
+  background-color: var(--bg-whisper);
+}
+.ps-bulletin-summary::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  flex-shrink: 0;
+  border-right: 1.4px solid var(--ink-muted);
+  border-bottom: 1.4px solid var(--ink-muted);
+  transform: translateY(-1px) rotate(-45deg);
+  transition:
+    transform 0.22s var(--ease-editorial),
+    border-color var(--dur-hover) ease;
+}
+.ps-bulletin-item[open] > .ps-bulletin-summary::before {
+  transform: translateY(-2px) rotate(45deg);
+  border-color: var(--accent-vermilion);
+}
+.ps-bulletin-item::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.ps-bulletin-item:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ps-bulletin-item::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.28s;
+    transition-timing-function: var(--ease-editorial);
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1`, `modern-web-guidance`) */
+.ps-paper-popover {
+  margin: 0;
+  border: 1px solid var(--border-control);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  padding: 0.9rem 1rem;
+  box-shadow: 0 10px 28px color-mix(in oklab, var(--ink-primary) 10%, transparent);
+}
+:root[data-theme="dark"] .ps-paper-popover {
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .ps-arictia-btn:hover .ps-arictia-btn__h,
+  .ps-arictia-btn:focus-visible .ps-arictia-btn__h,
+  .ps-arictia-btn:hover .ps-arictia-btn__v,
+  .ps-arictia-btn:focus-visible .ps-arictia-btn__v {
+    transform: none;
+  }
   *,
   *::before,
   *::after {
