@@ -7,11 +7,7 @@ import {
   ROLES,
   WORK_VISIBILITIES,
 } from "../constants.ts";
-import {
-  copyOverridesSchema,
-  prologueAudioAssetKeySchema,
-  wanderEtchingPoolItemSchema,
-} from "../site-settings.ts";
+import { copyOverridesSchema, prologueAudioAssetKeySchema } from "../site-settings.ts";
 import {
   eventCapabilitiesConfigSchema,
   workTypographyConfigSchema,
@@ -512,7 +508,7 @@ export const createSalonPostInputSchema = z
 export type CreateSalonPostInput = z.input<typeof createSalonPostInputSchema>;
 
 // ---------------------------------------------------------------------------
-// 01 / 09 · Admin Copy Overrides, Epigraph Pool, Audio, Etchings & Bulletins
+// 01 / 09 · Admin Copy Overrides, Epigraph Pool, Audio & Bulletins
 // ---------------------------------------------------------------------------
 
 export const updateSiteCopyOverridesInputSchema = z.object({
@@ -529,11 +525,6 @@ export const updatePrologueAudioInputSchema = z.object({
   audioAssetKey: prologueAudioAssetKeySchema,
 });
 export type UpdatePrologueAudioInput = z.input<typeof updatePrologueAudioInputSchema>;
-
-export const updateWanderEtchingPoolInputSchema = z.object({
-  etchingPool: z.array(wanderEtchingPoolItemSchema).max(200),
-});
-export type UpdateWanderEtchingPoolInput = z.input<typeof updateWanderEtchingPoolInputSchema>;
 
 export const upsertBulletinInputSchema = z.object({
   bulletinId: z.string().min(1).optional(),

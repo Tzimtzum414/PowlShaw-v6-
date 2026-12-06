@@ -1,13 +1,6 @@
 import { z } from "zod";
-import type {
-  EmblemAssetKey,
-  FOUNDED_YEAR,
-  LabCatalogId,
-  LabCatalogStatus,
-  TrackVariant,
-} from "../constants.ts";
+import type { FOUNDED_YEAR, LabCatalogId, LabCatalogStatus, TrackVariant } from "../constants.ts";
 import type { SiteCopyCatalog } from "../site-copy-schema.ts";
-import type { WanderEtchingPoolItem } from "../site-settings.ts";
 import type { NotificationRow } from "../entities/identity.ts";
 import type { WorkMarkRow, WorkRow } from "../entities/works.ts";
 import type { EventCategory, EventStatus } from "../entities/events.ts";
@@ -165,7 +158,6 @@ export function toWorkIndexListEntryDto(
 export interface HomeCoverViewDto {
   readonly kind: "main_event" | "special_event" | "offseason_archive";
   readonly numeral: string;
-  readonly etchingKey: EmblemAssetKey;
   /** Optional curator-selected hero image slot (`H-02`, `09 §2.2`). */
   readonly heroImagePath: string | null;
   readonly eyebrow: string;
@@ -218,7 +210,6 @@ export type WanderFragmentDTO = WanderFragmentDto;
 
 export interface WanderPageViewDto {
   readonly fragments: readonly WanderFragmentDto[];
-  readonly etchings: readonly WanderEtchingPoolItem[];
 }
 export type WanderPageViewDTO = WanderPageViewDto;
 

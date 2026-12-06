@@ -9,6 +9,8 @@ import {
   toPublicWorkReadingDto,
   toReviewDto,
   toWorkHoverPreviewDto,
+  TOWER_TONE_KEYS,
+  upsertEventInputSchema,
   WORK_HOVER_PREVIEW_MAX_EXCERPT_CHARS,
   type BulletinRow,
   type EventRow,
@@ -306,5 +308,42 @@ describe("V6 public DTO projectors & zero-leak guarantees", () => {
         }),
       }).talkSummaryThreadId,
     ).toBeNull();
+
+    for (const tone of TOWER_TONE_KEYS) {
+      expect(toEventDto({ ...baseEvent, emblem_asset_key: tone }).emblemAssetKey).toBe(tone);
+      expect(
+        upsertEventInputSchema.safeParse({
+          parentEventSlug: null,
+          slug: "winter-2026",
+          title: "2026 冬活",
+          category: "special_event",
+          editionNumber: null,
+          roundCode: null,
+          capabilities: { visibilityMode: "public_signed" },
+          writingDeadlineAt: null,
+          reviewDeadlineAt: null,
+          emblemAssetKey: tone,
+          coverNumeral: null,
+        }).success,
+      ).toBe(true);
+    }
+
+    for (const retiredKey of ["armillary", "owl", "reserve-shiqing", "comet"]) {
+      expect(
+        upsertEventInputSchema.safeParse({
+          parentEventSlug: null,
+          slug: "winter-2026",
+          title: "2026 冬活",
+          category: "special_event",
+          editionNumber: null,
+          roundCode: null,
+          capabilities: { visibilityMode: "public_signed" },
+          writingDeadlineAt: null,
+          reviewDeadlineAt: null,
+          emblemAssetKey: retiredKey,
+          coverNumeral: null,
+        }).success,
+      ).toBe(false);
+    }
   });
 });

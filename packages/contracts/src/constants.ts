@@ -20,29 +20,16 @@ export type WorkVisibility = (typeof WORK_VISIBILITIES)[number];
 export const TRACK_VARIANTS = ["literary", "fantasy", "scifi", "out_of_comp", "special"] as const;
 export type TrackVariant = (typeof TRACK_VARIANTS)[number];
 
-export const EVENT_EMBLEM_ASSET_KEYS = [
-  "armillary",
-  "fern-moon",
-  "orrery",
-  "owl",
-  "compass",
-  "reserve-shiqing",
-  "reserve-tenghuang",
-  "reserve-tuorong",
-  "reserve-canglv",
-  "reserve-jiangzi",
-  "reserve-zheshi",
-] as const;
-export const EMBLEM_ASSET_KEYS = [
-  ...EVENT_EMBLEM_ASSET_KEYS,
-  "herbarium",
-  "alembic",
-  "cabinet",
-  "hourglass",
-  "comet",
-] as const;
-export type EventEmblemAssetKey = (typeof EVENT_EMBLEM_ASSET_KEYS)[number];
-export type EmblemAssetKey = (typeof EMBLEM_ASSET_KEYS)[number];
+/**
+ * Five red-spectrum gradings of the complete inverted Tokyo Tower (`02 §6`, `05 §5`).
+ * Replaces the retired 16 public-domain copperplate etching keys.
+ */
+export const TOWER_TONE_KEYS = ["vermilion", "lacquer", "mist", "amber", "crimson"] as const;
+export type TowerToneKey = (typeof TOWER_TONE_KEYS)[number];
+
+/** Controlled event emblem tone enum (`events.emblem_asset_key`), aligned to `TOWER_TONE_KEYS`. */
+export const EVENT_EMBLEM_ASSET_KEYS = TOWER_TONE_KEYS;
+export type EventEmblemAssetKey = TowerToneKey;
 
 export const LAYOUT_PRESETS = [
   "classic_book",
@@ -178,9 +165,9 @@ export const BINDERY_IMAGE_FETCH_CONCURRENCY = 3 as const;
 export const CHAPTER_NOTE_PARAGRAPH_INDEX = -1 as const;
 
 /**
- * Theme draw-pool filters for `/wander` Empty Room `✥ 抽取` (`09 §2.3`, `D75`).
+ * Theme draw-pool filters for `/wander` pure-text white-cube Empty Room `✥ 抽取` (`09 §2.3`, `D75`).
  */
-export const EMPTY_ROOM_DRAW_POOLS = ["all", "work_quote", "review_quote", "etching"] as const;
+export const EMPTY_ROOM_DRAW_POOLS = ["all", "work_quote", "review_quote"] as const;
 export type EmptyRoomDrawPool = (typeof EMPTY_ROOM_DRAW_POOLS)[number];
 
 /**

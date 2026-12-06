@@ -13,7 +13,7 @@
 1. **CSP 放行扉页音轨**：`media-src 'none'` 更新为 `media-src 'self' https://<r2-media-endpoint>`，放行门廊 `/` 隐藏背景曲《白鸟过河滩》静态/R2 音频流；
 2. **新旧路由对齐 `proxy.ts` 与重定向字典**：废除 `/archive`（`308` 跳转 `/search`）、`/events/[slug]/reviews`（`308` 跳转 `/reviews/[eventSlug]`）、`/lore` 与 `/lore/*`（依 `D73` 统一 `308` 跳转 `/lab`）；保留 `/powlshaw` 与 `/wander`；增补 `/reviews`、`/search`、`/lab`（实验室静态总厅）路由与 `cacheTag`；
 3. **50 表外键矩阵同步 V6 增量列与 8 张休眠表**：补列 `works.motif_tag`、`reviews.judge_display_name` / `reviewer_user_id`（`judge_id` 转为 `NULLABLE`）、`salon_posts.channel` / `referenced_work_ids_json`、`bulletins.detail_markdown` / `detail_html`；明确标注 `lore_*` 4 表与特活 4 表休眠保留；
-4. **`site_settings` 注册表与目录结构同步**：新增 `apps/web/src/config/zone-tokens.ts`（5 色区）、`prologue.audio_asset_key` 与 `wander.etching_pool`（移除 `lore.mode` 活跃配置）；修正 App Router 内部 403 重写目录为 URL 编码 `app/%5Fforbidden/`，并将 `/authors`、`/desk`、`/inbox` 统一归入 `(editorial)`；全站 CSS 色彩运算强制锁定 `color-mix(in oklab, ...)` 规避低彩度色相归零缺陷。
+4. **`site_settings` 注册表与目录结构同步**：新增 `apps/web/src/config/zone-tokens.ts`（5 色区）与 `prologue.audio_asset_key`（移除 `lore.mode` 活跃配置与退役的 `wander.etching_pool`）；静态指纹产物目录由 `/etchings/*` 升级为 `/plates/*`（5 档红调完整东京塔预烘焙 WebP）；修正 App Router 内部 403 重写目录为 URL 编码 `app/%5Fforbidden/`，并将 `/authors`、`/desk`、`/inbox` 统一归入 `(editorial)`；全站 CSS 色彩运算强制锁定 `color-mix(in oklab, ...)` 规避低彩度色相归零缺陷。
 
 **不在本模块范围**：业务领域规则归 `03`–`09`；离线历史档案清洗管线归 `10`；视觉设计系统与组件归 `02`。
 
@@ -95,8 +95,8 @@ powlshaw/
 │   ├── contracts/                  # 冻结共享契约：Drizzle 类型、Zod Schema、API DTO、cacheTag、CopyOverrideKey
 │   └── db/                         # Drizzle 50 表 Schema、libSQL 客户端工厂、迁移与 FTS5 辅助
 ├── apps/web/
-│   ├── assets/                     # fonts-source/、etchings-raw/、etchings.manifest.json、CREDITS.md
-│   ├── public/                     # 带指纹构建产物：fonts/、etchings/、textures/、brand/、audio/
+│   ├── assets/                     # fonts-source/、tower/（4× 昼夜母版 + tower-plates.manifest.json）、brand/、CREDITS.md
+│   ├── public/                     # 带指纹构建产物：fonts/、plates/、textures/、brand/、audio/
 │   ├── scripts/                    # 资产构建（UI 侧）与运维脚本（Core 侧）
 │   └── src/
 │       ├── app/
@@ -122,7 +122,7 @@ powlshaw/
 ```
 
 - 全链路锁定 **Node 24 LTS**（D25）；废弃旧仓 Hono 代理与 Docker Compose 生产编排（D03、D06）。
-- 对带内容指纹的 `/fonts/*`、`/etchings/*`、`/textures/*`、`/audio/*` 注入 `Cache-Control: public, max-age=31536000, immutable`。
+- 对带内容指纹的 `/fonts/*`、`/plates/*`、`/textures/*`、`/audio/*` 注入 `Cache-Control: public, max-age=31536000, immutable`。
 
 ### R2 云端单一生产架构与区域选型（D06）
 
@@ -144,7 +144,7 @@ powlshaw/
 
 | 所属模块 | 表名（共 50 张） | 外键列与显式 `ON DELETE` 策略 | V6 增量与说明 |
 | --- | --- | --- | --- |
-| 01 平台（8） | `site_settings` | `updated_by_id → users.id` (`SET NULL`) | 增 `prologue.audio_asset_key`、`wander.etching_pool` |
+| 01 平台（8） | `site_settings` | `updated_by_id → users.id` (`SET NULL`) | 增 `prologue.audio_asset_key`（9 项活跃键；退役 `wander.etching_pool`） |
 | 01 平台 | `legacy_redirects` | 无外键 | 含 V6 路径变更 308 规则与旧站 301 |
 | 01 平台 | `auth_rate_limits` | 无外键 | 双层防 DoS 登录限流 |
 | 01 平台 | `action_rate_limits` | 无外键 | 全站 UGC 写接口限流 |
@@ -237,7 +237,7 @@ powlshaw/
 | `'home'` | `'minutes'` | `/home` 排印封面、关键词、近期新作、历年破晓、公告 | 作品发布/下架、揭面、主推活动或公告变更 |
 | `'about'` | `'days'` | `/about` 关于破晓与《破晓旧制》 | `about.charter_md` 更新 |
 | `'search-facets'` | `'minutes'` | `/search`（吸收原 `/archive` 筛选面与计数） | 作品发布/编辑/D22 下架、揭面翻牌 |
-| `'wander'` | `'hours'` | `/wander` 空房间抽取候选池与单色铜版图库 | 作品发布/D22 下架、揭面结算、`wander.etching_pool` 更新 |
+| `'wander'` | `'hours'` | `/wander` 纯文字白立方空房间抽取候选池 | 作品发布/D22 下架、揭面结算 |
 | `'feed'` | `'minutes'` | 全站与分栏 RSS / Atom | 作品发布/D22 下架、公开书评发布 |
 | `'events-index'` | `'hours'` | `/powlshaw` 与 `/events` 循环转轮目录 | 活动创建、状态切换 |
 | `'reviews-index'` | `'minutes'` | `/reviews` 一级评议总览索引 | 新评议轮次开启/评议提交/软删 |
@@ -287,7 +287,6 @@ powlshaw/
 | `migration.frozen_phases` | `Array<"works" \| "reviews">` | `[]` | `10` 已冻结迁移阶段防覆盖锁（`D73` 取消 `"events"` 阶段） |
 | `prologue.epigraph_pool` | `string[]` | 预置 12 句 `「哦，对了，」` 短句池 | `09` 门廊 `/` 随机短句库 |
 | `prologue.audio_asset_key` | `string \| null` | 默认《白鸟过河滩》资源键 | **V6 新增**：`09` 门廊角落隐藏音轨资源键 |
-| `wander.etching_pool` | `Array<{ id, assetPath, caption?, weight? }>` | 预置单色铜版线描清单 | **V6 新增**：`09` 空房间可扩展单色铜版小图库（不写死数量） |
 | `site.copy_overrides` | `Record<string, string>` | `{}` | `01`/`09` 全站文案运行时热覆写（白名单校验） |
 
 ### 5.2–5.7 其余 7 张平台底座表

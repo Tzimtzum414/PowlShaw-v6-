@@ -153,7 +153,6 @@ export interface SiteCopyCatalog {
       readonly drawPoolAll: string;
       readonly drawPoolWorks: string;
       readonly drawPoolReviews: string;
-      readonly drawPoolEtchings: string;
       readonly shuffleRoomAction: string;
       readonly arrangeRoomAction: string;
       readonly addNoteAction: string;
@@ -581,7 +580,6 @@ export interface SiteCopyCatalog {
       readonly copyOverridesHeading: string;
       readonly epigraphPoolHeading: string;
       readonly prologueAudioHeading: string;
-      readonly wanderEtchingPoolHeading: string;
       readonly bulletinsAndCharterHeading: string;
     };
   };
@@ -808,7 +806,6 @@ const SITE_COPY_KEY_SHAPE = {
       drawPoolAll: true,
       drawPoolWorks: true,
       drawPoolReviews: true,
-      drawPoolEtchings: true,
       shuffleRoomAction: true,
       arrangeRoomAction: true,
       addNoteAction: true,
@@ -1236,7 +1233,6 @@ const SITE_COPY_KEY_SHAPE = {
       copyOverridesHeading: true,
       epigraphPoolHeading: true,
       prologueAudioHeading: true,
-      wanderEtchingPoolHeading: true,
       bulletinsAndCharterHeading: true,
     },
   },

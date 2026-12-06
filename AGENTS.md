@@ -60,7 +60,7 @@
 - `apps/web/src/lib/ui/**`（`bookbuilder`、空房间导出与分享、`view-transition` 降级桥接、`custom-highlight` 等纯客户端逻辑）
 - `apps/web/src/config/{site-copy.ts,zone-tokens.ts}`（D67 全站集中文案词典与 D68/D74 5 色区白名单注册表）
 - `apps/web/assets/**`、`apps/web/public/**`
-- `apps/web/scripts/{build-fonts.mjs,etching-process.mjs,build-paper-grain.mjs,verify-tokens-contrast.mjs}`
+- `apps/web/scripts/{build-fonts.mjs,build-tower-plates.mjs,build-paper-grain.mjs,verify-tokens-contrast.mjs}`
 - `docs/handoff/state-ui.md`
 
 ---

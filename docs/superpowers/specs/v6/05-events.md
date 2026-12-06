@@ -46,7 +46,7 @@
 
 ### 3.2 策划人编务台（`/desk/curator` 与 `/desk/curator/[slug]`）
 
-保留正赛与常规活动所需的全部后台能力（归属 `app/(editorial)` 外刊壳层）：活动新建/克隆向导（支持 `parent_event_id` 父子轮次、显隐模式 `public_signed | stage_anonymous`、`blind_release_mode`、活动导语与关键词文本录入、可选创作谈纪要帖 `talkSummaryThreadId` 关联、`emblem_asset_key` 受控枚举、动态赛道含 `'literary'`）、正赛通过票人工确认视图（D09）、盲审一键揭面操作台（含参赛 `curator`/`admin` 盲态利益冲突只读锁）及 `archived` 后非参赛 `admin` 只追加 Errata 勘误入口。（原规则包/BP 词池工作室与双阵营名册/对战组结算台随 `D73` 延后，见 `deferred/lab-deferred.md`。）
+保留正赛与常规活动所需的全部后台能力（归属 `app/(editorial)` 外刊壳层）：活动新建/克隆向导（支持 `parent_event_id` 父子轮次、显隐模式 `public_signed | stage_anonymous`、`blind_release_mode`、活动导语与关键词文本录入、可选创作谈纪要帖 `talkSummaryThreadId` 关联、`emblem_asset_key` 5 档红调东京塔受控枚举 `TOWER_TONE_KEYS`、动态赛道含 `'literary'`）、正赛通过票人工确认视图（D09）、盲审一键揭面操作台（含参赛 `curator`/`admin` 盲态利益冲突只读锁）及 `archived` 后非参赛 `admin` 只追加 Errata 勘误入口。（原规则包/BP 词池工作室与双阵营名册/对战组结算台随 `D73` 延后，见 `deferred/lab-deferred.md`。）
 
 ---
 
@@ -81,6 +81,7 @@
 
 | 表名 | V6 变更列 | 枚举与说明 |
 | --- | --- | --- |
+| `events` | **`emblem_asset_key`** | 对齐 `@powlshaw/contracts` `TOWER_TONE_KEYS` 5 档红调完整倒悬东京塔枚举（`'vermilion'` 正朱砂 \| `'lacquer'` 沉漆红 \| `'mist'` 素绯浅朱 \| `'amber'` 暖丹朱〔夏活/暖色特活〕 \| `'crimson'` 冷绛红〔冬活/冷色特活〕；`NULL` 回退默认正朱砂），取代旧 11 项公版铜版键 |
 | `event_tracks` | **`track_variant`** | `'literary'`（**V6 新增：第 10 届起无科幻/奇幻硬分类默认主赛道**） \| `'fantasy'`（`●` 朱砂，兼容 1–9 届） \| `'scifi'`（`■` 松烟，兼容 1–9 届） \| `'out_of_comp'`（`○` 枯墨，外场） \| `'special'`（`◆` 古铜，活动） |
 
 ---

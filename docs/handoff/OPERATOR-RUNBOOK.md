@@ -212,7 +212,7 @@ Set-Location "e:\Tzimtzum\powlshaw-core"; git rebase main
 ```text
 当前位于 powlshaw-core（feat/core），请启用 ff-develop 与 ff-perf，严格按 @docs/handoff/DS41FLASH-EXECUTION-SPEC.md 的【P3】微任务详单执行：
 1. 拆解 tasks-flash-p3.md，开发 tools/legacy-migration 三阶段离线管线与 import-bundle.ts --phase=works（100% 只读扫描 E:\Tzimtzum\通向无地\破晓相关，跳过第 9 届词频表与 D73 规则/地图表、node-unrar-js GB18030 解包第 4 届 .rar、OOXML 文本框/公式/脚注、外文段 lang、PII 高低危零残留、第 10 届兼容 'literary'、motif_tag=''、网站残骸.xml 重定向与拍平旧评及独存公告入 salon_posts(channel='threads')、literary-clock.json 确定性 workId），并在本地连跑两轮直至 verify-migration.ts 全绿且高危 PII === 0。
-2. 实现门廊（I-04 无 Math.random 与总篇数）、首页（含 detail_html 手风琴与 motif_tag）、空房间候选池（published+revealed 与 wander.etching_pool）、/search 高级筛选（吸收原 /archive AO3 过滤 + motifTag + exclude_author NOT EXISTS 防隐名差值）、GET /api/search（6 公开组 + 1 私有气泡组，无 lore）、GET /api/literary-clock、GET /api/og（宣白月晕 #F9F8F5 + 冷僻字兜底 + 私有素笺）、RSS、Sitemap、文案/音轨/铜版图库/公告 Actions，以及 anthology-normalizer.ts 合订本归一化取稿接口。
+2. 实现门廊（I-04 无 Math.random 与总篇数）、首页（含 detail_html 手风琴与 motif_tag）、空房间纯文字候选池（published+revealed）、/search 高级筛选（吸收原 /archive AO3 过滤 + motifTag + exclude_author NOT EXISTS 防隐名差值）、GET /api/search（6 公开组 + 1 私有气泡组，无 lore）、GET /api/literary-clock、GET /api/og（宣白月晕 #F9F8F5 + 冷僻字兜底 + 私有素笺）、RSS、Sitemap、文案/音轨/公告 Actions，以及 anthology-normalizer.ts 合订本归一化取稿接口。
 3. 构建 ≥ 85 条堆量测试网，跑通 pnpm verify、pnpm build 与 verify-migration.ts 全绿，完成自检后提交并覆写 docs/handoff/relay-flash-to-sol.md。
 ```
 
@@ -237,8 +237,8 @@ Set-Location "e:\Tzimtzum\powlshaw-ui"; git rebase main
 - **Prompt**：
 ```text
 /goal 本地数据库已导入十年破晓真实历史作品与活动骨架（详见 @docs/handoff/state-core.md）。请激活 powlshaw-frontend、modern-web-guidance、refactoring-ui 与 ui-states 技能，按 @docs/handoff/CARBON-EXECUTION-SPEC.md 的【P3】章节执行：
-1. Tier-B 派发 flash 子代理拼装 /desk/admin/copy（全站文案覆写、12 句短句库、门廊音轨、空房间铜版图库管理台）与 /desk/admin/bulletins（公告手风琴与《破晓旧制》编辑台）。
-2. Tier-A 主脑精雕：门廊 /（四案素纸零跳变、EST. 2017、12 句「哦，对了，……」双墨阶 SSR pool[0]+PROLOGUE_EPIGRAPH_INIT_SCRIPT 零空白替换与 240ms 淡入切句、GateFrameButton 双门〔1px 错位双框收拢 + ❖ 旋转 45° 变色〕与飞鸟归位 <ViewTransition>、角落羽毛隐藏音轨《白鸟过河滩》默认音量 0.25–0.3 与 800ms 渐入淡出）；季刊首页 /home（黄金开本 + H-02 槽 + 桌面 >=1024px 条件 10 <ViewTransition>〔禁嵌挂起 Suspense 且设 fit-content 与焦点路由〕、纯净留白无标签文学时钟、近期新作 motif_tag、历年破晓、手风琴公告、S-03 奥付）；空房间 /wander（素铅银灰 4:3 白立方、满 24 块即时提示、抽取池过滤〔全站/作品/评议/铜版〕、四轴正交调节条/窄屏底抽屉 + 桌面选中块边角拖拽直接旋转微柄、房内零出处/底部放置匣跳原文、+ 落字、桌面空白拖拽框选多移与键盘微移、await document.fonts.ready + layoutVerticalCjkText 竖排逐字 PNG 明信片导出 + serializeEmptyRoomJsonCanvas .canvas 导出 + <=2000 字符 #room= 引用式分享复原）；全站检索 /search（吸收 /archive AO3 筛选 + 建书篮）与按平台显示 ⌘K/Ctrl K 检索弹窗；/about 与异常页。
+1. Tier-B 派发 flash 子代理拼装 /desk/admin/copy（全站文案覆写、12 句短句库、门廊音轨管理台）与 /desk/admin/bulletins（公告手风琴与《破晓旧制》编辑台）。
+2. Tier-A 主脑精雕：门廊 /（四案素纸零跳变、EST. 2017、12 句「哦，对了，……」双墨阶 SSR pool[0]+PROLOGUE_EPIGRAPH_INIT_SCRIPT 零空白替换与 240ms 淡入切句、GateFrameButton 双门〔1px 错位双框收拢 + ❖ 旋转 45° 变色〕与飞鸟归位 <ViewTransition>、角落羽毛隐藏音轨《白鸟过河滩》默认音量 0.25–0.3 与 800ms 渐入淡出）；季刊首页 /home（黄金开本 + H-02 槽 + 桌面 >=1024px 条件 10 <ViewTransition>〔禁嵌挂起 Suspense 且设 fit-content 与焦点路由〕、纯净留白无标签文学时钟、近期新作 motif_tag、历年破晓、手风琴公告、S-03 奥付）；空房间 /wander（素铅银灰 4:3 纯文字白立方、满 24 块即时提示、抽取池过滤〔全站/作品/评议〕、四轴正交调节条/窄屏底抽屉 + 桌面选中块边角拖拽直接旋转微柄、房内零出处/底部放置匣跳原文、+ 落字、桌面空白拖拽框选多移与键盘微移、await document.fonts.ready + layoutVerticalCjkText 竖排逐字 PNG 明信片导出 + serializeEmptyRoomJsonCanvas .canvas 导出 + <=2000 字符 #room= 引用式分享复原）；全站检索 /search（吸收 /archive AO3 筛选 + 建书篮）与按平台显示 ⌘K/Ctrl K 检索弹窗；/about 与异常页。
 3. 驱动内置 browser 子代理对真实历史稿件验证四视口（390/1024/1280/1440）零溢出、CLS <= 0.01、PNG 导出与 #room= 往返复原，跑通 pnpm verify 与 pnpm build 后提交并更新 docs/handoff/state-ui.md。
 ```
 

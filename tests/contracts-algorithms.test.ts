@@ -213,19 +213,6 @@ describe("V6 Empty Room #room= reference-only codec (09 §3 R1, D74)", () => {
         pinned: true,
       },
       {
-        id: "b2",
-        kind: "etching_ref",
-        etchingId: "owl",
-        x: 680,
-        y: 140,
-        material: "bare",
-        scale: "note",
-        ink: "muted",
-        orientation: "horizontal",
-        rotation: 0,
-        pinned: false,
-      },
-      {
         id: "b3",
         kind: "user_note",
         text: "风从纸边吹过",
@@ -276,24 +263,41 @@ describe("V6 Empty Room #room= reference-only codec (09 §3 R1, D74)", () => {
     };
     expect(encodeEmptyRoomHash(withDanglingLink)).toEqual({ ok: false, reason: "invalid_state" });
 
-    // Rejects prototype-reserved block ids, traversing etching ids, Bidi override controls, and unprefixed >1994 payloads.
+    // Rejects prototype-reserved block ids, retired etching_ref blocks, Bidi override controls, and unprefixed >1994 payloads.
     const withProtoId: EmptyRoomState = {
       ...sampleState,
-      blocks: [{ ...sampleState.blocks[2]!, id: "__proto__" }],
+      blocks: [{ ...sampleState.blocks[1]!, id: "__proto__" }],
       links: [],
     };
     expect(encodeEmptyRoomHash(withProtoId)).toEqual({ ok: false, reason: "invalid_state" });
 
-    const withBadEtching: EmptyRoomState = {
-      ...sampleState,
-      blocks: [{ ...sampleState.blocks[1]!, kind: "etching_ref", etchingId: ".." }],
+    const withRetiredEtching = {
+      v: 1,
+      showGrid: false,
+      blocks: [
+        {
+          id: "b2",
+          kind: "etching_ref",
+          etchingId: "owl",
+          x: 680,
+          y: 140,
+          material: "bare",
+          scale: "note",
+          ink: "muted",
+          orientation: "horizontal",
+          rotation: 0,
+          pinned: false,
+        },
+      ],
       links: [],
-    };
-    expect(encodeEmptyRoomHash(withBadEtching)).toEqual({ ok: false, reason: "invalid_state" });
+    } as unknown as EmptyRoomState;
+    expect(encodeEmptyRoomHash(withRetiredEtching)).toEqual({ ok: false, reason: "invalid_state" });
+    const retiredHash = `#room=${Buffer.from(JSON.stringify(withRetiredEtching), "utf8").toString("base64url")}`;
+    expect(decodeEmptyRoomHash(retiredHash)).toEqual({ ok: false, reason: "invalid_state" });
 
     const withBidiNote: EmptyRoomState = {
       ...sampleState,
-      blocks: [{ ...sampleState.blocks[2]!, kind: "user_note", text: "正常\u202E反转" }],
+      blocks: [{ ...sampleState.blocks[1]!, kind: "user_note", text: "正常\u202E反转" }],
       links: [],
     };
     expect(encodeEmptyRoomHash(withBidiNote)).toEqual({ ok: false, reason: "invalid_state" });
@@ -315,7 +319,7 @@ describe("V6 Empty Room #room= reference-only codec (09 §3 R1, D74)", () => {
           offsetEnd: 12,
         },
         {
-          ...sampleState.blocks[2]!,
+          ...sampleState.blocks[1]!,
           kind: "user_note",
           text: "第一行\r\n第二行",
         },
@@ -376,12 +380,11 @@ describe("V6 Empty Room #room= reference-only codec (09 §3 R1, D74)", () => {
   it("exports validated Empty Room state to standard JSON Canvas v1.0 (.canvas) with zero attribution leakage (D75)", () => {
     const exported = exportEmptyRoomToJsonCanvas(sampleState, {
       resolvedQuotesByBlockId: { b1: "雪落在旧站台的钟面上。" },
-      etchingLabelsById: { owl: "夜枭" },
     });
     expect(exported.ok).toBe(true);
     if (!exported.ok) return;
 
-    expect(exported.document.nodes).toHaveLength(3);
+    expect(exported.document.nodes).toHaveLength(2);
     expect(exported.document.nodes[0]).toMatchObject({
       id: "b1",
       type: "text",
@@ -389,11 +392,6 @@ describe("V6 Empty Room #room= reference-only codec (09 §3 R1, D74)", () => {
       color: "1",
     });
     expect(exported.document.nodes[1]).toMatchObject({
-      id: "b2",
-      type: "text",
-      text: "[铜版题饰 · 夜枭]",
-    });
-    expect(exported.document.nodes[2]).toMatchObject({
       id: "b3",
       type: "text",
       text: "风从纸边吹过",

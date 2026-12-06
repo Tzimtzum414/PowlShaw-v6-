@@ -7,7 +7,7 @@
 
 ## 1. 目标与范围
 
-本规格定义破晓 V6.0 全站统一的视觉设计系统：三层白名单策展落地机制、「一纸贯通四案可切换素纸 × 夜间温润墨砚」基底色板、分区 `zone-tokens.ts` 4% 印色注册表、`arictia.github.io` 动效按钮与控件分级语言、全开源自托管字体与中文字号清晰度硬规、作品级 `--ws-*` 色彩契约、`58px` 单层轻透顶栏与内书沉浸眉栏，以及全站共享排印组件与零 AI 生成图铜版题饰管线。
+本规格定义破晓 V6.0 全站统一的视觉设计系统：三层白名单策展落地机制、「一纸贯通四案可切换素纸 × 夜间温润墨砚」基底色板、分区 `zone-tokens.ts` 4% 印色注册表、`arictia.github.io` 动效按钮与控件分级语言、全开源自托管字体与中文字号清晰度硬规、作品级 `--ws-*` 色彩契约、`58px` 单层轻透顶栏与内书沉浸眉栏，以及全站共享排印组件与 5 档红调完整倒悬东京塔（`<TowerPlate />`）+ 飞鸟圆印资产管线。
 
 ### 1.1 三层白名单治理落地（彻底废除 V5 §1.1「严禁元素」黑名单）
 
@@ -256,7 +256,7 @@ Tailwind v4 **必须**通过 **`@theme inline`** 映射 `--spacing-*` 与语义�
 
 ---
 
-## 6. 核心共享组件与铜版资产管线
+## 6. 核心共享组件与完整东京塔视觉资产管线
 
 - **`BrandMark`**：沿用单路径阴刻飞鸟圆印 `brand-mark.svg`（实心圆 + 阴刻飞鸟负形，昼夜不反转）+「破晓 PowlShaw」横排字标，顶栏点击回 `/home`，页脚 `Colophon` 保留 `[ 返扉页 ]` 回 `/`。
 - **`CycleWheel`（桌面 `>= 1024px` 正赛/活动左轴吸顶循环转轮）与 `EditionStrip`（`< 1024px` 窄屏横向选届条）**：桌面端 `CycleWheel` 硬锁竖排 `flex-direction: column` + `position: sticky; top: calc(var(--shell-total-h) + 2rem)`，7 阶无遮挡循环窗口（`[-2, -1, 0, +1, +2, +3, +4]`），最新届与首届循环接缝处落 `1px dashed var(--border-hair)` 缝标，焦点节点恒定不动（`<nav><ol>` 列表 `<Link>` + `aria-current="page"` + `↑/↓` 键切换）；`< 1024px` 切换为独立横向可滚动组件 `EditionStrip`（`>= 44px` 触控热区）。
@@ -264,7 +264,7 @@ Tailwind v4 **必须**通过 **`@theme inline`** 映射 `--spacing-*` 与语义�
 - **`ProseFigure`**：正文受控插图；入库经 `sharp` 计算 `media_assets.is_bright`，夜间仅对 `data-bright` 亮图柔化 `brightness(0.88) contrast(0.95)`，支持作者勾选 `data-paperize` 线稿昼夜纸色化。
 - **`Icon`（单色细线图标纪律与 `lucide-react` 强制封装）**：严格禁止彩色系统 Emoji 图标（如彩色锁形、火焰、图钉等）；功能区图标（私密抽屉 `12×12` 锁符、阅读眉栏、书桌工具栏）统一使用 `1.25px–1.5px` 单色矢量线描 SVG（`currentColor`、方头尖角 `square/miter`）；**业务组件严禁直接裸引 `lucide-react` 图标**（因其默认 `2px` 圆头 `round` 违背规格），必须经 `<Icon />` 包装组件统一强制覆写 `strokeWidth={1.35}`、`strokeLinecap="square"`、`strokeLinejoin="miter"`。
 - **`EmptyState`（`refactoring-ui §8.4` 零数据空态原语）**：统一采用居中虚线细框 + 克制宋体说明 + 最多 1 个引导动作，空态下强制隐藏无效筛选与排序条。
-- **单色博物铜版题饰管线与零 AI 生成图红线**：延续 `etching-process.mjs`（`sharp` 局部特写裁切 → `potrace` 矢量化 → `SVGO <= 20 KB` → `<Etching />` `mask-image + currentColor`，禁 `filter: invert`）与 `CREDITS.md` 公版台账（Met CC0 / BHL / Old Book Illustrations，严禁 AI 生成位图混入仓库）；空房间单色线描铜版图库由 `site_settings['wander.etching_pool']` 动态扩展，不写死枚数上限。
+- **全站视觉收束（5 档红调完整倒悬东京塔 + 飞鸟圆印 + 纯排印，零 AI 图红线）**：全站彻底退役原 16 枚公版博物/天文铜版矢量化（移除 `etching-process.mjs`、`<Etching />` 与 `wander.etching_pool`），统一由 `apps/web/scripts/build-tower-plates.mjs` 基于破晓自有 4× 透明无损 3D 昼/夜母版离线预烘焙 5 档同源红系完整轮廓（`@powlshaw/contracts` `TOWER_TONE_KEYS`：`vermilion` 正朱砂〔`/home`、`/powlshaw`〕、`lacquer` 沉漆红〔`/reading`、`/search`〕、`mist` 素绯浅朱〔`/salon` 青瓷区、`404/403`〕、`amber` 暖丹朱〔`/events` 夏活/暖色特活〕、`crimson` 冷绛红〔`/events` 冬活/冷色特活〕），零裁切零羽化模糊、两段 Lanczos3 + 边缘微锐化，输出带内容指纹的 `1x/2x/3x` 昼夜双版 `/plates/tower/tones/*.webp`（经 `next.config.ts` 命中 `/plates/*` 一年 `immutable` 缓存）；前端统一由 `<TowerPlate />`（`.ps-mode-day` / `.ps-mode-night` 零 JS 闪切、禁 `filter: invert`）渲染，其余版面回归飞鸟圆印与纯排印，严守 `CREDITS.md` 零 AI 生成图红线。
 - **三仪式动效、`<ViewTransition>`、单例悬停预览卡与三大高危组件样张先行（`D75`）**：保留盖印（`320ms`）、揭面（`480ms`）与扉页「飞鸟归位」（`360–380ms`，优先 Next.js 16.4 / React 19.3 官方 `<ViewTransition>` + `<Link transitionTypes={['bird-return']}>`，降级以 `Promise + useLayoutEffect(pathname)` 桥接且严禁隐藏 DOM 持有同名 `view-transition-name`；原「翻牌 `240ms/位`」随 D73 延后）；首页封面巨数 `10` 至正赛左轴 `CycleWheel` 焦点 `10` 允许在**桌面 `>= 1024px` 且非 `prefers-reduced-motion`** 下条件挂载同名 `view-transition-name` 实现平滑归位——**硬性约束**：① 源端与目标端共享节点均必须位于同步静态壳层，严禁包裹在未决挂起的 `<Suspense>` 内部（防与 fallback 骨架错配导致 morph 失效）；② 共享文本节点须声明 `width: fit-content` 防宽高比拉伸变形，且知悉浏览器后退不携带 `transitionTypes` 时的默认回退；③ 过渡 `finished` 后必须显式将无障碍焦点路由至目标页主标题（`tabindex="-1"`）防焦点悬空；④ 窄屏卸载 `CycleWheel` 时零隐藏 DOM，样张验收出现重影即静默降级直切。`06`/`08` 桌面单层悬停作品预览卡统一采用**全局单例浮层**（`@supports` CSS Anchor Positioning 渐进增强 + 视口边缘翻转，绑定 `aria-describedby` 且严禁悬停/聚焦时移走当前键盘焦点，遵守 WCAG 3.2.1）。`prefers-reduced-motion: reduce` 下全部瞬时呈现。三大高危前端组件（`CycleWheel`+`EditionStrip`、`SilkLayer` 纯文档流 `<svg>` 缓存相对坐标 + `ResizeObserver` `120ms` 防抖、空房间 Canvas 2D 竖排 CJK 标点渲染）均须在 P1-UI 定调样张页先行隔离打样验收。
 
 ---
