@@ -34,19 +34,7 @@ export const events = sqliteTable(
     writingDeadlineAt: text("writing_deadline_at"),
     reviewDeadlineAt: text("review_deadline_at"),
     emblemAssetKey: text("emblem_asset_key", {
-      enum: [
-        "armillary",
-        "fern-moon",
-        "orrery",
-        "owl",
-        "compass",
-        "reserve-shiqing",
-        "reserve-tenghuang",
-        "reserve-tuorong",
-        "reserve-canglv",
-        "reserve-jiangzi",
-        "reserve-zheshi",
-      ],
+      enum: ["vermilion", "lacquer", "mist", "amber", "crimson"],
     }),
     accentKey: text("accent_key", {
       enum: ["shiqing", "tenghuang", "tuorong", "canglv", "jiangzi", "zheshi"],

@@ -176,6 +176,6 @@ export default proxy;
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|_vercel|fonts|etchings|textures|brand|favicon.ico|robots.txt|sitemap.xml).*)",
+    "/((?!_next/static|_next/image|_vercel|fonts|plates|textures|brand|favicon.ico|robots.txt|sitemap.xml).*)",
   ],
 };
