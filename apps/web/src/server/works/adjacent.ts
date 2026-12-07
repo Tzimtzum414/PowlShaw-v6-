@@ -353,7 +353,9 @@ async function loadEventWorks(
            WHERE es.event_id = ?`,
     args: [eventId],
   });
-  return result.rows.map(toWorkRow).filter((work) => audienceCanSee(work, viewer));
+  return result.rows
+    .map(toWorkRow)
+    .filter((work) => isPublicWorkSlug(work.slug) && audienceCanSee(work, viewer));
 }
 
 async function loadAudienceWorks(

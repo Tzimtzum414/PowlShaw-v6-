@@ -9,10 +9,11 @@
  * `asPublished` in `adjacent.ts`); every other projector rule (reveal state,
  * credit consistency, mark visibility) still applies.
  *
- * D75: `rawCustomCssSource` is only ever returned to an explicit work author
- * (a credit whose `authors.claimed_by_user_id === viewer.id`) whose work is
- * published, revealed and has `typography_config_json.shareCustomCssSource ===
- * true`. Guests, readers and non-shared authors get `null`.
+ * D75: `rawCustomCssSource` follows the shared public gate: the work is
+ * published, every credit is revealed (signed byline), and the author explicitly
+ * set `typography_config_json.shareCustomCssSource === true`. Every reader of
+ * such a work may open the read-only source drawer; blind, unpublished,
+ * unrevealed or non-opted-in works always get `null`.
  */
 import {
   toPublicCommentDto,
@@ -419,11 +420,6 @@ async function loadCommentThreads(
   });
 }
 
-function viewerIsAuthor(credits: readonly WorkCredit[], viewer: WorksViewer | null): boolean {
-  if (!isActiveViewer(viewer)) return false;
-  return credits.some((entry) => entry.author.claimed_by_user_id === viewer.id);
-}
-
 /**
  * Load the public reading view. Returns `null` for every audience it must not
  * serve (draft, pending review, sealed, members-only to a guest, ULID or
@@ -446,9 +442,10 @@ export async function loadWorkReadingView(
   const credits = await loadWorkCredits(client, work.id);
   const bylines: PublicWorkBylinesDto = safeBylines(work, credits);
   const typography = readTypography(work.typography_config_json);
-  const rawCustomCssSource = viewerIsAuthor(credits, viewer)
-    ? toPublicCustomCssSource(work, bylines)
-    : null;
+  // D75: the shared gate already requires `published` + revealed signed
+  // bylines + the author's explicit opt-in; every reader of a revealed work may
+  // therefore open the read-only source drawer.
+  const rawCustomCssSource = toPublicCustomCssSource(work, bylines);
   const chapter = await loadToc(client, work, options.chapterSlug, viewer);
   const [backlinks, adjacentNavigation, markSummary, comments] = await Promise.all([
     computeBacklinks(client, { work, viewerMember: viewer }),

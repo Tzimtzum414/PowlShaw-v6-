@@ -130,12 +130,11 @@ function workDescription(work: WorkRow): string {
   return truncate(plainText(work.content_html).trim(), FEED_EXCERPT_CHARS);
 }
 
-function bylineLabel(work: WorkRow, credits: Parameters<typeof toPublicWorkBylinesDto>[1]): string {
-  const bylines = credits.length === 0 ? null : toPublicWorkBylinesDto(work, credits);
-  if (bylines === null || bylines.kind === "anonymous") return ANONYMOUS_AUTHOR_LABEL;
-  return bylines.authors.map((author) => author.displayName).join("、");
-}
-
+/**
+ * Public projections share one byline decision (`toPublicWorkBylinesDto`):
+ * a work with an unresolved/anonymous-but-unlabelable credit is not serialized
+ * anywhere, while a resolved anonymous byline is labelled `匿名`.
+ */
 async function itemsForWorks(
   client: LibsqlClient,
   works: readonly WorkRow[],
@@ -144,13 +143,23 @@ async function itemsForWorks(
     client,
     works.map((work) => work.id),
   );
-  return works.map((work) => ({
-    title: work.title,
-    link: `/works/${work.slug}`,
-    description: workDescription(work),
-    pubDate: work.initial_published_at ?? work.content_updated_at,
-    authorLabel: bylineLabel(work, creditsByWork.get(work.id) ?? []),
-  }));
+  const items: FeedItemInput[] = [];
+  for (const work of works) {
+    const credits = creditsByWork.get(work.id) ?? [];
+    const bylines = credits.length === 0 ? null : toPublicWorkBylinesDto(work, credits);
+    if (bylines === null) continue;
+    items.push({
+      title: work.title,
+      link: `/works/${work.slug}`,
+      description: workDescription(work),
+      pubDate: work.initial_published_at ?? work.content_updated_at,
+      authorLabel:
+        bylines.kind === "anonymous"
+          ? ANONYMOUS_AUTHOR_LABEL
+          : bylines.authors.map((author) => author.displayName).join("、"),
+    });
+  }
+  return items;
 }
 
 async function loadPublishedWorks(

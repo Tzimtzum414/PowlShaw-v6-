@@ -112,10 +112,30 @@ export async function narrowWorkDependentsInTransaction(
   });
   await appendClockExclusions(tx, actorId, workIds, nowIso);
 
+  // Credited pens, bound reviewers and public readers are enumerated for direct
+  // invalidation. The queue enforces a hard bound; `takeDownWork`/`identity`
+  // route overflow tags through the durable bulk sidecar instead of rejecting
+  // the write, so a popular work never rolls back its own takedown.
   const labels = await tx.execute({
     sql: `${AFFECTED_WORKS}
           SELECT a.slug, NULL AS event_id FROM work_authors wa JOIN authors a ON a.id = wa.author_id
            WHERE wa.work_id IN (${WORK_IDS})
+          UNION
+          SELECT judge_author.slug, NULL AS event_id
+            FROM event_submissions submission
+            JOIN affected_works affected ON affected.id = submission.work_id
+            JOIN reviews review ON review.submission_id = submission.id
+            JOIN event_judges judge ON judge.id = review.judge_id
+            JOIN authors judge_author ON judge_author.id = judge.author_id
+           WHERE review.deleted_at IS NULL
+          UNION
+          SELECT reader_author.slug, NULL AS event_id
+            FROM work_marks mark
+            JOIN affected_works affected ON affected.id = mark.target_id
+            JOIN authors reader_author ON reader_author.id = mark.author_id
+           WHERE mark.target_type = 'work'
+             AND mark.is_public = 1
+             AND mark.read_status IN ('wish', 'reading', 'done')
           UNION
           SELECT e.slug, e.id AS event_id FROM event_submissions es JOIN events e ON e.id = es.event_id
            WHERE es.work_id IN (${WORK_IDS})`,

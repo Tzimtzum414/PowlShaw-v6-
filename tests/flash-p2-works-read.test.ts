@@ -458,7 +458,7 @@ describe("P2 works read — loadWorkReadingView", () => {
     expect(await loadView(client, "read-public", suspended)).not.toBeNull();
   });
 
-  it("returns the compiled CSS but keeps raw source private for guests and non-authors", async () => {
+  it("returns the compiled CSS and the opted-in raw source to every public reader", async () => {
     const client = handle.client;
     const owner = await seedMember(client);
     const other = await seedMember(client);
@@ -472,7 +472,7 @@ describe("P2 works read — loadWorkReadingView", () => {
     });
 
     const guest = requireView(await loadView(client, "read-css"));
-    expect(guest.rawCustomCssSource).toBeNull();
+    expect(guest.rawCustomCssSource).toBe(rawCss);
     expect(guest.compiledScopedCss).toBe(
       ".work-skin-canvas{overflow:clip;contain:layout paint}.work-skin-canvas .ws-compiled{}",
     );
@@ -480,10 +480,10 @@ describe("P2 works read — loadWorkReadingView", () => {
     const nonAuthor = requireView(
       await loadView(client, "read-css", { id: other.userId, status: "active" }),
     );
-    expect(nonAuthor.rawCustomCssSource).toBeNull();
+    expect(nonAuthor.rawCustomCssSource).toBe(rawCss);
   });
 
-  it("returns raw custom CSS to the explicit author only when the share flag is true", async () => {
+  it("returns raw custom CSS to readers only when the share flag is true", async () => {
     const client = handle.client;
     const owner = await seedMember(client);
     const rawCss = ":root{--ink:#000}";
@@ -498,6 +498,8 @@ describe("P2 works read — loadWorkReadingView", () => {
       await loadView(client, "read-css", { id: owner.userId, status: "active" }),
     );
     expect(authorView.rawCustomCssSource).toBe(rawCss);
+    const guestView = requireView(await loadView(client, "read-css"));
+    expect(guestView.rawCustomCssSource).toBe(rawCss);
 
     await seedSignedWork(client, {
       slug: "read-css-no-share",
@@ -513,6 +515,36 @@ describe("P2 works read — loadWorkReadingView", () => {
     expect(noShare.rawCustomCssSource).toBeNull();
     expect(noShare.compiledScopedCss).not.toContain("NO_SHARE_COMPILED_MARKER");
     expect(noShare.compiledScopedCss).not.toContain("/*");
+  });
+
+  it("never returns raw CSS before reveal or outside published visibility", async () => {
+    const client = handle.client;
+    const owner = await seedMember(client);
+    const reader = await seedMember(client);
+    const rawCss = ":root{--secret:#111}";
+    await seedSignedWork(client, {
+      slug: "read-css-unrevealed",
+      authorId: owner.authorId,
+      revealed: 0,
+      stageAliasCode: "st-1",
+      rawCustomCss: rawCss,
+      typographyConfigJson: JSON.stringify({ shareCustomCssSource: true }),
+    });
+    expect(
+      requireView(await loadView(client, "read-css-unrevealed")).rawCustomCssSource,
+    ).toBeNull();
+
+    await seedSignedWork(client, {
+      slug: "read-css-members",
+      authorId: owner.authorId,
+      visibility: "members_only",
+      rawCustomCss: rawCss,
+      typographyConfigJson: JSON.stringify({ shareCustomCssSource: true }),
+    });
+    const memberView = requireView(
+      await loadView(client, "read-css-members", { id: reader.userId, status: "active" }),
+    );
+    expect(memberView.rawCustomCssSource).toBeNull();
   });
 
   it("strips leaked author notes from legacy compiled CSS for every visitor audience", async () => {
@@ -538,7 +570,7 @@ describe("P2 works read — loadWorkReadingView", () => {
       expect(view.compiledScopedCss).toContain(".work-skin-canvas .ws-hero");
       expect(view.compiledScopedCss).toContain("color:red");
       expect(view.compiledScopedCss).toContain("background:blue");
-      expect(view.rawCustomCssSource).toBeNull();
+      expect(view.rawCustomCssSource).toBe(rawCss);
     }
 
     const authorView = requireView(

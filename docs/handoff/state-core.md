@@ -1,14 +1,18 @@
-# Core：P2 本地复核完成，未封板
+# Core：P2 定向收束，未封板
 
-- `feat/core`：Flash 返修 `9434f49c2e80bdd134fac8f722420492e73a0897`，复核基线 `695e23d`；Sol 点修 `f2e2a8ef9c3213236c45a1c5adbea6028484c632`（D22）、`86d3ba1255d413f5e0c1613d792c1aa58e13c788`（D75，最新代码）。未合并、推送或部署。
-- 锁定用例及夹具相对 `3a65c45c00765ee25db7864e0f18b7beb401e33d` 零差异；`pnpm verify` 34 文件／919 例、5 迁移／50 表、FTS5 正常、0 FK 违规，`pnpm build`（Next 16.4.6／Turbopack 与 CSP）通过。账号停用和 CSS 编译→读取另做了隔离正向检查。
-- `ff-review` 规格／架构与状态／可靠性两路复核，所审 Core 路径未确认 P0。发布／撤回事务登记及 D75 本地返修已核验；缓存仅验证应用层复派发，不是共享缓存确认。放行条件与责任归属见 [P2 未结单](./sol-rework-ticket.md)。
+- `feat/core`：本轮从 `c87b492` 开始。前次 P2 返修 `9434f49c2e80bdd134fac8f722420492e73a0897`、D22 `f2e2a8ef9c3213236c45a1c5adbea6028484c632`、D75 `86d3ba1255d413f5e0c1613d792c1aa58e13c788` 均保留。
+- 独立锁 `64cae750510dafe565c12155fe963f0ae3296f69`：[16 条本地防御回归](../../tests/sol-redteam/p2.defensive.test.ts)修前 12 过／4 红，修后全绿；新锁及 [历史 P2 用例](../../tests/sol-redteam/p2.redteam.test.ts)／夹具相对各自锁（历史 `3a65c45c00765ee25db7864e0f18b7beb401e33d`）均零差异。并行的 P3 锁 `e97b40e` 仅新增 P3 用例／夹具。
+- P2 点修留在工作树：限制严格隔离合署在未全揭面时进入主页；D22 把已转成员可见的作品评议移出公开评议专栏并登记受影响的评议者／阅读者笔名标签；卷内邻篇拒绝非标准 slug。接口签名、表、冻结契约与 UI 不变。
+- P2 定向 144／144；按 P2 锁时的清单运行 46 文件／1,124 例全过。最新同快照双门禁通过（`HEAD e97b40e` 加两阶段本地改动，源码／测试指纹前后均为 `b43edf46a62e0a975679aa281cd752fc1abde63b`）：`pnpm verify` 47 文件／1,136 例，5 迁移／50 表／FTS5 正常／0 FK 违规；`pnpm build` Next 16.4.6／Turbopack＋CSP 退出 0，无构建警告。并行 P3 修改期间的失败不再是该快照的阻塞项。
+- `ff-review` 规格／架构：三处点修及两套 P2 锁不越界；保留纯 `public_grouped` 合署的既有匿名卡片。合署主页热缓存与 RSS 等公开投影仍需统一验收。
+- `ff-review` 状态／安全／可靠性：本轮 Core diff 未确认 P0；两项 P1 未闭环：D22 高扇出可能使待失效队列超限并整体回滚；普通写路径的可见性变更未统一失效评议者／读者主页。
+- 双门禁绿不等于可封板。实际 UI、共享缓存确认及 13 平面真实消费者未联验；继续依 [P2 返工单](./sol-rework-ticket.md) 分流。未提交封板，也未合并、推送或部署。
 
 ## Core 接口指针
 
 | 用途 | 接口与边界 |
 | --- | --- |
-| 阅读与预览 | [loadWorkReadingView](../../apps/web/src/server/works/reading.ts#L432)、[loadWorkPreview](../../apps/web/src/server/works/preview.ts#L47)、`GET /api/works/[slug]/preview`：按稳定 slug 与权限取 DTO 或 `null`。[D75 读闸](../../apps/web/src/lib/server/workskin-sandbox.ts#L1065)拒绝不合规产物，不改变原始 CSS 分享门控；合规样式前置画布约束。[编译](../../apps/web/src/lib/server/workskin-sandbox.ts#L1092)剥离不支持的规则／声明，并复验输出。 |
+| 阅读、邻篇与预览 | [loadWorkReadingView](../../apps/web/src/server/works/reading.ts#L432)、[卷内邻篇候选](../../apps/web/src/server/works/adjacent.ts#L344-L359)、[loadWorkPreview](../../apps/web/src/server/works/preview.ts#L47)、`GET /api/works/[slug]/preview`：按稳定 slug 与权限取视图。盲审邻篇保留摘要排序，预览不下发源码。[D75 装帧读闸](../../apps/web/src/lib/server/workskin-sandbox.ts#L1065)拒绝不合规产物，不改变原始 CSS 分享门控。 |
 | 阅读器私有状态 | [loadPrivateWorkViewerState](../../apps/web/src/server/works/viewer-state.ts#L117)、`GET /api/private/work-state/[slug]`：私有、不缓存；气泡数组目前为空。不得混入共享缓存。 |
 | 笔名与认领 | [loadAuthorProfile](../../apps/web/src/server/auth/author-profile.ts#L218)、`GET /api/private/author-ownership/[slug]`、`GET/POST /api/desk/claims`、`POST /api/admin/claims/[id]`：公开 DTO 与所有权分离，实际作者页缓存失效待联验。 |
 | 编辑／发布／撤回 | [saveWorkDraft](../../apps/web/src/server/works/drafts.ts#L199)、[publishWork](../../apps/web/src/server/works/publish.ts#L700)、[withdrawWork](../../apps/web/src/server/works/withdraw.ts#L157)、`POST /api/desk/works/[id]/{draft,publish,withdraw}`：发布／撤回同事务登记缓存标签；容量或持久化失败回滚并返回私有 `503`。 |
@@ -29,3 +33,9 @@
 - 双视角 `ff-review` 已完成；工作树双门禁：`pnpm verify` 48 文件／1,137 用例通过（包含并行 P2），5 个迁移、50 张表、FTS5／完整性通过、0 个 FK 违规；`pnpm build` 的 Turbopack／CSP 通过，OG 字体进入部署文件追踪。
 - 复跑：`POWLSHAW_DB_URL` 指向已迁移的独立临时库，`POWLSHAW_LOCAL_STORAGE_DIR` 指向临时媒体目录，不设置 Turso／R2 远端变量。执行两次 `node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --phase=works --bundle=.local-data/migration-bundle-v2 --json`，再用 `node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle=.local-data/migration-bundle-v2 --json` 复核。
 - 不等于发布验收：`/wander` 本阶段只验收公开且已揭面作品摘句；评议金句及公开许可共读片段等待 P4／P5 来源与授权接入。OG `?v` 消费及旧 CDN 缓存撤销须联验；本地 `no-store` 只证实源站响应，不代表缓存中的旧公开产物已失效。核验器的通用 manifest 完整性仍待增强；P2 未结项保留原[返工单](sol-rework-ticket.md)。
+
+## P2 返工单 Core 清零（2026-12-08）
+
+- 按[返工单](sol-rework-ticket.md)第 1、3、4、5、7、8、9、10、11、12 条完成 Core 修复；用户明确要求不动 UI，第 2、6 条及第 7 条 UI 壳层保持原状。
+- 新增 `apps/web/src/server/events/reveal.ts`（揭面事务重查作品可见性）、`cache.pending_tags_settled` 崩溃重放（外部 `revalidate` 在写事务外执行）与 `cache.pending_tags_bulk` 高扇出持久溢出（按 500 标签分块；队列满时先原子移出既有笔名标签，若仍无位则整批停入 sidecar，提升时优先非笔名标签）；`loadAuthorProfile` 额外按未过滤的作品 slug 登记 `work:` 依赖，D22 的读者／评议者笔名标签在超过上限时转入 `cache.pending_tags_bulk` 分批排空；发布路由对任何既有作品编辑强制 `expectedVersion`。
+- 本地门禁：`pnpm verify` 49 文件 / 1,144 用例通过，`pnpm build` 通过；`tests/sol-redteam/**`、冻结契约、迁移、UI 未改。未验证真实 Turso／Fluid 多实例、云缓存平台回执、workflow secrets、生产旧 CSS 盘点与 UI 真消费者——不构成发布封板。

@@ -106,6 +106,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         requestedFailed,
         revalidated: result.revalidated,
         remaining: result.remaining,
+        bulkRemaining: result.bulkRemaining,
         conflicts: result.conflicts,
         corrupt: result.corrupt,
         batches: result.batches,

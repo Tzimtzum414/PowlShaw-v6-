@@ -24,13 +24,25 @@ export const PENDING_TAGS_GEN_KEY = "cache.pending_tags_gen";
 export const PENDING_TAGS_DISPATCHED_KEY = "cache.pending_tags_dispatched";
 export const PENDING_TAGS_CORRUPT_KEY = "cache.pending_tags_corrupt";
 /**
- * A dispatched tag is only removed after a later drain dispatches the same
- * generation again. Next.js exposes no shared-cache acknowledgement, so this is
- * a best-effort corroboration, not proof that the shared cache was purged: a
- * crash between the confirming commit and the platform's post-response flush
- * can still lose the expiry. Deployments that need a hard guarantee must add an
- * external purge acknowledgement.
+ * Durable overflow for high-fanout D22 fan-out (a popular work with thousands of
+ * public readers/reviewers). Author tags that do not fit under
+ * `PENDING_TAGS_HARD_LIMIT` land here instead of rejecting the takedown; each
+ * drain promotes a bounded batch back into the main queue, so every tag is
+ * eventually revalidated without truncation.
  */
+export const PENDING_TAGS_BULK_KEY = "cache.pending_tags_bulk";
+const PENDING_TAGS_BULK_CHUNK_PREFIX = "cache.pending_tags_bulk:chunk:";
+const PENDING_TAGS_BULK_CHUNK_SIZE = 500;
+/**
+ * Confirmed generations move here instead of vanishing. The next drain replays
+ * each settled generation once, so a crash between the confirming commit and
+ * Next.js's post-response platform flush is repaired by the following cron tick
+ * instead of losing the expiry forever. A platform-side acknowledgement is
+ * still unavailable without a custom cache handler, so the bound is "the next
+ * successful drain", not an immediate receipt.
+ */
+export const PENDING_TAGS_SETTLED_KEY = "cache.pending_tags_settled";
+const MAX_SETTLED_GENERATIONS = 8;
 export const PENDING_TAGS_CONFIRM_DELAY_MS = 30_000;
 /** One drain batch / soft queue size. The queue is never truncated to this. */
 export const MAX_PENDING_TAGS = 500;
@@ -338,12 +350,221 @@ export async function mergePendingTagsInTransaction(
   };
 }
 
+function normalizeTags2(raw: unknown): CacheTag[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return normalizeTags(parsed.filter((tag): tag is string => typeof tag === "string"));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Reads the overflow sidecar. Large fan-outs are chunked so one Turso row can
+ * never approach the SQLite/libSQL row-size ceiling; the legacy single key is
+ * still read so a deploy does not lose an in-flight overflow.
+ */
+export async function loadOverflowPendingTags(client: SqlExecutor): Promise<CacheTag[]> {
+  const result = await client.execute({
+    sql: "SELECT key, value_json FROM site_settings WHERE key = ? OR key LIKE ? ORDER BY key",
+    args: [PENDING_TAGS_BULK_KEY, `${PENDING_TAGS_BULK_CHUNK_PREFIX}%`],
+  });
+  const tags: CacheTag[] = [];
+  for (const row of result.rows) {
+    tags.push(...normalizeTags2(row["value_json"]));
+  }
+  return normalizeTags(tags);
+}
+
+async function writeBulk(
+  executor: SqlExecutor,
+  tags: readonly CacheTag[],
+  nowIso: string,
+): Promise<void> {
+  const unique = Array.from(new Set(tags));
+  const chunks: CacheTag[][] = [];
+  for (let index = 0; index < unique.length; index += PENDING_TAGS_BULK_CHUNK_SIZE) {
+    chunks.push(unique.slice(index, index + PENDING_TAGS_BULK_CHUNK_SIZE));
+  }
+  const keys = chunks.map(
+    (_, index) => `${PENDING_TAGS_BULK_CHUNK_PREFIX}${String(index).padStart(4, "0")}`,
+  );
+  for (let index = 0; index < chunks.length; index += 1) {
+    const key = keys[index];
+    const chunk = chunks[index];
+    if (key === undefined || chunk === undefined) continue;
+    await executor.execute({
+      sql: `INSERT INTO site_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      args: [key, JSON.stringify(chunk), nowIso],
+    });
+  }
+  if (keys.length === 0) {
+    await executor.execute({
+      sql: "DELETE FROM site_settings WHERE key = ? OR key LIKE ?",
+      args: [PENDING_TAGS_BULK_KEY, `${PENDING_TAGS_BULK_CHUNK_PREFIX}%`],
+    });
+    return;
+  }
+  const placeholders = keys.map(() => "?").join(", ");
+  await executor.execute({
+    sql: `DELETE FROM site_settings
+           WHERE (key = ? OR key LIKE ?) AND key NOT IN (${placeholders})`,
+    args: [PENDING_TAGS_BULK_KEY, `${PENDING_TAGS_BULK_CHUNK_PREFIX}%`, ...keys],
+  });
+}
+
+/**
+ * D22 variant: keeps the queue under the hard limit by moving excess `author:`
+ * tags to the durable bulk sidecar in the same transaction. Credited authors,
+ * events and every non-author tag always enter the main queue first.
+ */
+export async function mergePendingTagsWithOverflowInTransaction(
+  tx: SqlExecutor,
+  tags: readonly string[],
+  now = new Date(),
+): Promise<PendingTagsMerge> {
+  const accepted = normalizeTags(tags);
+  let state = await readState(tx);
+  if (state.corrupt) return mergePendingTagsInTransaction(tx, accepted, now);
+  let existing = new Set(state.tags);
+  let room = Math.max(0, PENDING_TAGS_HARD_LIMIT - state.tags.length);
+  const newNonAuthor = accepted.filter(
+    (tag) => !existing.has(tag) && !tag.startsWith("author:"),
+  ).length;
+
+  // A popular work can leave the queue full of author tags. Make room for the
+  // operation's own non-author tags (work/event/review/salon) by moving the
+  // oldest queued author tags into the durable bulk sidecar in the same tx.
+  // A takedown must never roll back because a previous takedown had many
+  // readers.
+  if (newNonAuthor > room) {
+    const deficit = newNonAuthor - room;
+    const evicted = state.tags.filter((tag) => tag.startsWith("author:")).slice(0, deficit);
+    if (evicted.length < deficit) {
+      // The queue is full of non-author tags. Park this operation's tags in the
+      // durable sidecar instead of rolling the takedown back; the next drain
+      // promotes non-author tags first.
+      const merge = await mergePendingTagsInTransaction(tx, [], now);
+      const bulk = await loadOverflowPendingTags(tx);
+      await writeBulk(tx, [...bulk, ...accepted], now.toISOString());
+      return { ...merge, requested: accepted };
+    }
+    const evictedSet = new Set(evicted);
+    const bulk = await loadOverflowPendingTags(tx);
+    await writeBulk(tx, [...bulk, ...evicted], now.toISOString());
+    await writeState(
+      tx,
+      state.tags.filter((tag) => !evictedSet.has(tag)),
+      state.registrations,
+      state.dispatched,
+      now.toISOString(),
+    );
+    state = await readState(tx);
+    existing = new Set(state.tags);
+    room = Math.max(0, PENDING_TAGS_HARD_LIMIT - state.tags.length);
+  }
+
+  // Reserve queue slots for the operation's non-author tags first, then admit
+  // as many new author tags as still fit.
+  let authorSlots = Math.max(0, room - newNonAuthor);
+  const keep: CacheTag[] = [];
+  const overflow: CacheTag[] = [];
+  for (const tag of accepted) {
+    const isNew = !existing.has(tag);
+    if (!tag.startsWith("author:")) {
+      keep.push(tag);
+      continue;
+    }
+    if (isNew && authorSlots === 0) {
+      overflow.push(tag);
+      continue;
+    }
+    keep.push(tag);
+    if (isNew) authorSlots -= 1;
+  }
+  if (overflow.length === 0) return mergePendingTagsInTransaction(tx, accepted, now);
+  const merge = await mergePendingTagsInTransaction(tx, keep, now);
+  const bulk = await loadOverflowPendingTags(tx);
+  await writeBulk(tx, [...bulk, ...overflow], now.toISOString());
+  return { ...merge, requested: accepted };
+}
+
 export async function mergePendingTags(
   client: LibsqlClient,
   tags: readonly string[],
   now = new Date(),
 ): Promise<PendingTagsMerge> {
   return withWriteRetry(client, (tx) => mergePendingTagsInTransaction(tx, tags, now));
+}
+
+interface SettledGeneration {
+  readonly generation: string;
+  readonly tags: CacheTag[];
+  readonly settledAt: string;
+  replayed: boolean;
+}
+
+function parseSettled(raw: unknown): SettledGeneration[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const entries: SettledGeneration[] = [];
+    for (const value of parsed) {
+      if (value === null || typeof value !== "object") continue;
+      const record = value as Record<string, unknown>;
+      if (typeof record.generation !== "string" || typeof record.settledAt !== "string") continue;
+      if (!Array.isArray(record.tags)) continue;
+      const tags = normalizeTags(
+        record.tags.filter((tag): tag is string => typeof tag === "string"),
+      );
+      if (tags.length === 0) continue;
+      entries.push({
+        generation: record.generation,
+        tags,
+        settledAt: record.settledAt,
+        replayed: record.replayed === true,
+      });
+    }
+    return compactSettled(entries);
+  } catch {
+    return [];
+  }
+}
+
+async function readSetting(executor: SqlExecutor, key: string): Promise<unknown> {
+  const result = await executor.execute({
+    sql: "SELECT value_json FROM site_settings WHERE key = ? LIMIT 1",
+    args: [key],
+  });
+  return result.rows[0]?.["value_json"] ?? null;
+}
+
+function compactSettled(entries: readonly SettledGeneration[]): SettledGeneration[] {
+  const kept = [...entries];
+  while (kept.length > MAX_SETTLED_GENERATIONS) {
+    const replayedIndex = kept.findIndex((entry) => entry.replayed);
+    if (replayedIndex >= 0) kept.splice(replayedIndex, 1);
+    else kept.shift();
+  }
+  return kept;
+}
+
+async function writeSettled(
+  executor: SqlExecutor,
+  entries: readonly SettledGeneration[],
+  nowIso: string,
+): Promise<void> {
+  await executor.execute({
+    sql: `INSERT INTO site_settings (key, value_json, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [PENDING_TAGS_SETTLED_KEY, JSON.stringify(compactSettled(entries)), nowIso],
+  });
 }
 
 export interface DrainResult {
@@ -361,6 +582,8 @@ export interface DrainResult {
   deferred: CacheTag[];
   /** Tags whose revalidation callback threw in this drain. */
   failed: CacheTag[];
+  /** Durable high-fanout overflow still waiting for promotion (count). */
+  bulkRemaining: number;
 }
 
 interface DrainAttempt {
@@ -384,6 +607,16 @@ async function applyDrainBatch(
     const clearedSet = new Set(cleared);
     const remaining = fresh.tags.filter((tag) => !clearedSet.has(tag));
     await writeState(tx, remaining, fresh.registrations, dispatched, nowIso);
+    if (cleared.length > 0) {
+      const settled = parseSettled(await readSetting(tx, PENDING_TAGS_SETTLED_KEY));
+      settled.push({
+        generation: randomUUID(),
+        tags: cleared,
+        settledAt: nowIso,
+        replayed: false,
+      });
+      await writeSettled(tx, settled, nowIso);
+    }
     return { applied: true, cleared };
   });
 }
@@ -424,7 +657,60 @@ export async function drainPendingTags(
     dispatched: [...new Set(dispatched)],
     deferred: [...new Set(deferred)],
     failed: [...new Set(failed)],
+    bulkRemaining: (await loadOverflowPendingTags(client)).length,
   });
+
+  // Repair the crash window: a generation confirmed by the previous drain but
+  // never flushed by the platform is re-emitted once on the next drain. This is
+  // idempotent (revalidateTag is a set operation) and bounded by the settled
+  // ring, so a later cron tick closes a lost purge without unbounded replay.
+  const settled = parseSettled(await readSetting(client, PENDING_TAGS_SETTLED_KEY));
+  const pendingReplay = settled.filter((entry) => !entry.replayed);
+  if (pendingReplay.length > 0) {
+    // Revalidate outside the write transaction: a slow platform callback must
+    // never hold the Turso/SQLite write lock or roll back the replay flags.
+    const replayedGenerations = new Set<string>();
+    for (const entry of pendingReplay) {
+      try {
+        for (const tag of entry.tags) await revalidate(tag);
+        revalidated.push(...entry.tags);
+        replayedGenerations.add(entry.generation);
+      } catch {
+        failed.push(...entry.tags);
+      }
+    }
+    if (replayedGenerations.size > 0) {
+      await withWriteRetry(client, async (tx) => {
+        const fresh = parseSettled(await readSetting(tx, PENDING_TAGS_SETTLED_KEY));
+        for (const entry of fresh) {
+          if (replayedGenerations.has(entry.generation)) entry.replayed = true;
+        }
+        await writeSettled(tx, fresh, nowIso);
+      });
+    }
+  }
+
+  // Promote one bounded batch of high-fanout overflow per drain. Promotion is
+  // atomic with the bulk CAS; a crash leaves the batch in the sidecar.
+  try {
+    await withWriteRetry(client, async (tx) => {
+      const bulk = await loadOverflowPendingTags(tx);
+      if (bulk.length === 0) return;
+      const ordered = [
+        ...bulk.filter((tag) => !tag.startsWith("author:")),
+        ...bulk.filter((tag) => tag.startsWith("author:")),
+      ];
+      const state = await readState(tx);
+      const room = Math.max(0, PENDING_TAGS_HARD_LIMIT - state.tags.length);
+      if (room === 0) return;
+      const take = ordered.slice(0, Math.min(MAX_PENDING_TAGS, room));
+      await mergePendingTagsInTransaction(tx, take, now);
+      await writeBulk(tx, ordered.slice(take.length), nowIso);
+      batches += 1;
+    });
+  } catch {
+    // Keep the overflow durable for the next tick rather than failing the drain.
+  }
 
   for (let round = 0; round < MAX_DRAIN_ROUNDS; round += 1) {
     let progressed = false;

@@ -14,7 +14,7 @@ import {
   registerWithInviteInputSchema,
   resetPasswordInputSchema,
 } from "@powlshaw/contracts";
-import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
+import { mergePendingTagsWithOverflowInTransaction } from "../cache/pending-tags.ts";
 import { narrowWorkDependentsInTransaction } from "../works/audience-restriction.ts";
 import { hashPassword, isAcceptablePassword, verifyPassword } from "./password";
 import {
@@ -574,7 +574,7 @@ export async function updateUserStatus(
         cacheTag.reviewsIndex(),
       ]);
       for (const row of anonymized.rows) cacheTags.add(cacheTag.author(String(row["slug"])));
-      await mergePendingTagsInTransaction(tx, [...cacheTags], now);
+      await mergePendingTagsWithOverflowInTransaction(tx, [...cacheTags], now);
     }
 
     return {

@@ -47,6 +47,16 @@ export async function POST(
   if (!parsed.success) return respond({ error: "invalid_input" }, 400, token, sessionExpiresAt);
   const payload = parsed.data;
 
+  const limit = await enforceNamedAction(handle.client, "work_publish", actor.id);
+  if (!limit.allowed) {
+    return respond(
+      { error: "rate_limited", retryAfterSeconds: limit.retryAfterSeconds },
+      429,
+      token,
+      sessionExpiresAt,
+    );
+  }
+
   let existingWorkId: string | null;
   if (id === "new") {
     if (payload.workId !== undefined) {
@@ -57,17 +67,14 @@ export async function POST(
     if (payload.workId !== undefined && payload.workId !== id) {
       return respond({ error: "invalid_input" }, 400, token, sessionExpiresAt);
     }
+    // `id !== "new"` always means an edit, never creation. The editor always
+    // sends the version it loaded; a missing version could silently overwrite
+    // another editor's update (owner, co-author or admin), so reject it before
+    // any existence lookup. Creation is the only path without a version.
+    if (payload.expectedVersion === undefined) {
+      return respond({ error: "expected_version_required" }, 400, token, sessionExpiresAt);
+    }
     existingWorkId = id;
-  }
-
-  const limit = await enforceNamedAction(handle.client, "work_publish", actor.id);
-  if (!limit.allowed) {
-    return respond(
-      { error: "rate_limited", retryAfterSeconds: limit.retryAfterSeconds },
-      429,
-      token,
-      sessionExpiresAt,
-    );
   }
 
   const outcome = await publishWork(handle.client, {

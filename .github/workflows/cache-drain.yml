@@ -40,5 +40,5 @@ jobs:
             --data '{}' \
             "${REVALIDATE_URL%/}/api/internal/revalidate")"
           printf '%s\n' "${response}"
-          echo "${response}" | jq -e '.remaining | type == "array" and length <= 1500' >/dev/null \
-            || { echo "::error::pending tag queue is above 1500 entries or response is invalid"; exit 1; }
+          echo "${response}" | jq -e '(.remaining | type == "array") and (((.remaining | length) + (.bulkRemaining // 0)) <= 1500)' >/dev/null \
+            || { echo "::error::pending tag queue plus durable overflow is above 1500 entries or response is invalid"; exit 1; }

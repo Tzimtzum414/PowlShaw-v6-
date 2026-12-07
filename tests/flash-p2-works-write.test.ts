@@ -10,6 +10,10 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cacheTag, isCacheTag } from "@powlshaw/contracts";
+import {
+  loadOverflowPendingTags,
+  loadPendingTags,
+} from "../apps/web/src/server/cache/pending-tags";
 
 import type { DatabaseHandle, LibsqlClient } from "../packages/db/src/client";
 import { hashSessionToken } from "../apps/web/src/server/auth/session";
@@ -952,6 +956,61 @@ describe("D22 take-down cascade", () => {
     ).toBe(1);
   });
 
+  it("keeps the tag queue bounded for a work with 2,100 public readers", async () => {
+    const adminId = await seedUser(handle.client, { role: "admin" });
+    const owner = await seedOwner();
+    const workId = await seedWork(handle.client, { slug: "popular-work", version: 1 });
+    await seedWorkAuthor(handle.client, { workId, authorId: owner.authorId, role: "owner" });
+
+    await handle.client.execute({
+      sql: `INSERT INTO users (id, username, password_hash, role, status, is_active, created_at)
+            SELECT 'bulk-reader-' || n, 'bulk-reader-' || n, 'x', 'member', 'active', 1, ?
+              FROM (WITH RECURSIVE seq(n) AS (
+                      SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2100
+                    ) SELECT n FROM seq)`,
+      args: [NOW],
+    });
+    await handle.client.execute({
+      sql: `INSERT INTO authors (id, slug, display_name, bio_markdown, is_claimable,
+                                 link_visibility, allow_robots_index, askbox_enabled,
+                                 askbox_allow_anonymous, created_at)
+            SELECT 'bulk-author-' || n, 'bulk-author-' || n, 'bulk-author-' || n, '',
+                   1, 'public_grouped', 0, 1, 1, ?
+              FROM (WITH RECURSIVE seq(n) AS (
+                      SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2100
+                    ) SELECT n FROM seq)`,
+      args: [NOW],
+    });
+    await handle.client.execute({
+      sql: `INSERT INTO work_marks (id, user_id, author_id, target_type, target_id,
+                                    liked, read_status, tags_json, short_memo, is_public, updated_at)
+            SELECT 'bulk-mark-' || n, 'bulk-reader-' || n, 'bulk-author-' || n,
+                   'work', ?, 0, 'done', '[]', '', 1, ?
+              FROM (WITH RECURSIVE seq(n) AS (
+                      SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2100
+                    ) SELECT n FROM seq)`,
+      args: [workId, NOW],
+    });
+
+    const outcome = await takeDownWork(handle.client, {
+      actorId: adminId,
+      workSlug: "popular-work",
+      now: NOW,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const tags = outcome.cacheTags.map(String);
+    expect(tags).toContain(cacheTag.work("popular-work"));
+    expect(tags).toContain(cacheTag.author(owner.slug));
+    const queued = await loadPendingTags(handle.client);
+    const overflow = await loadOverflowPendingTags(handle.client);
+    expect(queued.length).toBeLessThanOrEqual(2_000);
+    expect(queued).toContain(cacheTag.work("popular-work"));
+    expect(overflow.length).toBeGreaterThan(0);
+    expect([...queued, ...overflow]).toContain(cacheTag.author("bulk-author-1"));
+    expect(await countRows(handle.client, "work_marks", "target_id = ?", [workId])).toBe(2100);
+  });
+
   it("is idempotent and never duplicates the clock exclusion", async () => {
     const seed = await seedCascade();
     await seedSiteSetting(handle.client, "clock.excluded_work_ids", ["legacy-work"]);
@@ -1099,6 +1158,36 @@ describe("write routes", () => {
     expect(await countRows(handle.client, "works", "id = ?", [String(body["workId"])])).toBe(1);
   });
 
+  it("requires the editor version for existing-work publishes and keeps CAS", async () => {
+    const owner = await seedOwner();
+    const workId = await seedWork(handle.client, { visibility: "draft" });
+    await seedWorkAuthor(handle.client, { workId, authorId: owner.authorId, role: "owner" });
+    const headers = await coffeeHeaders(owner.userId);
+    const url = `${BASE}/api/desk/works/${workId}/publish`;
+
+    const missing = await publishRoute(
+      jsonRequest(url, publishBody([owner.slug]), { headers }),
+      routeContext({ id: workId }),
+    );
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toMatchObject({ error: "expected_version_required" });
+    expect((await workRow(workId))["visibility"]).toBe("draft");
+
+    const ok = await publishRoute(
+      jsonRequest(url, { ...publishBody([owner.slug]), expectedVersion: 1 }, { headers }),
+      routeContext({ id: workId }),
+    );
+    expect(ok.status).toBe(200);
+    expect((await ok.json())["version"]).toBe(2);
+
+    const stale = await publishRoute(
+      jsonRequest(url, { ...publishBody([owner.slug]), expectedVersion: 1 }, { headers }),
+      routeContext({ id: workId }),
+    );
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: "version_conflict", currentVersion: 2 });
+  });
+
   it("rejects a publish route call with a foreign pen name", async () => {
     const owner = await seedOwner();
     const stranger = await seedOwner();
@@ -1178,7 +1267,7 @@ describe("write routes", () => {
     expect(await readSiteSetting(handle.client, "clock.excluded_work_ids")).toEqual([workId]);
   });
 
-  it("returns a private 503 and rolls back when the durable queue is full", async () => {
+  it("parks invalidation in overflow when the durable queue is already full", async () => {
     const admin = await seedOwner("admin");
     const workId = await seedWork(handle.client, { slug: "route-takedown" });
     const headers = await coffeeHeaders(admin.userId);
@@ -1189,11 +1278,13 @@ describe("write routes", () => {
       jsonRequest(`${BASE}/api/admin/works/route-takedown/take-down`, {}, { headers }),
       routeContext({ slug: "route-takedown" }),
     );
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("private");
-    expect(await response.json()).toMatchObject({ error: "pending_tags_capacity" });
-    expect((await workRow(workId))["visibility"]).not.toBe("members_only");
+    expect((await workRow(workId))["visibility"]).toBe("members_only");
     expect(await readSiteSetting(handle.client, "cache.pending_tags")).toEqual(bulk);
+    expect(await loadOverflowPendingTags(handle.client)).toEqual(
+      expect.arrayContaining([cacheTag.work("route-takedown")]),
+    );
   });
 
   it("rejects a ULID slug on the take-down route", async () => {

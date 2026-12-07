@@ -8,6 +8,7 @@
  */
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import {
+  CACHE_TAGS,
   TRACK_VARIANTS,
   toAskboxItemDto,
   toPublicAuthorDto,
@@ -33,6 +34,28 @@ const MARK_TAG_MAX = 24;
 const MARK_TAG_COUNT = 5;
 const MARK_MEMO_MAX = 140;
 const PROFILE_REVIEW_CAP = 50;
+
+/**
+ * A public profile's payload also depends on every work it projects (works,
+ * reviews, reading marks and askbox links). Registering those `work:` tags here
+ * lets D22/publish/withdraw invalidate reader and reviewer profiles through the
+ * same work tags, without relying solely on per-reader author tags. Outside
+ * `'use cache'` (unit tests and
+ * the private ownership check) `cacheTag()` throws by contract, so the helper
+ * treats that as "no cache entry to tag".
+ */
+async function registerProfileWorkTags(slugs: Iterable<string>): Promise<void> {
+  const tags = Array.from(new Set(slugs))
+    .filter((slug) => slug.length > 0 && !ULID_SLUG.test(slug))
+    .map((slug) => CACHE_TAGS.work(slug));
+  if (tags.length === 0) return;
+  try {
+    const { cacheTag } = await import("next/cache");
+    cacheTag(...tags);
+  } catch {
+    // Pure loader call outside a cached scope.
+  }
+}
 
 function readString(row: RowRecord, key: string): string {
   const value = row[key];
@@ -262,7 +285,8 @@ export async function loadAuthorProfile(
       ? { rows: [] as const }
       : await client.execute({
           sql: `SELECT wa.*, a.id AS author_row_id,
-                       a.slug AS author_slug, a.display_name AS author_display_name
+                       a.slug AS author_slug, a.display_name AS author_display_name,
+                       a.link_visibility
                   FROM work_authors wa
                   JOIN authors a ON a.id = wa.author_id
                  WHERE wa.work_id IN (${placeholders(workIds.length)})
@@ -322,6 +346,14 @@ export async function loadAuthorProfile(
     const credits = creditsByWork.get(work.id) ?? [];
     const bylines: PublicWorkBylinesDto | null = toPublicWorkBylinesDto(work, credits);
     if (bylines === null) continue;
+    // A named profile links the stage attribution to a pen; wait for full reveal
+    // when any credit on the work is under strict identity isolation.
+    if (
+      bylines.kind === "anonymous" &&
+      credits.some(({ author: credited }) => credited.link_visibility === "strictly_isolated")
+    ) {
+      continue;
+    }
     const event = eventsByWork.get(work.id);
     const entry = toWorkIndexListEntryDto({
       indexLabel: String(profileWorks.length + 1).padStart(2, "0"),
@@ -345,25 +377,30 @@ export async function loadAuthorProfile(
     if (entry !== null && "slug" in entry) profileWorks.push(entry);
   }
 
+  // D22 removes the review as well as the work link from the public profile.
+  // Keep standalone reviews and keep unpublished work placeholders free of prose.
   const reviewRows = await client.execute({
     sql: `SELECT r.judge_display_name AS judge_display_name,
                  r.is_long_review AS is_long_review,
-                 r.body_html AS body_html,
+                 CASE WHEN r.submission_id IS NULL OR w.visibility = 'published'
+                   THEN r.body_html ELSE '' END AS body_html,
                  r.created_at AS created_at,
                  e.slug AS event_slug,
                  e.title AS event_title,
                  t.track_variant AS track_variant,
-                 w.title AS work_title,
-                 w.slug AS work_slug
+                 CASE WHEN w.visibility = 'published' THEN w.title END AS work_title,
+                 CASE WHEN w.visibility = 'published' THEN w.slug END AS work_slug,
+                 w.slug AS review_work_slug
             FROM reviews r
             JOIN event_judges j ON j.id = r.judge_id AND j.event_id = r.event_id
             JOIN events e ON e.id = r.event_id
             JOIN event_tracks t ON t.id = r.track_id
             LEFT JOIN event_submissions s ON s.id = r.submission_id
-            LEFT JOIN works w ON w.id = s.work_id AND w.visibility = 'published'
+            LEFT JOIN works w ON w.id = s.work_id
            WHERE j.author_id = ?
              AND r.judge_id IS NOT NULL
              AND r.deleted_at IS NULL
+             AND w.visibility IS NOT 'members_only'
            ORDER BY r.created_at DESC, r.id DESC
            LIMIT ?`,
     args: [author.id, PROFILE_REVIEW_CAP],
@@ -387,6 +424,20 @@ export async function loadAuthorProfile(
       publishedYear: createdAt.slice(0, 4),
     });
   }
+
+  // Tag registration must not depend on the projection filters: a review of a
+  // members_only work (or a review later un-hidden) still needs the work tag so
+  // a publish/withdraw/reveal invalidates this cached profile.
+  const reviewDeps = await client.execute({
+    sql: `SELECT DISTINCT w.slug AS slug
+            FROM reviews review
+            JOIN event_judges judge ON judge.id = review.judge_id
+            JOIN event_submissions submission ON submission.id = review.submission_id
+            JOIN works w ON w.id = submission.work_id
+           WHERE judge.author_id = ?
+             AND review.deleted_at IS NULL`,
+    args: [author.id],
+  });
 
   const markRows = await client.execute({
     sql: `SELECT m.target_type AS target_type,
@@ -522,6 +573,25 @@ export async function loadAuthorProfile(
     const dto = toAskboxItemDto(record as unknown as AskboxItemRow, work, "guest");
     if (dto !== null) askboxItems.push(dto);
   }
+
+  const askboxDeps = await client.execute({
+    sql: `SELECT DISTINCT w.slug AS slug
+            FROM askbox_items item
+            JOIN works w ON w.id = item.target_work_id
+           WHERE item.target_author_id = ?`,
+    args: [author.id],
+  });
+
+  await registerProfileWorkTags([
+    ...works.map((work) => work.slug),
+    ...reviewDeps.rows.map((row) => readString(row as RowRecord, "slug")),
+    ...reviewRows.rows.map((row) => readNullableString(row as RowRecord, "review_work_slug") ?? ""),
+    ...markRows.rows
+      .filter((row) => readString(row as RowRecord, "target_type") === "work")
+      .map((row) => readString(row as RowRecord, "work_slug")),
+    ...askboxDeps.rows.map((row) => readString(row as RowRecord, "slug")),
+    ...askboxRows.rows.map((row) => readString(row as RowRecord, "work_slug")),
+  ]);
 
   return {
     author: toPublicAuthorDto(author),

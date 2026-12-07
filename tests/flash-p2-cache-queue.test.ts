@@ -20,8 +20,10 @@ import { migrate } from "../packages/db/src/migrate";
 import {
   drainPendingTags,
   loadPendingTags,
+  loadOverflowPendingTags,
   MAX_PENDING_TAGS,
   mergePendingTags,
+  mergePendingTagsWithOverflowInTransaction,
   PENDING_TAGS_CONFIRM_DELAY_MS,
   PENDING_TAGS_CORRUPT_KEY,
   PENDING_TAGS_DISPATCHED_KEY,
@@ -177,6 +179,60 @@ describe("drainPendingTags", () => {
     expect(second.revalidated.sort()).toEqual(tags.sort());
     expect(second.remaining).toEqual([]);
     expect(await loadPendingTags(client())).toEqual([]);
+  });
+
+  it("replays a confirmed generation on the next drain to repair a lost platform flush", async () => {
+    await mergePendingTags(client(), [cacheTag.work("replay")]);
+    const seen: string[] = [];
+    await drainPendingTags(client(), (tag) => {
+      seen.push(tag);
+    });
+    const confirmed = await drainPendingTags(
+      client(),
+      (tag) => {
+        seen.push(tag);
+      },
+      3,
+      afterConfirmDelay(),
+    );
+    expect(confirmed.revalidated).toEqual([cacheTag.work("replay")]);
+    expect(await loadPendingTags(client())).toEqual([]);
+
+    const replay = await drainPendingTags(client(), (tag) => {
+      seen.push(tag);
+    });
+    expect(replay.revalidated).toEqual([cacheTag.work("replay")]);
+
+    const settled = await drainPendingTags(client(), (tag) => {
+      seen.push(tag);
+    });
+    expect(settled.revalidated).toEqual([]);
+    expect(seen.filter((tag) => tag === cacheTag.work("replay"))).toHaveLength(3);
+  });
+
+  it("drains high-fanout overflow in bounded batches without truncation", async () => {
+    const tags = Array.from({ length: 2_060 }, (_, index) => cacheTag.author(`overflow-${index}`));
+    await mergePendingTagsWithOverflowInTransaction(client(), tags);
+    expect(await loadPendingTags(client())).toHaveLength(PENDING_TAGS_HARD_LIMIT);
+    expect(await loadOverflowPendingTags(client())).toHaveLength(60);
+
+    const seen = new Set<string>();
+    const replay = (tag: string) => {
+      seen.add(tag);
+    };
+    for (let tick = 0; tick < 10; tick += 1) {
+      await drainPendingTags(
+        client(),
+        replay,
+        3,
+        new Date(Date.now() + tick * (PENDING_TAGS_CONFIRM_DELAY_MS + 1_000)),
+      );
+      expect((await loadPendingTags(client())).length).toBeLessThanOrEqual(PENDING_TAGS_HARD_LIMIT);
+    }
+    expect(await loadPendingTags(client())).toEqual([]);
+    expect(await loadOverflowPendingTags(client())).toEqual([]);
+    expect(seen.size).toBe(2_060);
+    for (const tag of tags) expect(seen.has(tag)).toBe(true);
   });
 
   it("keeps failed tags queued and reports them", async () => {

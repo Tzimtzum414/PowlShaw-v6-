@@ -8,7 +8,10 @@ import type { CacheTag } from "@powlshaw/contracts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
 import { schedulePendingTagDrain } from "../cache/drain.ts";
-import { mergePendingTagsInTransaction, type PendingTagsSnapshot } from "../cache/pending-tags.ts";
+import {
+  mergePendingTagsWithOverflowInTransaction,
+  type PendingTagsSnapshot,
+} from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
   narrowWorkDependentsInTransaction,
@@ -114,7 +117,7 @@ export async function takeDownWork(
       params.actorId,
       nowIso,
     );
-    const merge = await mergePendingTagsInTransaction(tx, cacheTags, now);
+    const merge = await mergePendingTagsWithOverflowInTransaction(tx, cacheTags, now);
     return {
       ok: true as const,
       workId: current.id,
