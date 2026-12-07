@@ -268,10 +268,10 @@ export default function VisualSpecimenPage() {
               </div>
               <div className="flex flex-col items-center justify-between gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">
                 <div className="flex h-[48px] items-center justify-center">
-                  <BrandMark variant="vermilion" size={32} interactiveHover={false} />
+                  <BrandMark variant="ink" size={32} interactiveHover={false} />
                 </div>
                 <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                  奥付朱印
+                  奥付墨印
                 </span>
               </div>
               <div className="flex flex-col items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">

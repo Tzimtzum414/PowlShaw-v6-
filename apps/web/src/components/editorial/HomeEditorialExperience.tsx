@@ -169,7 +169,7 @@ export function HomeEditorialExperience() {
               </Link>
             </div>
 
-            <div className="mt-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)]">
+            <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-panel)]">
               {HOME_RECENT_WORKS.map((work, idx) => (
                 <div
                   key={work.slug}
@@ -179,7 +179,7 @@ export function HomeEditorialExperience() {
                 >
                   <Link
                     href="/powlshaw"
-                    className="ps-work-row group relative flex min-h-[48px] flex-col justify-center gap-1 px-4 py-2.5 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
+                    className="ps-work-row group relative flex min-h-[48px] flex-col justify-center gap-1 px-4 py-2.5 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-panel-hover)] sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
                   >
                     <div className="flex min-w-0 items-baseline gap-3">
                       <span className="w-[1.8rem] shrink-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
@@ -235,15 +235,15 @@ export function HomeEditorialExperience() {
             </Link>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-3.5">
+          <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-2 border-y border-[var(--border-panel)] bg-[var(--bg-panel)] px-4 py-3.5">
             {HOME_CHRONICLE_EDITIONS.map((ed) => (
               <Link
                 key={ed.code}
                 href={ed.href}
                 className={`inline-flex min-h-[36px] items-baseline gap-1.5 border px-2.5 py-1 no-underline transition-colors max-sm:min-h-[44px] ${
                   ed.active
-                    ? "border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
-                    : "border-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
+                    ? "border-[var(--accent-vermilion)] bg-[var(--bg-panel-hover)] text-[var(--accent-vermilion-ink)]"
+                    : "border-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:bg-[var(--bg-panel-hover)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <span className="font-[family-name:var(--font-mono)] text-[12px] font-medium tabular-nums">
@@ -277,7 +277,7 @@ export function HomeEditorialExperience() {
             公告
           </h2>
 
-          <div className="mt-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-1">
+          <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-panel)] px-4 py-1">
             {HOME_BULLETINS.map((item) => (
               <details key={item.id} className="ps-bulletin-item">
                 <summary className="ps-bulletin-summary">

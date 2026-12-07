@@ -78,10 +78,11 @@
   --border-hair: rgba(27, 26, 24, 0.09);
   --border-control: #807b73;
 
-  /* Core 4% Vermilion Accent (`02 §3.2`) */
+  /* Core 4% Vermilion Accent (`02 §3.2`) + Brand Syzygy Crimson (`绛绯晚霞`) */
   --accent-vermilion: #b2342c;
   --accent-vermilion-ink: #9e2a22;
   --accent-hair: #b2342c;
+  --brand-accent: #9e262b;
   --zone-accent: var(--accent-vermilion);
   --zone-accent-ink: var(--accent-vermilion-ink);
   --accent-indigo: #264663;
@@ -129,6 +130,9 @@
   --sel-bg: color-mix(in oklab, var(--zone-accent) 14%, transparent);
   --hl-bg: color-mix(in oklab, #8c6200 18%, transparent);
   --row-rule-l3: color-mix(in oklab, var(--ink-primary) 8%, transparent);
+  --bg-panel: color-mix(in oklab, var(--bg-whisper) 45%, var(--bg-page));
+  --bg-panel-hover: color-mix(in oklab, var(--ink-primary) 4.5%, var(--bg-whisper));
+  --border-panel: color-mix(in oklab, var(--ink-primary) 10%, transparent);
   --halo-pct: 4%;
   --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
   --halo-ink: color-mix(in oklab, var(--ink-primary) var(--halo-pct), transparent);
@@ -205,6 +209,7 @@
     --accent-vermilion: #cc6258;
     --accent-vermilion-ink: #f09f95;
     --accent-hair: #9e3e37;
+    --brand-accent: #c4545a;
     --accent-indigo: #86a3ba;
     --accent-indigo-ink: #afc6d8;
 
@@ -243,6 +248,8 @@
     --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
     --halo-ink: color-mix(in oklab, var(--ink-primary) var(--halo-pct), transparent);
     --row-rule-l3: color-mix(in oklab, var(--ink-primary) 9%, transparent);
+    --bg-panel: color-mix(in oklab, var(--bg-sheet) 42%, var(--bg-page));
+    --bg-panel-hover: color-mix(in oklab, var(--ink-primary) 7%, var(--bg-sheet));
     --shadow-popover: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
   }
   :root:not([data-theme="light"])[data-paper="porcelain"] {
@@ -288,6 +295,7 @@
   --accent-vermilion: #cc6258;
   --accent-vermilion-ink: #f09f95;
   --accent-hair: #9e3e37;
+  --brand-accent: #c4545a;
   --accent-indigo: #86a3ba;
   --accent-indigo-ink: #afc6d8;
 
@@ -326,6 +334,8 @@
   --halo-accent: color-mix(in oklab, var(--zone-accent) var(--halo-pct), transparent);
   --halo-ink: color-mix(in oklab, var(--ink-primary) var(--halo-pct), transparent);
   --row-rule-l3: color-mix(in oklab, var(--ink-primary) 9%, transparent);
+  --bg-panel: color-mix(in oklab, var(--bg-sheet) 42%, var(--bg-page));
+  --bg-panel-hover: color-mix(in oklab, var(--ink-primary) 7%, var(--bg-sheet));
   --shadow-popover: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
 }
 

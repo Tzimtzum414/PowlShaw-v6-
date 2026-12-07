@@ -13,7 +13,7 @@ Status: approved (2026-12-07)
 - **基线同步**：已基于 `main`（`93b6e59`，V6.0 契约收束：5 档红调东京塔 `TOWER_TONE_KEYS`、纯文字白立方空房间、`/plates/*` 不可变缓存）完成 rebase 与旧铜版终极清理
 - **前置已保留重资产与拍板项**：
   - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
-  - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；飞鸟零位移 + 纯 CSS 双圆遮罩 + 残月常驻 `favicon.svg` / `favicon.ico` / `apple-touch-icon.png` / `BrandMark.tsx` / `EmptyState` 单色水印）；
+  - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；天体采用「绛绯晚霞」昼 `#9E262B` / 夜 `#C4545A`；页脚奥付精简为墨鸟朱月 + 版权声明；`/home` 编目板块采用顺纸微沉 `--bg-panel` + 顺纸墨阶 `--bg-panel-hover` + 上下 `10%` 细线）；
   - `/home` 锁死 3D 倒悬东京塔与 `L2` 刺线不遮字轨道（`1d81d02`，本阶段仅补齐 `<ArictiaButton>` 复用与 `12px` 字数标签 Layer 0 合规）；
   - Round 2/3 拍板 `sw-theme-eclipse`（先锋日蚀双环 / 残月刻弧）作为 `DayNightPaperPopover` 触发图标。
 

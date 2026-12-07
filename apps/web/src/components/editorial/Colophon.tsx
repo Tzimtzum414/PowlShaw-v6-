@@ -8,8 +8,8 @@ export interface ColophonProps {
 
 /**
  * V6 Publication Colophon (`09 §2.2`, `D69`, `D70`):
- * - `32px` vermilion Plan F1+ Syzygy seal (E3 crescent default) with `½ --lh` clear safety zone
- * - Founding year `EST. 2017` + 3 configurable editorial colophon lines (zero work/word totals per D69)
+ * - `32px` dual-tone ink-bird + crimson-crescent Plan F1+ Syzygy seal with `½ --lh` clear safety zone
+ * - Founding year `EST. 2017` + copyright notice (zero work/word totals per D69)
  * - Links: RSS, `关于破晓` (`/about`, exclusively in footer), `[ 返扉页 ]` (`/`).
  */
 export function Colophon({ className = "" }: Readonly<ColophonProps>) {
@@ -20,16 +20,13 @@ export function Colophon({ className = "" }: Readonly<ColophonProps>) {
       className={`border-t border-[var(--border-hair)] bg-[var(--bg-page)] py-[var(--spacing-2)] ${className}`.trim()}
     >
       <div className="mx-auto flex max-w-[1200px] flex-col gap-[var(--spacing-1)] px-4 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex items-start gap-[var(--spacing-1)]">
+        <div className="flex items-center gap-[var(--spacing-1)]">
           <div className="p-[var(--spacing-h)]">
-            <BrandMark variant="vermilion" size={32} interactiveHover={false} />
+            <BrandMark variant="ink" size={32} interactiveHover={false} />
           </div>
-          <div className="flex flex-col gap-1 pt-1">
+          <div className="flex flex-col gap-1">
             <p className="m-0 font-[family-name:var(--font-display-serif)] text-[0.94rem] tracking-[0.04em] text-[var(--ink-primary)]">
               {colophon.foundedLabel}
-            </p>
-            <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-secondary)]">
-              {colophon.line1} · {colophon.line3}
             </p>
             <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
               {colophon.line2}
