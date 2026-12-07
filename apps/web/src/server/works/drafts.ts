@@ -19,7 +19,7 @@ import type { WorkVisibility } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
 
-export type WorksWriteStatus = 400 | 401 | 403 | 404 | 409 | 429;
+export type WorksWriteStatus = 400 | 401 | 403 | 404 | 409 | 429 | 503;
 
 export interface WorksWriteFailure {
   readonly ok: false;

@@ -483,8 +483,14 @@ export async function loadWorkReadingView(
   return {
     work: workDto,
     colorSchemePolicy: work.color_scheme_policy,
-    // Legacy rows may still embed authored comments; sanitize on read as well.
-    compiledScopedCss: sanitizeCompiledCss(work.compiled_scoped_css),
+    // Legacy rows may still embed authored comments or violate the current CSS
+    // policy; revalidate the compiled artifact against this work's identity.
+    compiledScopedCss: work.compiled_scoped_css
+      ? sanitizeCompiledCss(work.compiled_scoped_css, {
+          workId: work.id,
+          workSlug: work.slug,
+        })
+      : "",
     rawCustomCssSource,
     typography,
     bylines,

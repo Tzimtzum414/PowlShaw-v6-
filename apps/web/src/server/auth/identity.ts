@@ -8,11 +8,13 @@
 import { randomUUID } from "node:crypto";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import {
+  cacheTag,
   changePasswordInputSchema,
   loginInputSchema,
   registerWithInviteInputSchema,
   resetPasswordInputSchema,
 } from "@powlshaw/contracts";
+import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import { hashPassword, isAcceptablePassword, verifyPassword } from "./password";
 import {
   checkAuthRateLimit,
@@ -524,10 +526,11 @@ export async function updateUserStatus(
     let demotedWorks = 0;
     if (input.status === "deactivated") {
       const claimed = await tx.execute({
-        sql: "SELECT id FROM authors WHERE claimed_by_user_id = ?",
+        sql: "SELECT id, slug FROM authors WHERE claimed_by_user_id = ?",
         args: [input.targetUserId],
       });
       const authorIds = claimed.rows.map((claimedRow) => String(claimedRow["id"]));
+      const authorSlugs = claimed.rows.map((claimedRow) => String(claimedRow["slug"]));
       anonymizedAuthors = authorIds.length;
       await tx.execute({
         sql: `UPDATE authors
@@ -536,14 +539,19 @@ export async function updateUserStatus(
                WHERE claimed_by_user_id = ?`,
         args: [input.targetUserId],
       });
+      const demotedSlugs = new Set<string>();
       for (const authorId of authorIds) {
         const demoted = await tx.execute({
           sql: `UPDATE works SET visibility = 'members_only', needs_search_reindex = 1
                  WHERE id IN (SELECT work_id FROM work_authors WHERE author_id = ?)
-                   AND visibility = 'published'`,
+                   AND visibility = 'published'
+               RETURNING slug`,
           args: [authorId],
         });
-        demotedWorks += demoted.rowsAffected;
+        demotedWorks += demoted.rows.length;
+        for (const demotedRow of demoted.rows) {
+          demotedSlugs.add(String(demotedRow["slug"]));
+        }
         await tx.execute({
           sql: `UPDATE work_chapters SET visibility = 'members_only'
                  WHERE work_id IN (SELECT work_id FROM work_authors WHERE author_id = ?)
@@ -551,6 +559,21 @@ export async function updateUserStatus(
           args: [authorId],
         });
       }
+      // Account deactivation changes the author profile even when the account
+      // owned no published work. Register the exact fan-out tags in the same
+      // transaction so the route can never commit anonymisation with stale
+      // profile/work caches.
+      const cacheTags = new Set<string>([
+        cacheTag.home(),
+        cacheTag.prologue(),
+        cacheTag.searchFacets(),
+        cacheTag.wander(),
+        cacheTag.feed(),
+        cacheTag.reviewsIndex(),
+      ]);
+      for (const authorSlug of authorSlugs) cacheTags.add(cacheTag.author(authorSlug));
+      for (const demotedSlug of demotedSlugs) cacheTags.add(cacheTag.work(demotedSlug));
+      await mergePendingTagsInTransaction(tx, [...cacheTags], now);
     }
 
     return {

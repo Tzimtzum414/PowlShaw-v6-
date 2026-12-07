@@ -286,6 +286,7 @@ describe("P2 作品皮肤沙盒 · 历史编译产物注释清洗", () => {
   it("sanitizeCompiledCss 剥离旧产物中的作者注释并保留合法规则", () => {
     const cleaned = sanitizeCompiledCss(
       "/* ARTIST_NOTE_LEAK_MARKER_LEGACY */ .work-skin-canvas .ws-hero{color:red;/* ARTIST_NOTE_LEAK_MARKER_INLINE */background:blue}",
+      OPTIONS,
     );
     expect(cleaned).not.toContain("ARTIST_NOTE_LEAK_MARKER");
     expect(cleaned).toContain(".work-skin-canvas .ws-hero");
@@ -296,6 +297,7 @@ describe("P2 作品皮肤沙盒 · 历史编译产物注释清洗", () => {
   it("sanitizeCompiledCss 剥离 token 内部的作者注释", () => {
     const cleaned = sanitizeCompiledCss(
       ".work-skin-canvas .ws-hero{--note:aa/* ARTIST_NOTE_TOKEN_LEGACY */bb;color:r/* ARTIST_NOTE_TOKEN_LEGACY */ed}",
+      OPTIONS,
     );
     expect(cleaned).not.toContain("ARTIST_NOTE_TOKEN_LEGACY");
     expect(cleaned).not.toContain("/*");
@@ -303,14 +305,180 @@ describe("P2 作品皮肤沙盒 · 历史编译产物注释清洗", () => {
   });
 
   it("sanitizeCompiledCss 不误删 content 字符串中的注释文本", () => {
-    const cleaned = sanitizeCompiledCss('.work-skin-canvas .ws-hero{content:"/* 不是注释 */"}');
+    const cleaned = sanitizeCompiledCss(
+      '.work-skin-canvas .ws-hero{content:"/* 不是注释 */"}',
+      OPTIONS,
+    );
     expect(cleaned).toContain('content:"/* 不是注释 */"');
   });
 
   it("sanitizeCompiledCss 在解析失败时 fail-closed 返回空串", () => {
-    expect(sanitizeCompiledCss("/* ARTIST_NOTE_LEAK_MARKER unterminated")).toBe("");
-    expect(sanitizeCompiledCss(".work-skin-canvas .ws-hero{color:red")).toBe("");
-    expect(sanitizeCompiledCss(".a{color:red}}")).toBe("");
+    expect(sanitizeCompiledCss("/* ARTIST_NOTE_LEAK_MARKER unterminated", OPTIONS)).toBe("");
+    expect(sanitizeCompiledCss(".work-skin-canvas .ws-hero{color:red", OPTIONS)).toBe("");
+    expect(sanitizeCompiledCss(".a{color:red}}", OPTIONS)).toBe("");
+  });
+});
+
+describe("P2 作品皮肤沙盒 · 编译产物边界与旧内核残留", () => {
+  it("合法 64KB 内原文的编译产物可超过原文预算但仍被接受", () => {
+    const raw = Array.from({ length: 2_500 }, (_, index) => `.a${index}{color:red}`).join("");
+    expect(Buffer.byteLength(raw, "utf8")).toBeLessThan(65_536);
+    const compiled = compile(raw).css;
+    expect(Buffer.byteLength(compiled, "utf8")).toBeGreaterThan(65_536);
+    expect(sanitizeCompiledCss(compiled, OPTIONS)).not.toBe("");
+  });
+
+  it("仍有显式 maxBytes 上限供调用方收紧", () => {
+    expect(
+      sanitizeCompiledCss(".work-skin-canvas .ws-hero{color:red}", {
+        ...OPTIONS,
+        maxBytes: 8,
+      }),
+    ).toBe("");
+  });
+
+  it("progid/AlphaImageLoader 与 -ms-filter 旧内核外链被拒绝", () => {
+    const loader =
+      ".work-skin-canvas .ws-hero{filter:progid:DXImageTransform.Microsoft.AlphaImageLoader(src='https://evil.example/x.png')}";
+    expect(sanitizeCompiledCss(loader, OPTIONS)).toBe("");
+    const msFilter =
+      ".work-skin-canvas .ws-hero{-ms-filter:\"progid:DXImageTransform.Microsoft.AlphaImageLoader(src='https://evil.example/x.png')\"}";
+    expect(sanitizeCompiledCss(msFilter, OPTIONS)).toBe("");
+  });
+
+  it("@supports 条件中的同页/外链 url() 不触发整表拒绝", () => {
+    const compiled =
+      "@supports (background:url(https://evil.example/x.png)){.work-skin-canvas .ws-hero{color:red}}";
+    expect(sanitizeCompiledCss(compiled, OPTIONS)).not.toBe("");
+  });
+
+  it("样式规则内的嵌套 @supports 在编译期剥离，避免读侧整表清空", () => {
+    const result = compile(".hero{color:red;@supports (display:grid){display:grid}}");
+    expect(result.css).not.toContain("@supports");
+    expect(result.css).toContain("color:red");
+    expect(hasCode(result.warnings, "css_nested_at_rule")).toBe(true);
+  });
+});
+
+describe("P2 作品皮肤沙盒 · 已编译产物策略复验", () => {
+  const compileLegit = (): string =>
+    compile(
+      [
+        "@keyframes pulse{from{opacity:0}50%{opacity:.5}to{opacity:1}}",
+        "@keyframes empty{}",
+        "@keyframes fine{.5%{opacity:.25}to{opacity:1}}",
+        ".hero{position:sticky;z-index:3;animation:pulse 1.2s ease-in-out infinite;",
+        "background:url('/api/media/works/my-work/cover.png') center/cover;",
+        "clip-path:polygon(0 0,100% 0,100% 100%);filter:blur(4px);",
+        "box-shadow:0 0 4px #000,0 0 8px #111}",
+        "@supports (display:grid){.grid{display:grid}}",
+      ].join(""),
+    ).css;
+
+  it("合法编译产物（keyframes/冻结块/媒体 url/filter/双层阴影/supports）原样通过", () => {
+    const compiled = compileLegit();
+    expect(compiled).toContain("@keyframes ws-w1-pulse");
+    expect(compiled).toContain("@keyframes ws-w1-empty");
+    expect(compiled).toContain("@keyframes ws-w1-fine");
+    expect(compiled).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(compiled).toContain("@supports (display:grid)");
+    expect(compiled).toContain("animation:ws-w1-pulse");
+    expect(compiled).toContain("background:url('/api/media/works/my-work/cover.png')");
+    expect(compiled).toContain("box-shadow:0 0 4px #000,0 0 8px #111");
+    expect(sanitizeCompiledCss(compiled, OPTIONS)).toBe(
+      `.work-skin-canvas{overflow:clip;contain:layout paint}${compiled}`,
+    );
+  });
+
+  it("缺少 workId/workSlug 上下文时 fail-closed", () => {
+    const compiled = compileLegit();
+    expect(sanitizeCompiledCss(compiled)).toBe("");
+    expect(sanitizeCompiledCss(compiled, { workId: "", workSlug: "my-work" })).toBe("");
+    expect(sanitizeCompiledCss(compiled, { workId: "w1", workSlug: "  " })).toBe("");
+  });
+
+  it("超过字节预算时 fail-closed", () => {
+    const huge = `.work-skin-canvas .ws-x{--blob:${"a".repeat(70_000)}}`;
+    expect(sanitizeCompiledCss(huge, { ...OPTIONS, maxBytes: 65_536 })).toBe("");
+  });
+
+  it.each([
+    ["未加画布作用域的旧选择器", ".evil{color:red}"],
+    ["html 选择器", "html{color:red}"],
+    ["body 选择器", ".work-skin-canvas body{color:red}"],
+    ["系统 ps- 类", ".work-skin-canvas .ps-shell{color:red}"],
+    ["非 ws- 类", ".work-skin-canvas .hero{color:red}"],
+    ["非 ws-id- id", ".work-skin-canvas #hero{color:red}"],
+    ["非白名单 data-*", ".work-skin-canvas .ws-x[data-theme]{color:red}"],
+    ["嵌套规则", ".work-skin-canvas .ws-x{& .ws-y{color:red}}"],
+    ["通用兄弟组合器", ".work-skin-canvas ~ .ws-x{color:red}"],
+    [":root 伪类", ".work-skin-canvas :root{color:red}"],
+  ])("选择器违规整表拒绝：%s", (_name, css) => {
+    expect(sanitizeCompiledCss(css, OPTIONS)).toBe("");
+  });
+
+  it.each([
+    ["position:fixed", ".work-skin-canvas .ws-x{position:fixed}"],
+    ["z-index 越界", ".work-skin-canvas .ws-x{z-index:99}"],
+    ["filter 超预算", ".work-skin-canvas .ws-x{filter:blur(40px)}"],
+    ["filter 非 px", ".work-skin-canvas .ws-x{filter:blur(2rem)}"],
+    ["backdrop-filter 超预算", ".work-skin-canvas .ws-x{backdrop-filter:blur(20px)}"],
+    ["三层阴影", ".work-skin-canvas .ws-x{box-shadow:0 0 1px #000,0 0 2px #000,0 0 3px #000}"],
+    ["外部 url", ".work-skin-canvas .ws-x{background:url(https://evil.example/x.png)}"],
+    [
+      "越权作品 url",
+      ".work-skin-canvas .ws-x{background:url('/api/media/works/other-work/x.png')}",
+    ],
+    ["注释混淆 url", ".work-skin-canvas .ws-x{background:u/**/rl(https://evil.example/x.png)}"],
+    [
+      "转义目录穿越 url",
+      String.raw`.work-skin-canvas .ws-x{background:url('/api/media/works/my-work/\2e\2e/secret.png')}`,
+    ],
+    ["expression", ".work-skin-canvas .ws-x{width:expression(alert(1))}"],
+    ["转义 expression", ".work-skin-canvas .ws-x{width:e\\78 pression(alert(1))}"],
+    ["behavior", ".work-skin-canvas .ws-x{behavior:url(#default#time2)}"],
+    ["content attr", ".work-skin-canvas .ws-x{content:attr(data-secret)}"],
+    [
+      "image-set 外部源",
+      '.work-skin-canvas .ws-x{background:image-set("https://evil.example/x.png" 1x)}',
+    ],
+  ])("声明违规整表拒绝：%s", (_name, css) => {
+    expect(sanitizeCompiledCss(css, OPTIONS)).toBe("");
+  });
+
+  it("backdrop-filter 预算按整表累计复验", () => {
+    const over = [
+      ".work-skin-canvas .ws-a{backdrop-filter:blur(4px)}",
+      ".work-skin-canvas .ws-b{-webkit-backdrop-filter:blur(4px)}",
+      ".work-skin-canvas .ws-c{backdrop-filter:blur(4px)}",
+    ].join("");
+    expect(sanitizeCompiledCss(over, OPTIONS)).toBe("");
+  });
+
+  it.each([
+    ["@import", "@import url('https://evil.example/x.css');.work-skin-canvas .ws-x{color:red}"],
+    [
+      "注释混淆 @import",
+      "@im/**/port url('https://evil.example/x.css');.work-skin-canvas .ws-x{color:red}",
+    ],
+    [
+      "未重命名 keyframes",
+      "@keyframes fade{from{opacity:0}}.work-skin-canvas .ws-x{animation:fade 1s}",
+    ],
+    [
+      "keyframes 帧内违规声明",
+      "@keyframes ws-w1-fade{from{position:fixed}}.work-skin-canvas .ws-x{animation:ws-w1-fade 1s}",
+    ],
+    ["未知 at-rule", "@foo{.work-skin-canvas .ws-x{color:red}}"],
+    [
+      "篡改冻结块",
+      "@media (prefers-reduced-motion: reduce){.work-skin-canvas *{animation:none !important}}",
+    ],
+    ["媒体条件不符", "@media screen{.work-skin-canvas .ws-x{color:red}}"],
+    ["supports 内违规声明", "@supports (display:grid){.work-skin-canvas .ws-x{position:fixed}}"],
+    ["supports 内嵌套 at-rule", "@supports (display:grid){@keyframes ws-w1-x{from{opacity:0}}}"],
+  ])("at-rule 违规整表拒绝：%s", (_name, css) => {
+    expect(sanitizeCompiledCss(css, OPTIONS)).toBe("");
   });
 });
 

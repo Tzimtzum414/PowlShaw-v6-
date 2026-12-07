@@ -10,20 +10,33 @@
 import { after } from "next/server";
 
 import { getDatabase } from "../db/index.ts";
-import { drainPendingTags } from "./pending-tags.ts";
+import { drainPendingTags, type DrainResult } from "./pending-tags.ts";
 
 async function revalidateTagViaNext(tag: string): Promise<void> {
   const nextCache: typeof import("next/cache") = await import("next/cache");
   nextCache.revalidateTag(tag, { expire: 0 });
 }
 
-/** Runs one bounded drain. Never throws; the queue stays durable on failure. */
-export async function drainPendingTagQueue(): Promise<void> {
+/**
+ * Runs one bounded drain. Never throws; the queue stays durable on failure.
+ * Returns `null` when the database itself could not be reached so callers can
+ * report an honest failure instead of an empty success.
+ */
+export async function drainPendingTagQueue(): Promise<DrainResult | null> {
   try {
     const { client } = await getDatabase();
-    await drainPendingTags(client, revalidateTagViaNext);
-  } catch {
+    const result = await drainPendingTags(client, revalidateTagViaNext);
+    if (result.failed.length > 0) {
+      console.error("pending tag revalidation failed", {
+        failed: result.failed,
+        remaining: result.remaining.length,
+      });
+    }
+    return result;
+  } catch (error) {
+    console.error("pending tag drain failed", error);
     // Cron / operator will retry via POST /api/internal/revalidate.
+    return null;
   }
 }
 

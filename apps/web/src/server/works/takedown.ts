@@ -14,11 +14,8 @@
 import type { CacheTag } from "@powlshaw/contracts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
-import {
-  confirmPendingTags,
-  mergePendingTagsInTransaction,
-  type PendingTagsSnapshot,
-} from "../cache/pending-tags.ts";
+import { schedulePendingTagDrain } from "../cache/drain.ts";
+import { mergePendingTagsInTransaction, type PendingTagsSnapshot } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
   readNumber,
@@ -259,14 +256,11 @@ export async function takeDownWork(
     };
   });
   if (outcome.ok) {
-    const result = await revalidateWorkTags(outcome.cacheTags);
-    if (result.revalidated.length > 0) {
-      try {
-        await confirmPendingTags(client, result.revalidated, outcome.cacheSnapshot, now);
-      } catch {
-        // The queue keeps the tags for the next drain.
-      }
-    }
+    // Best-effort expiry for the current request. The durable queue keeps the
+    // registrations until the two-pass drain observes a later dispatch; never
+    // confirm from a single synchronous expiry (it is not a backend ack).
+    await revalidateWorkTags(outcome.cacheTags);
+    schedulePendingTagDrain();
   }
   return outcome;
 }

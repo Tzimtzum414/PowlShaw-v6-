@@ -1591,6 +1591,19 @@ describe("identity.ts", () => {
     const user = await userRow(targetId);
     expect(String(user?.["status"])).toBe("deactivated");
     expect(Number(user?.["is_active"])).toBe(0);
+
+    // The deactivation transaction must register the same fan-out as any other
+    // visibility downgrade; the control author's cache surface stays untouched.
+    const pending = await db.client.execute({
+      sql: "SELECT value_json FROM site_settings WHERE key = ?",
+      args: ["cache.pending_tags"],
+    });
+    const pendingTags = JSON.parse(String(pending.rows[0]?.["value_json"] ?? "[]")) as string[];
+    expect(pendingTags).toEqual(
+      expect.arrayContaining(["work:target-work", "author:target-author", "home"]),
+    );
+    expect(pendingTags).not.toContain("work:control-work");
+    expect(pendingTags).not.toContain("author:control-author");
   });
 
   it("updates roles, returns 404 for a missing target and has no domain self-guard", async () => {

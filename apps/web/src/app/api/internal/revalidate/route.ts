@@ -35,6 +35,13 @@ interface RequestedTags {
 /**
  * `{ tags: string[] }` (01 §5.1) is optional: an empty body drains the whole
  * durable queue. Every requested tag must pass the V6 `cacheTag` whitelist.
+ *
+ * This is only one drain pass. The queue uses a two-pass handshake (dispatch,
+ * then confirm in a later request at least `PENDING_TAGS_CONFIRM_DELAY_MS`
+ * later), so `revalidated` is empty when the tags were just dispatched and
+ * `dispatched` / `deferred` report the state. The independent confirming pass
+ * is a deployment-side scheduler (for example `.github/workflows/cache-drain.yml`)
+ * that POSTs an empty body to this same endpoint after the delay.
  */
 async function readRequestedTags(request: Request): Promise<RequestedTags> {
   let text = "";
@@ -92,6 +99,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     const result = await drainPendingTags(client, (tag) => {
       revalidateTag(tag, { expire: 0 });
     });
+    const failed = [...requestedFailed, ...result.failed];
     return privateJson(
       {
         requested: requested.tags,
@@ -101,8 +109,11 @@ export async function POST(request: Request): Promise<NextResponse> {
         conflicts: result.conflicts,
         corrupt: result.corrupt,
         batches: result.batches,
+        dispatched: result.dispatched,
+        deferred: result.deferred,
+        failed,
       },
-      200,
+      failed.length > 0 ? 503 : 200,
     );
   } catch (error) {
     // Never leak a success shape when the drain could not complete; the caller

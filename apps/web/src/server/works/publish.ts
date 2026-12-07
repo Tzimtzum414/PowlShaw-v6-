@@ -40,11 +40,8 @@ import {
   type WorksWriteFailure,
 } from "./drafts.ts";
 import { deriveWorkSlug, isReservedWorkSlug, normalizeWorkSlug } from "./ids.ts";
-import {
-  completeWorkWriteCache,
-  queueWorkWriteTags,
-  type WorkWriteCacheEvent,
-} from "./write-cache.ts";
+import { queueWorkWriteTagsInTransaction, type WorkWriteCacheEvent } from "./write-cache.ts";
+import { PendingTagsCapacityError, PendingTagsRegistrationError } from "../cache/pending-tags.ts";
 
 /** Post-`zod.parse` shape of `publishWorkInputSchema` (all defaults applied). */
 export interface PublishWorkPayload {
@@ -123,6 +120,7 @@ interface PublishCoreSuccess {
   readonly authorSlugs: readonly string[];
   readonly events: readonly WorkWriteCacheEvent[];
   readonly result: PublishWorkResultDto;
+  readonly cacheTags: readonly CacheTag[];
 }
 
 type PublishCoreOutcome = PublishCoreSuccess | WorksWriteFailure;
@@ -652,6 +650,17 @@ async function publishIntoDatabase(
         args: [input.workId],
       });
 
+      // The invalidation intent commits atomically with the work mutation.
+      const pendingTags = await queueWorkWriteTagsInTransaction(
+        tx,
+        {
+          workSlug: input.workSlug,
+          authorSlugs: authors.slugs,
+          events: event === null ? [] : [{ id: event.id, slug: event.slug }],
+        },
+        input.now,
+      );
+
       return {
         ok: true as const,
         workId: input.workId,
@@ -666,6 +675,7 @@ async function publishIntoDatabase(
           assignedOutOfComp,
           cssWarnings: input.cssWarnings,
         },
+        cacheTags: pendingTags.requested,
       };
     });
   } catch (error) {
@@ -675,28 +685,16 @@ async function publishIntoDatabase(
     if (isUniqueViolation(error, "event_submissions")) {
       return worksWriteFailure("event_conflict", 409);
     }
+    if (error instanceof PendingTagsCapacityError) {
+      // The transaction rolled back; the route must report a retryable 503
+      // rather than commit a write whose invalidation could not be queued.
+      return worksWriteFailure("pending_tags_capacity", 503);
+    }
+    if (error instanceof PendingTagsRegistrationError) {
+      return worksWriteFailure("pending_tags_registration_failed", 503);
+    }
     throw error;
   }
-}
-
-async function finalizePublish(
-  client: LibsqlClient,
-  outcome: PublishCoreOutcome,
-  scope: {
-    readonly workSlug: string;
-    readonly authorSlugs: readonly string[];
-    readonly events: readonly WorkWriteCacheEvent[];
-  },
-  now: Date,
-): Promise<PublishWorkOutcome> {
-  if (!outcome.ok) return outcome;
-  const merge = await queueWorkWriteTags(
-    client,
-    { workSlug: scope.workSlug, authorSlugs: scope.authorSlugs, events: scope.events },
-    now,
-  );
-  const tags = await completeWorkWriteCache(client, merge, now);
-  return { ...outcome, cacheTags: tags };
 }
 
 export async function publishWork(
@@ -754,17 +752,7 @@ export async function publishWork(
   };
 
   if (existing !== null) {
-    const core = await publishIntoDatabase(client, databaseInput);
-    return finalizePublish(
-      client,
-      core,
-      {
-        workSlug: slugDecision.slug,
-        authorSlugs,
-        events: core.ok ? core.events : [],
-      },
-      now,
-    );
+    return publishIntoDatabase(client, databaseInput);
   }
 
   // A derived slug is the only retryable UNIQUE collision: regenerate entropy
@@ -793,18 +781,7 @@ export async function publishWork(
       };
     }
     const core = await publishIntoDatabase(client, databaseInput);
-    if (core.ok) {
-      return finalizePublish(
-        client,
-        core,
-        {
-          workSlug: core.workSlug,
-          authorSlugs,
-          events: core.events,
-        },
-        now,
-      );
-    }
+    if (core.ok) return core;
     if (core.code === "slug_taken" && !explicitSlug) continue;
     return core;
   }

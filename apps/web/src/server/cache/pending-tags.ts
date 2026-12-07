@@ -20,13 +20,23 @@ import { withWriteTransaction } from "../auth/identity.ts";
 
 export const PENDING_TAGS_KEY = "cache.pending_tags";
 export const PENDING_TAGS_GEN_KEY = "cache.pending_tags_gen";
+/** tag → { generation, at } recorded after the first dispatch of a drain. */
+export const PENDING_TAGS_DISPATCHED_KEY = "cache.pending_tags_dispatched";
 export const PENDING_TAGS_CORRUPT_KEY = "cache.pending_tags_corrupt";
+/**
+ * A dispatched tag is only removed after a later drain dispatches the same
+ * generation again. Next.js exposes no shared-cache acknowledgement, so this is
+ * a best-effort corroboration, not proof that the shared cache was purged: a
+ * crash between the confirming commit and the platform's post-response flush
+ * can still lose the expiry. Deployments that need a hard guarantee must add an
+ * external purge acknowledgement.
+ */
+export const PENDING_TAGS_CONFIRM_DELAY_MS = 30_000;
 /** One drain batch / soft queue size. The queue is never truncated to this. */
 export const MAX_PENDING_TAGS = 500;
 /** Hard ceiling: an explicit, typed failure instead of silently dropping tags. */
 export const PENDING_TAGS_HARD_LIMIT = 2_000;
 const MAX_DRAIN_ROUNDS = 8;
-const CONFIRM_RETRIES = 3;
 const WRITE_TX_ATTEMPTS = 24;
 
 export type SqlExecutor = Pick<LibsqlClient, "execute">;
@@ -69,6 +79,16 @@ async function withWriteRetry<T>(
   throw new Error("unreachable");
 }
 
+/** A non-capacity failure while persisting the queue inside a write tx. */
+export class PendingTagsRegistrationError extends Error {
+  readonly code = "pending_tags_registration_failed";
+
+  constructor(readonly reason: unknown) {
+    super("Pending cache invalidation queue could not be persisted");
+    this.name = "PendingTagsRegistrationError";
+  }
+}
+
 export class PendingTagsCapacityError extends Error {
   readonly code = "pending_tags_capacity";
 
@@ -82,8 +102,16 @@ export class PendingTagsCapacityError extends Error {
 
 // Keep numeric generations readable for rows from before this change. All new
 // registrations use UUIDs, so draining a tag cannot reset its generation.
-type RegistrationGeneration = string | number;
+export type RegistrationGeneration = string | number;
 type Registrations = Record<string, RegistrationGeneration>;
+
+export interface PendingTagsDispatchRecord {
+  /** `null` for a legacy entry registered before generations existed. */
+  readonly generation: RegistrationGeneration | null;
+  readonly at: string;
+}
+
+type Dispatches = Record<string, PendingTagsDispatchRecord>;
 
 export interface PendingTagsSnapshot {
   readonly raw: string;
@@ -103,6 +131,7 @@ interface PendingTagsState {
   readonly tags: CacheTag[];
   readonly raw: string | null;
   readonly registrations: Registrations;
+  readonly dispatched: Dispatches;
   readonly corrupt: boolean;
 }
 
@@ -135,18 +164,49 @@ function parseRegistrations(raw: unknown): Registrations {
   }
 }
 
+function parseDispatches(raw: unknown): Dispatches {
+  if (typeof raw !== "string") return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const dispatches: Dispatches = {};
+    for (const [tag, value] of Object.entries(parsed)) {
+      if (!isCacheTag(tag) || value === null || typeof value !== "object") continue;
+      const record = value as { generation?: unknown; at?: unknown };
+      if (typeof record.at !== "string" || !Number.isFinite(Date.parse(record.at))) continue;
+      const generation = record.generation;
+      if (
+        generation !== null &&
+        !(
+          (typeof generation === "string" && generation.length > 0) ||
+          (typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 0)
+        )
+      ) {
+        continue;
+      }
+      dispatches[tag] = { generation, at: record.at };
+    }
+    return dispatches;
+  } catch {
+    return {};
+  }
+}
+
 async function readState(executor: SqlExecutor): Promise<PendingTagsState> {
   const result = await executor.execute({
-    sql: "SELECT key, value_json FROM site_settings WHERE key IN (?, ?)",
-    args: [PENDING_TAGS_KEY, PENDING_TAGS_GEN_KEY],
+    sql: "SELECT key, value_json FROM site_settings WHERE key IN (?, ?, ?)",
+    args: [PENDING_TAGS_KEY, PENDING_TAGS_GEN_KEY, PENDING_TAGS_DISPATCHED_KEY],
   });
   let raw: string | null = null;
   let registrationsRaw: unknown = null;
+  let dispatchedRaw: unknown = null;
   for (const row of result.rows) {
     if (row["key"] === PENDING_TAGS_KEY) {
       raw = typeof row["value_json"] === "string" ? row["value_json"] : null;
     } else if (row["key"] === PENDING_TAGS_GEN_KEY) {
       registrationsRaw = row["value_json"];
+    } else if (row["key"] === PENDING_TAGS_DISPATCHED_KEY) {
+      dispatchedRaw = row["value_json"];
     }
   }
 
@@ -165,7 +225,13 @@ async function readState(executor: SqlExecutor): Promise<PendingTagsState> {
     }
   }
 
-  return { tags, raw, registrations: parseRegistrations(registrationsRaw), corrupt };
+  return {
+    tags,
+    raw,
+    registrations: parseRegistrations(registrationsRaw),
+    dispatched: parseDispatches(dispatchedRaw),
+    corrupt,
+  };
 }
 
 async function quarantineCorrupt(
@@ -186,12 +252,19 @@ async function writeState(
   executor: SqlExecutor,
   tags: readonly CacheTag[],
   registrations: Readonly<Registrations>,
+  dispatched: Readonly<Dispatches>,
   nowIso: string,
 ): Promise<void> {
   const kept: Registrations = {};
+  const keptDispatches: Dispatches = {};
   for (const tag of tags) {
     const generation = registrations[tag];
     if (generation !== undefined) kept[tag] = generation;
+    const record = dispatched[tag];
+    if (record === undefined) continue;
+    const matches =
+      generation === undefined ? record.generation === null : record.generation === generation;
+    if (matches) keptDispatches[tag] = record;
   }
   await executor.execute({
     sql: `INSERT INTO site_settings (key, value_json, updated_at)
@@ -204,6 +277,12 @@ async function writeState(
           VALUES (?, ?, ?)
           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
     args: [PENDING_TAGS_GEN_KEY, JSON.stringify(kept), nowIso],
+  });
+  await executor.execute({
+    sql: `INSERT INTO site_settings (key, value_json, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [PENDING_TAGS_DISPATCHED_KEY, JSON.stringify(keptDispatches), nowIso],
   });
 }
 
@@ -248,7 +327,9 @@ export async function mergePendingTagsInTransaction(
     const generation = randomUUID();
     for (const tag of accepted) registrations[tag] = generation;
   }
-  await writeState(tx, merged, registrations, nowIso);
+  const dispatched: Dispatches = state.corrupt ? {} : { ...state.dispatched };
+  for (const tag of accepted) delete dispatched[tag];
+  await writeState(tx, merged, registrations, dispatched, nowIso);
   return {
     requested: accepted,
     tags: merged,
@@ -265,44 +346,8 @@ export async function mergePendingTags(
   return withWriteRetry(client, (tx) => mergePendingTagsInTransaction(tx, tags, now));
 }
 
-/**
- * Removes tags that were revalidated successfully, but only when their
- * generation has not changed since the snapshot. Re-registered tags survive.
- */
-export async function confirmPendingTags(
-  client: LibsqlClient,
-  confirmed: readonly CacheTag[],
-  snapshot: PendingTagsSnapshot | null,
-  now = new Date(),
-): Promise<CacheTag[]> {
-  if (snapshot === null || confirmed.length === 0) return [];
-  const remove = new Set(confirmed);
-
-  for (let attempt = 0; attempt < CONFIRM_RETRIES; attempt += 1) {
-    try {
-      return await withWriteRetry(client, async (tx) => {
-        const state = await readState(tx);
-        if (state.corrupt) return [];
-        const cleared = state.tags.filter((tag) => {
-          const generation = snapshot.registrations[tag];
-          return (
-            remove.has(tag) && generation !== undefined && state.registrations[tag] === generation
-          );
-        });
-        if (cleared.length === 0) return [];
-        const clearedSet = new Set(cleared);
-        const remaining = state.tags.filter((tag) => !clearedSet.has(tag));
-        await writeState(tx, remaining, state.registrations, now.toISOString());
-        return cleared;
-      });
-    } catch (error) {
-      if (attempt === CONFIRM_RETRIES - 1) throw error;
-    }
-  }
-  return [];
-}
-
 export interface DrainResult {
+  /** Tags whose queued generation was confirmed and removed in this drain. */
   revalidated: CacheTag[];
   remaining: CacheTag[];
   conflicts: number;
@@ -310,6 +355,12 @@ export interface DrainResult {
   corrupt: boolean;
   /** Number of batch transactions committed. */
   batches: number;
+  /** Tags dispatched for the first time in this drain (kept queued). */
+  dispatched: CacheTag[];
+  /** Tags already dispatched once and still waiting out the confirm delay. */
+  deferred: CacheTag[];
+  /** Tags whose revalidation callback threw in this drain. */
+  failed: CacheTag[];
 }
 
 interface DrainAttempt {
@@ -319,117 +370,138 @@ interface DrainAttempt {
 
 async function applyDrainBatch(
   client: LibsqlClient,
-  done: readonly CacheTag[],
+  confirmed: readonly CacheTag[],
+  dispatched: Readonly<Dispatches>,
   snapshot: PendingTagsState,
   nowIso: string,
 ): Promise<DrainAttempt> {
   return withWriteRetry(client, async (tx) => {
     const fresh = await readState(tx);
     if (fresh.corrupt || fresh.raw !== snapshot.raw) return { applied: false, cleared: [] };
-    const cleared = done.filter((tag) => fresh.registrations[tag] === snapshot.registrations[tag]);
-    if (cleared.length === 0) {
-      return { applied: true, cleared: [] };
-    }
+    const cleared = confirmed.filter(
+      (tag) => fresh.registrations[tag] === snapshot.registrations[tag],
+    );
     const clearedSet = new Set(cleared);
     const remaining = fresh.tags.filter((tag) => !clearedSet.has(tag));
-    await writeState(tx, remaining, fresh.registrations, nowIso);
+    await writeState(tx, remaining, fresh.registrations, dispatched, nowIso);
     return { applied: true, cleared };
   });
 }
 
 /**
- * Drains `cache.pending_tags` in bounded batches. Each tag is revalidated
- * before the queue is rewritten; a failed or re-registered tag stays queued.
- * Concurrent writers are detected through the raw queue CAS and retried.
+ * Drains `cache.pending_tags` in bounded batches using a two-pass handshake:
+ * the first drain dispatches each tag and records `{ generation, at }` in
+ * `cache.pending_tags_dispatched`; a later drain at least
+ * `PENDING_TAGS_CONFIRM_DELAY_MS` afterwards dispatches the same generation
+ * again and only then removes it. A re-registration bumps the generation, so a
+ * stale confirmation can never erase newer intent. Failed dispatches stay
+ * queued and are reported. Concurrent writers are detected through the raw
+ * queue CAS and retried.
  */
 export async function drainPendingTags(
   client: LibsqlClient,
   revalidate: (tag: CacheTag) => void | Promise<void>,
   maxRetries = 3,
+  now = new Date(),
 ): Promise<DrainResult> {
   const revalidated: CacheTag[] = [];
+  const dispatched: CacheTag[] = [];
+  const deferred: CacheTag[] = [];
+  const failed: CacheTag[] = [];
   let conflicts = 0;
   let corrupt = false;
   let batches = 0;
-  const revalidatedGenerations = new Map<CacheTag, RegistrationGeneration>();
+  const visited = new Set<CacheTag>();
+  const nowIso = now.toISOString();
+  const nowMs = now.getTime();
+
+  const result = async (): Promise<DrainResult> => ({
+    revalidated: [...new Set(revalidated)],
+    remaining: await loadPendingTags(client),
+    conflicts,
+    corrupt,
+    batches,
+    dispatched: [...new Set(dispatched)],
+    deferred: [...new Set(deferred)],
+    failed: [...new Set(failed)],
+  });
 
   for (let round = 0; round < MAX_DRAIN_ROUNDS; round += 1) {
-    let state: PendingTagsState | null = null;
+    let progressed = false;
     for (let attempt = 0; attempt < maxRetries; attempt += 1) {
-      state = await readState(client);
-      if (state.corrupt) break;
-      if (state.tags.length === 0) {
-        return { revalidated, remaining: [], conflicts, corrupt, batches };
+      const state = await readState(client);
+      if (state.corrupt) {
+        if (state.raw !== null) {
+          const raw = state.raw;
+          const applied = await withWriteRetry(client, async (tx) => {
+            const fresh = await readState(tx);
+            if (fresh.raw !== raw || !fresh.corrupt) return false;
+            await quarantineCorrupt(tx, raw, nowIso);
+            await writeState(tx, [], {}, {}, nowIso);
+            return true;
+          });
+          if (applied) {
+            corrupt = true;
+            batches += 1;
+            progressed = true;
+          }
+        }
+        break;
       }
-      const nowIso = new Date().toISOString();
-      const batch = state.tags.slice(0, MAX_PENDING_TAGS);
-      const done: CacheTag[] = [];
+
+      const batch = state.tags.filter((tag) => !visited.has(tag)).slice(0, MAX_PENDING_TAGS);
+      if (batch.length === 0) return result();
+
+      const nextDispatched: Dispatches = { ...state.dispatched };
+      const confirmed: CacheTag[] = [];
       for (const tag of batch) {
         const generation = state.registrations[tag];
-        if (generation !== undefined && revalidatedGenerations.get(tag) === generation) {
-          done.push(tag);
+        const record = state.dispatched[tag];
+        const matches =
+          record !== undefined &&
+          (generation === undefined
+            ? record.generation === null
+            : record.generation === generation);
+        if (matches) {
+          const dispatchedAt = Date.parse(record.at);
+          if (
+            Number.isFinite(dispatchedAt) &&
+            nowMs - dispatchedAt < PENDING_TAGS_CONFIRM_DELAY_MS
+          ) {
+            deferred.push(tag);
+            continue;
+          }
+          try {
+            await revalidate(tag);
+            confirmed.push(tag);
+            delete nextDispatched[tag];
+          } catch {
+            failed.push(tag);
+          }
           continue;
         }
         try {
           await revalidate(tag);
-          // A retry can reuse success only for the same registration. A legacy
-          // entry without a generation must be revalidated on every retry.
-          if (generation !== undefined) revalidatedGenerations.set(tag, generation);
-          done.push(tag);
+          nextDispatched[tag] = { generation: generation ?? null, at: nowIso };
+          dispatched.push(tag);
         } catch {
-          // A failed tag stays queued for the next drain.
+          failed.push(tag);
         }
       }
-      const applied = await applyDrainBatch(client, done, state, nowIso);
+
+      const applied = await applyDrainBatch(client, confirmed, nextDispatched, state, nowIso);
       if (!applied.applied) {
         conflicts += 1;
         continue;
       }
       batches += 1;
-      revalidated.push(...done);
-      // No tag could be cleared: every revalidated tag was re-registered
-      // concurrently or the whole batch failed. Retrying in this drain would
-      // only spin, so report the remaining queue and let the next drain retry.
-      if (applied.cleared.length === 0) {
-        return {
-          revalidated,
-          remaining: await loadPendingTags(client),
-          conflicts,
-          corrupt,
-          batches,
-        };
-      }
-      state = null;
+      progressed = true;
+      revalidated.push(...applied.cleared);
+      for (const tag of batch) visited.add(tag);
       break;
     }
-    if (state !== null) {
-      // Corrupt queue: quarantine it once, then continue with the next batch.
-      const nowIso = new Date().toISOString();
-      const raw = state.raw;
-      if (raw !== null) {
-        const applied = await withWriteRetry(client, async (tx) => {
-          const fresh = await readState(tx);
-          if (fresh.raw !== raw || !fresh.corrupt) return false;
-          await quarantineCorrupt(tx, raw, nowIso);
-          await writeState(tx, [], {}, nowIso);
-          return true;
-        });
-        if (applied) {
-          corrupt = true;
-          batches += 1;
-          continue;
-        }
-      }
-      conflicts += 1;
-      continue;
-    }
+    if (!progressed) break;
   }
 
-  return {
-    revalidated,
-    remaining: await loadPendingTags(client),
-    conflicts,
-    corrupt,
-    batches,
-  };
+  return result();
 }

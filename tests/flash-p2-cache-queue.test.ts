@@ -18,12 +18,13 @@ import { cacheTag } from "@powlshaw/contracts";
 import { createDatabase, type DatabaseHandle, type LibsqlClient } from "../packages/db/src/client";
 import { migrate } from "../packages/db/src/migrate";
 import {
-  confirmPendingTags,
   drainPendingTags,
   loadPendingTags,
   MAX_PENDING_TAGS,
   mergePendingTags,
+  PENDING_TAGS_CONFIRM_DELAY_MS,
   PENDING_TAGS_CORRUPT_KEY,
+  PENDING_TAGS_DISPATCHED_KEY,
   PENDING_TAGS_GEN_KEY,
   PENDING_TAGS_HARD_LIMIT,
   PENDING_TAGS_KEY,
@@ -145,49 +146,58 @@ describe("mergePendingTags", () => {
   });
 });
 
-describe("confirmPendingTags", () => {
-  it("removes only snapshot tags that were not re-registered", async () => {
-    const first = await mergePendingTags(client(), [cacheTag.work("a"), cacheTag.work("b")]);
-    expect(first.snapshot).not.toBeNull();
-    if (first.snapshot === null) return;
-    await mergePendingTags(client(), [cacheTag.work("b")]);
-
-    const cleared = await confirmPendingTags(
-      client(),
-      [cacheTag.work("a"), cacheTag.work("b")],
-      first.snapshot,
-    );
-    expect(cleared).toEqual([cacheTag.work("a")]);
-    expect(await loadPendingTags(client())).toEqual([cacheTag.work("b")]);
-  });
-
-  it("is a no-op without a snapshot or confirmations", async () => {
-    await mergePendingTags(client(), [cacheTag.work("keep")]);
-    expect(await confirmPendingTags(client(), [cacheTag.work("keep")], null)).toEqual([]);
-    expect(await confirmPendingTags(client(), [], null)).toEqual([]);
-    expect(await loadPendingTags(client())).toEqual([cacheTag.work("keep")]);
-  });
-});
-
 describe("drainPendingTags", () => {
-  it("revalidates every tag and clears the queue", async () => {
-    await mergePendingTags(client(), [cacheTag.work("a"), cacheTag.home(), cacheTag.feed()]);
+  const afterConfirmDelay = () => new Date(Date.now() + PENDING_TAGS_CONFIRM_DELAY_MS + 1_000);
+
+  it("dispatches every tag once and clears it only after a later confirmation", async () => {
+    const tags = [cacheTag.work("a"), cacheTag.home(), cacheTag.feed()];
+    await mergePendingTags(client(), tags);
     const seen: string[] = [];
-    const result = await drainPendingTags(client(), (tag) => {
+    const first = await drainPendingTags(client(), (tag) => {
       seen.push(tag);
     });
-    expect(result.remaining).toEqual([]);
-    expect(result.corrupt).toBe(false);
-    expect(seen.sort()).toEqual([cacheTag.work("a"), cacheTag.home(), cacheTag.feed()].sort());
+    expect(first.dispatched.sort()).toEqual(tags.sort());
+    expect(first.revalidated).toEqual([]);
+    expect(first.remaining.sort()).toEqual(tags.sort());
+    expect(seen.sort()).toEqual(tags.sort());
+    expect(await loadPendingTags(client())).toHaveLength(tags.length);
+    const dispatched = await readSiteSetting(client(), PENDING_TAGS_DISPATCHED_KEY);
+    expect(dispatched).toMatchObject({
+      [cacheTag.work("a")]: { at: expect.any(String) },
+    });
+
+    const second = await drainPendingTags(
+      client(),
+      (tag) => {
+        seen.push(tag);
+      },
+      3,
+      afterConfirmDelay(),
+    );
+    expect(second.revalidated.sort()).toEqual(tags.sort());
+    expect(second.remaining).toEqual([]);
     expect(await loadPendingTags(client())).toEqual([]);
   });
 
   it("keeps failed tags queued and reports them", async () => {
     await mergePendingTags(client(), [cacheTag.work("ok"), cacheTag.work("bad")]);
-    const result = await drainPendingTags(client(), (tag) => {
+    const first = await drainPendingTags(client(), (tag) => {
       if (tag === cacheTag.work("bad")) throw new Error("fixture revalidate failure");
     });
-    expect(result.remaining).toEqual([cacheTag.work("bad")]);
+    expect(first.dispatched).toEqual([cacheTag.work("ok")]);
+    expect(first.failed).toEqual([cacheTag.work("bad")]);
+    expect(first.remaining.sort()).toEqual([cacheTag.work("ok"), cacheTag.work("bad")].sort());
+
+    const second = await drainPendingTags(
+      client(),
+      (tag) => {
+        if (tag === cacheTag.work("bad")) throw new Error("fixture revalidate failure");
+      },
+      3,
+      afterConfirmDelay(),
+    );
+    expect(second.revalidated).toEqual([cacheTag.work("ok")]);
+    expect(second.failed).toEqual([cacheTag.work("bad")]);
     expect(await loadPendingTags(client())).toEqual([cacheTag.work("bad")]);
   });
 
@@ -195,16 +205,21 @@ describe("drainPendingTags", () => {
     await mergePendingTags(client(), [cacheTag.work("first")]);
     let injected = false;
     const seen: string[] = [];
-    const result = await drainPendingTags(client(), async (tag) => {
+    const first = await drainPendingTags(client(), async (tag) => {
       seen.push(tag);
       if (!injected) {
         injected = true;
         await mergePendingTags(client(), [cacheTag.work("late")]);
       }
     });
-    expect(result.remaining).toEqual([]);
-    expect(result.conflicts).toBeGreaterThan(0);
+    expect(first.conflicts).toBeGreaterThan(0);
     expect(seen).toContain(cacheTag.work("late"));
+    expect(first.remaining.sort()).toEqual([cacheTag.work("first"), cacheTag.work("late")].sort());
+
+    const second = await drainPendingTags(client(), () => {}, 3, afterConfirmDelay());
+    expect(second.revalidated.sort()).toEqual(
+      [cacheTag.work("first"), cacheTag.work("late")].sort(),
+    );
     expect(await loadPendingTags(client())).toEqual([]);
   });
 
@@ -214,12 +229,24 @@ describe("drainPendingTags", () => {
     );
     await mergePendingTags(client(), bulk);
     let calls = 0;
-    const result = await drainPendingTags(client(), () => {
+    const first = await drainPendingTags(client(), () => {
       calls += 1;
     });
     expect(calls).toBe(PENDING_TAGS_HARD_LIMIT);
-    expect(result.batches).toBeGreaterThan(1);
-    expect(result.remaining).toEqual([]);
+    expect(first.batches).toBeGreaterThan(1);
+    expect(first.remaining).toHaveLength(PENDING_TAGS_HARD_LIMIT);
+
+    const second = await drainPendingTags(
+      client(),
+      () => {
+        calls += 1;
+      },
+      3,
+      afterConfirmDelay(),
+    );
+    expect(calls).toBe(PENDING_TAGS_HARD_LIMIT * 2);
+    expect(second.batches).toBeGreaterThan(1);
+    expect(second.remaining).toEqual([]);
     expect(await loadPendingTags(client())).toEqual([]);
   });
 

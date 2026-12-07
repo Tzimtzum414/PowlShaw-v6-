@@ -22,7 +22,8 @@ import {
   type Executor,
   type WorksWriteFailure,
 } from "./drafts.ts";
-import { completeWorkWriteCache, queueWorkWriteTags } from "./write-cache.ts";
+import { queueWorkWriteTagsInTransaction } from "./write-cache.ts";
+import { PendingTagsCapacityError, PendingTagsRegistrationError } from "../cache/pending-tags.ts";
 
 export interface WithdrawWorkParams {
   readonly actorId: string;
@@ -164,62 +165,76 @@ export async function withdrawWork(
     return worksWriteFailure("forbidden", 403);
   }
 
-  const authorSlugs = await loadWorkAuthorSlugs(client, initial.id);
-  const outcome = await withWriteTransaction(client, async (tx) => {
-    const current = await loadWithdrawTarget(tx, params.workId);
-    if (current === null) return worksWriteFailure("not_found", 404);
-    if (!(await isWorkOwner(tx, current.id, params.actorId))) {
-      return worksWriteFailure("forbidden", 403);
-    }
-    if (!WITHDRAWABLE_VISIBILITIES.has(current.visibility)) {
-      return worksWriteFailure("withdraw_blocked", 409, current.version);
-    }
-    if (current.initialPublishedAt === null) {
-      return worksWriteFailure("withdraw_blocked", 409, current.version);
-    }
-    const publishedMs = Date.parse(current.initialPublishedAt);
-    if (!Number.isFinite(publishedMs)) {
-      return worksWriteFailure("withdraw_blocked", 409, current.version);
-    }
-    const windowMs = WORK_SELF_WITHDRAW_WINDOW_MINUTES * 60_000;
-    if (now.getTime() - publishedMs > windowMs) {
-      return worksWriteFailure("withdraw_blocked", 409, current.version);
-    }
-    if ((await countEventSubmissions(tx, current.id)) > 0) {
-      return worksWriteFailure("withdraw_blocked", 409, current.version);
-    }
-    if ((await countExternalInteractions(tx, current.id)) > 0) {
-      return worksWriteFailure("withdraw_blocked", 409, current.version);
-    }
+  try {
+    return await withWriteTransaction(client, async (tx) => {
+      const current = await loadWithdrawTarget(tx, params.workId);
+      if (current === null) return worksWriteFailure("not_found", 404);
+      if (!(await isWorkOwner(tx, current.id, params.actorId))) {
+        return worksWriteFailure("forbidden", 403);
+      }
+      if (!WITHDRAWABLE_VISIBILITIES.has(current.visibility)) {
+        return worksWriteFailure("withdraw_blocked", 409, current.version);
+      }
+      if (current.initialPublishedAt === null) {
+        return worksWriteFailure("withdraw_blocked", 409, current.version);
+      }
+      const publishedMs = Date.parse(current.initialPublishedAt);
+      if (!Number.isFinite(publishedMs)) {
+        return worksWriteFailure("withdraw_blocked", 409, current.version);
+      }
+      const windowMs = WORK_SELF_WITHDRAW_WINDOW_MINUTES * 60_000;
+      if (now.getTime() - publishedMs > windowMs) {
+        return worksWriteFailure("withdraw_blocked", 409, current.version);
+      }
+      if ((await countEventSubmissions(tx, current.id)) > 0) {
+        return worksWriteFailure("withdraw_blocked", 409, current.version);
+      }
+      if ((await countExternalInteractions(tx, current.id)) > 0) {
+        return worksWriteFailure("withdraw_blocked", 409, current.version);
+      }
 
-    const nextVersion = current.version + 1;
-    const updated = await tx.execute({
-      sql: `UPDATE works
+      const nextVersion = current.version + 1;
+      const updated = await tx.execute({
+        sql: `UPDATE works
                SET visibility = 'draft', version = ?, needs_search_reindex = 1,
                    content_updated_at = ?
              WHERE id = ? AND version = ?`,
-      args: [nextVersion, now.toISOString(), current.id, current.version],
+        args: [nextVersion, now.toISOString(), current.id, current.version],
+      });
+      if (updated.rowsAffected === 0) {
+        const fresh = await loadWithdrawTarget(tx, current.id);
+        return worksWriteFailure("version_conflict", 409, fresh?.version ?? current.version);
+      }
+      await tx.execute({
+        sql: "UPDATE work_chapters SET visibility = 'draft', updated_at = ? WHERE work_id = ?",
+        args: [now.toISOString(), current.id],
+      });
+
+      // Read the credited pen names and record the invalidation intent inside
+      // the same transaction: a rollback must also discard the cache intent.
+      const authorSlugs = await loadWorkAuthorSlugs(tx, current.id);
+      const pendingTags = await queueWorkWriteTagsInTransaction(
+        tx,
+        { workSlug: current.slug, authorSlugs },
+        now,
+      );
+
+      return {
+        ok: true as const,
+        workId: current.id,
+        workSlug: current.slug,
+        visibility: "draft" as const,
+        version: nextVersion,
+        cacheTags: pendingTags.requested,
+      };
     });
-    if (updated.rowsAffected === 0) {
-      const fresh = await loadWithdrawTarget(tx, current.id);
-      return worksWriteFailure("version_conflict", 409, fresh?.version ?? current.version);
+  } catch (error) {
+    if (error instanceof PendingTagsCapacityError) {
+      return worksWriteFailure("pending_tags_capacity", 503);
     }
-    await tx.execute({
-      sql: "UPDATE work_chapters SET visibility = 'draft', updated_at = ? WHERE work_id = ?",
-      args: [now.toISOString(), current.id],
-    });
-
-    return {
-      ok: true as const,
-      workId: current.id,
-      workSlug: current.slug,
-      visibility: "draft" as const,
-      version: nextVersion,
-    };
-  });
-  if (!outcome.ok) return outcome;
-
-  const merge = await queueWorkWriteTags(client, { workSlug: outcome.workSlug, authorSlugs }, now);
-  const tags = await completeWorkWriteCache(client, merge, now);
-  return { ...outcome, cacheTags: tags };
+    if (error instanceof PendingTagsRegistrationError) {
+      return worksWriteFailure("pending_tags_registration_failed", 503);
+    }
+    throw error;
+  }
 }

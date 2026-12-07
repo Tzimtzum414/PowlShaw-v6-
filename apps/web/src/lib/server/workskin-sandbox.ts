@@ -1,4 +1,10 @@
-import postcss, { type AtRule, type ChildNode, type Declaration, type Root } from "postcss";
+import postcss, {
+  type AtRule,
+  type ChildNode,
+  type Declaration,
+  type Root,
+  type Rule,
+} from "postcss";
 import selectorParser from "postcss-selector-parser";
 import sanitizeHtml from "sanitize-html";
 import type { CssSandboxWarningDto } from "@powlshaw/contracts";
@@ -18,6 +24,14 @@ import { WORK_CUSTOM_CSS_MAX_BYTES } from "@powlshaw/contracts";
 export const WORKSKIN_SCOPE_CLASS = "work-skin-canvas";
 export const WORKSKIN_CLASS_PREFIX = "ws-";
 export const WORKSKIN_MAX_CSS_BYTES = WORK_CUSTOM_CSS_MAX_BYTES;
+/**
+ * Scoping a 64 KiB raw stylesheet prefixes every selector and can multiply its
+ * serialized size. The read-side validator must not reject the compiler's own
+ * bounded output, or a legal stylesheet silently becomes an empty one.
+ */
+export const WORKSKIN_MAX_COMPILED_CSS_BYTES = WORKSKIN_MAX_CSS_BYTES * 8;
+/** Canvas containment the read gate prepends to every accepted artifact. */
+const WORKSKIN_COMPILED_CONTAINMENT = `.${WORKSKIN_SCOPE_CLASS}{overflow:clip;contain:layout paint}`;
 export const WORKSKIN_MAX_BLUR_PX = 12;
 export const WORKSKIN_MAX_BACKDROP_BLUR_PX = 8;
 export const WORKSKIN_MAX_BACKDROP_FILTERS = 2;
@@ -664,6 +678,34 @@ const stripBannedAtRules = (root: Root, warnings: CssSandboxWarningDto[]): void 
   });
 };
 
+/**
+ * CSS nesting permits at-rules inside a style rule, but the compiled artifact
+ * is validated as flat scoped selectors. Drop them at compile time so a legal
+ * authored block can never produce an artifact that the read gate rejects.
+ */
+const stripNestedAtRules = (root: Root, warnings: CssSandboxWarningDto[]): void => {
+  root.walkAtRules((atRule) => {
+    if (atRule.parent?.type !== "rule") return;
+    const position = nodePosition(atRule);
+    // Keep the historical `css_selector_escape` signal when the removed block
+    // contains native nesting; tooling and the old sandbox tests rely on it.
+    let hasNesting = false;
+    atRule.walkRules((nestedRule) => {
+      if (nestedRule.selector.includes("&")) hasNesting = true;
+    });
+    warnings.push(
+      makeWarning(
+        hasNesting ? "css_selector_escape" : "css_nested_at_rule",
+        "stripped",
+        hasNesting ? "作品样式暂不支持嵌套选择器" : "嵌套 at-rule 暂不支持",
+        position.line,
+        position.column,
+      ),
+    );
+    atRule.remove();
+  });
+};
+
 const appendReducedMotionFreeze = (
   root: Root,
   options: WorkskinSandboxOptions,
@@ -719,16 +761,324 @@ const stripComments = (root: Root): void => {
   });
 };
 
+export interface SanitizeCompiledCssOptions {
+  readonly workId: string;
+  readonly workSlug: string;
+  /** Override for tests; production uses the compiled-artifact budget. */
+  readonly maxBytes?: number;
+}
+
+interface CompiledCssValidationContext {
+  readonly workSlug: string;
+  readonly keyframePrefix: string;
+  readonly backdropBudget: { remaining: number };
+}
+
+const COMPILED_URL_TOKEN = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
+
+const COMPILED_KEYFRAME_FRAME =
+  /^(?:from|to|(?:\d+(?:\.\d+)?|\.\d+)%)(?:\s*,\s*(?:from|to|(?:\d+(?:\.\d+)?|\.\d+)%))*$/i;
+
+const REDUCED_MOTION_SELECTORS = [
+  `.${WORKSKIN_SCOPE_CLASS} *`,
+  `.${WORKSKIN_SCOPE_CLASS} *::before`,
+  `.${WORKSKIN_SCOPE_CLASS} *::after`,
+] as const;
+
+const REDUCED_MOTION_DECLARATIONS = new Map([
+  ["animation", "none"],
+  ["transition", "none"],
+  ["scroll-behavior", "auto"],
+]);
+
+/** Compare at-rule parameters without whitespace noise. */
+const compactCssText = (value: string): string => value.replace(/\s+/g, "").toLowerCase();
+
+/** Strip quoted payloads before testing for executable token sequences. */
+const stripCssStringLiterals = (value: string): string =>
+  value.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+
+const compiledValueHasExpression = (value: string): boolean =>
+  /\bexpression\s*\(/i.test(stripCssStringLiterals(deobfuscateCssValue(value)));
+
+const compiledFilterWithinBudget = (value: string, maxBlurPx: number): boolean => {
+  const normalized = deobfuscateCssValue(value);
+  if (/var\(|env\(/i.test(normalized)) return false;
+  if (hasUnboundedBlur(normalized)) return false;
+  return Array.from(normalized.matchAll(/blur\(\s*([^)]*)\)/gi)).every((match) => {
+    const argument = (match[1] ?? "").trim();
+    if (argument === "0") return true;
+    const px = /^(-?\d+(?:\.\d+)?)px$/i.exec(argument);
+    if (!px) return false;
+    const numeric = Number.parseFloat(px[1] ?? "");
+    return Number.isFinite(numeric) && numeric >= 0 && numeric <= maxBlurPx;
+  });
+};
+
+const compiledDeclarationUrlsAreSafe = (decl: Declaration, workSlug: string): boolean => {
+  const visual = deobfuscateCssValue(decl.value);
+  if (AMBIGUOUS_IMAGE_FUNCTIONS.test(visual)) return false;
+  const urlTokens = countUrlTokens(visual);
+  if (urlTokens === 0) return true;
+  // Escaped/comment-obfuscated `url()` cannot be audited reliably.
+  if (urlTokens !== countPlainUrlTokens(decl.value)) return false;
+  let safe = true;
+  decl.value.replace(COMPILED_URL_TOKEN, (match, _quote, raw: string) => {
+    // Decode CSS escapes before the path audit (`\2e\2e` is `..`).
+    const url = decodeCssEscapes(raw.trim());
+    if (!isSafeUrl(url, workSlug)) safe = false;
+    return match;
+  });
+  return safe;
+};
+
 /**
- * Re-sanitize a stored `compiled_scoped_css` value.
- *
- * Rows written before comment stripping may still embed authored notes, so the
- * reading DTO path runs them through the same AST cleanup. Parse failures fail
- * closed (empty CSS) instead of returning the unsanitized artifact.
+ * Revalidate one declaration of an already compiled artifact against the
+ * current sandbox policy. Values are inspected, never rewritten: a violation
+ * fails the whole artifact instead of silently changing its appearance.
  */
-export function sanitizeCompiledCss(compiledCss: string): string {
+const compiledDeclarationIsAllowed = (
+  decl: Declaration,
+  context: CompiledCssValidationContext,
+): boolean => {
+  const prop = decodeCssEscapes(decl.prop).toLowerCase().trim();
+  const value = deobfuscateCssValue(decl.value).trim();
+
+  if (compiledValueHasExpression(decl.value)) return false;
+
+  if (prop === "position") {
+    return ALLOWED_POSITION_VALUES.has(value.toLowerCase());
+  }
+
+  if (prop === "z-index") {
+    if (!/^[+-]?\d+$/.test(value)) return false;
+    const numeric = Number.parseInt(value, 10);
+    return numeric >= WORKSKIN_MIN_Z_INDEX && numeric <= WORKSKIN_MAX_Z_INDEX;
+  }
+
+  if (prop === "-ms-filter") return false;
+
+  if (prop === "filter" || prop === "-webkit-filter") {
+    // Trident's AlphaImageLoader lives inside a `filter` value without `url(`;
+    // it can still fetch an external image, so reject the whole legacy form.
+    if (/progid\s*:|alphaimageloader|src\s*=/i.test(value)) return false;
+    return (
+      compiledFilterWithinBudget(decl.value, WORKSKIN_MAX_BLUR_PX) &&
+      compiledDeclarationUrlsAreSafe(decl, context.workSlug)
+    );
+  }
+
+  if (prop === "backdrop-filter" || prop === "-webkit-backdrop-filter") {
+    if (context.backdropBudget.remaining <= 0) return false;
+    if (!compiledFilterWithinBudget(decl.value, WORKSKIN_MAX_BACKDROP_BLUR_PX)) return false;
+    if (!compiledDeclarationUrlsAreSafe(decl, context.workSlug)) return false;
+    context.backdropBudget.remaining -= 1;
+    return true;
+  }
+
+  if (prop === "box-shadow" || prop === "-webkit-box-shadow") {
+    return (
+      shadowLayerCount(decl.value) <= WORKSKIN_MAX_SHADOW_LAYERS &&
+      compiledDeclarationUrlsAreSafe(decl, context.workSlug)
+    );
+  }
+
+  if (prop === "behavior" || prop === "-moz-binding") return false;
+
+  if (prop === "content" && /attr\(|url\(/i.test(deobfuscateCssValue(decl.value))) return false;
+
+  return compiledDeclarationUrlsAreSafe(decl, context.workSlug);
+};
+
+/**
+ * A compiled selector must already start inside the canvas (`>` or descendant)
+ * and only use names the compiler itself can emit.
+ */
+const compiledSelectorIsAllowed = (selector: string): boolean => {
+  let allowed = true;
+  try {
+    selectorParser((selectorRoot) => {
+      const [first, relation] = selectorRoot.first?.nodes ?? [];
+      if (
+        first?.type !== "class" ||
+        first.value !== WORKSKIN_SCOPE_CLASS ||
+        relation?.type !== "combinator" ||
+        !["", ">"].includes(relation.value.trim())
+      ) {
+        allowed = false;
+      }
+      selectorRoot.walkPseudos((pseudo) => {
+        const name = pseudo.value.replace(/^:+/, "").toLowerCase();
+        if (name === "root" || BANNED_PSEUDOS.has(name)) allowed = false;
+      });
+      selectorRoot.walkNesting(() => {
+        allowed = false;
+      });
+      selectorRoot.walkTags((tag) => {
+        const name = tag.value.toLowerCase();
+        if (name === "html" || name === "body" || name === "head" || name === "style") {
+          allowed = false;
+        }
+      });
+      selectorRoot.walkAttributes((attr) => {
+        if (!ALLOWED_DATA_ATTRIBUTES.has(attr.attribute.toLowerCase())) allowed = false;
+      });
+      selectorRoot.walkClasses((cls) => {
+        if (cls.value === WORKSKIN_SCOPE_CLASS) return;
+        if (!cls.value.startsWith(WORKSKIN_CLASS_PREFIX) || cls.value.startsWith("ps-")) {
+          allowed = false;
+        }
+      });
+      selectorRoot.walkIds((id) => {
+        if (!id.value.startsWith("ws-id-") || id.value.startsWith("ps-")) allowed = false;
+      });
+    }).processSync(selector);
+  } catch {
+    return false;
+  }
+  return allowed;
+};
+
+const compiledRuleIsAllowed = (
+  rule: Rule,
+  context: CompiledCssValidationContext,
+  keyframeFrame = false,
+): boolean => {
+  // Native nesting was never emitted by the compiler.
+  if (rule.parent?.type === "rule") return false;
+  for (const selector of rule.selectors) {
+    const trimmed = selector.trim();
+    if (
+      keyframeFrame ? !COMPILED_KEYFRAME_FRAME.test(trimmed) : !compiledSelectorIsAllowed(trimmed)
+    ) {
+      return false;
+    }
+  }
+  for (const child of rule.nodes ?? []) {
+    if (child.type !== "decl") return false;
+    if (!compiledDeclarationIsAllowed(child, context)) return false;
+  }
+  return true;
+};
+
+/** The compiler's own reduced-motion freeze block, byte-for-byte semantics. */
+const reducedMotionFreezeIsValid = (atRule: AtRule): boolean => {
+  const nodes = atRule.nodes ?? [];
+  if (nodes.length !== 1) return false;
+  const [rule] = nodes;
+  if (rule?.type !== "rule") return false;
+  const selectors = rule.selectors.map((selector) => selector.trim());
+  if (selectors.length !== REDUCED_MOTION_SELECTORS.length) return false;
+  if (selectors.some((selector, index) => selector !== REDUCED_MOTION_SELECTORS[index])) {
+    return false;
+  }
+  const declarations = rule.nodes ?? [];
+  if (declarations.length !== REDUCED_MOTION_DECLARATIONS.size) return false;
+  const seen = new Set<string>();
+  for (const node of declarations) {
+    if (node.type !== "decl") return false;
+    const prop = node.prop.toLowerCase().trim();
+    const expected = REDUCED_MOTION_DECLARATIONS.get(prop);
+    if (expected === undefined) return false;
+    if (node.value.trim().toLowerCase() !== expected) return false;
+    if (node.important !== true) return false;
+    seen.add(prop);
+  }
+  return seen.size === REDUCED_MOTION_DECLARATIONS.size;
+};
+
+/**
+ * `@supports` is the one authored conditional group the compiler retains (it is
+ * absent from `BANNED_AT_RULES` and covered by the compiler tests), so stored
+ * artifacts may legitimately contain it. Its rules are revalidated under the
+ * same policy; any other unknown at-rule fails the artifact closed.
+ */
+const supportsAtRuleIsAllowed = (
+  atRule: AtRule,
+  context: CompiledCssValidationContext,
+  depth: number,
+): boolean => {
+  if (depth > 8) return false;
+  const params = deobfuscateCssValue(atRule.params);
+  // `@supports` only evaluates syntax; url()/escapes in its condition are inert.
+  if (/expression\s*\(|@import/i.test(params)) return false;
+  for (const child of atRule.nodes ?? []) {
+    if (child.type === "rule") {
+      if (!compiledRuleIsAllowed(child, context)) return false;
+    } else if (child.type === "atrule" && child.name.toLowerCase() === "supports") {
+      if (!supportsAtRuleIsAllowed(child, context, depth + 1)) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+};
+
+const compiledAtRuleIsAllowed = (
+  atRule: AtRule,
+  context: CompiledCssValidationContext,
+  depth: number,
+): boolean => {
+  const name = atRule.name.toLowerCase();
+  if (name === "keyframes") {
+    if (atRule.parent?.type !== "root") return false;
+    const namePattern = new RegExp(`^${escapeRegExp(context.keyframePrefix)}[A-Za-z0-9_-]+$`);
+    if (!namePattern.test(atRule.params.trim())) return false;
+    const frames = atRule.nodes ?? [];
+    return frames.every(
+      (frame) => frame.type === "rule" && compiledRuleIsAllowed(frame, context, true),
+    );
+  }
+  if (name === "media") {
+    if (atRule.parent?.type !== "root") return false;
+    if (compactCssText(atRule.params) !== "(prefers-reduced-motion:reduce)") return false;
+    return reducedMotionFreezeIsValid(atRule);
+  }
+  if (name === "supports") {
+    const parentIsRoot = atRule.parent?.type === "root";
+    const parentIsSupports =
+      atRule.parent?.type === "atrule" && atRule.parent.name.toLowerCase() === "supports";
+    if (!parentIsRoot && !parentIsSupports) return false;
+    return supportsAtRuleIsAllowed(atRule, context, depth);
+  }
+  return false;
+};
+
+const compiledRootIsAllowed = (root: Root, context: CompiledCssValidationContext): boolean => {
+  for (const node of root.nodes) {
+    if (node.type === "rule") {
+      if (!compiledRuleIsAllowed(node, context)) return false;
+    } else if (node.type === "atrule") {
+      if (!compiledAtRuleIsAllowed(node, context, 0)) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+};
+
+/**
+ * Re-sanitize a stored `compiled_scoped_css` value before it reaches readers.
+ *
+ * Early compiler versions only removed comments, so a persisted artifact can
+ * still contain policy violations. The artifact is re-parsed and every
+ * selector, at-rule and declaration is checked against the current sandbox
+ * policy without rewriting values (recompiling would double-prefix selectors
+ * and rename `ws-` names again). Any unverifiable input, parse failure, budget
+ * overflow or missing `workId`/`workSlug` fails closed to an empty stylesheet.
+ */
+export function sanitizeCompiledCss(
+  compiledCss: string,
+  options?: SanitizeCompiledCssOptions,
+): string {
+  if (!options) return "";
+  const workId = options.workId.trim();
+  const workSlug = options.workSlug.trim();
+  if (!workId || !workSlug) return "";
   const source = stripControlChars(compiledCss ?? "");
   if (!source.trim()) return "";
+  const budget = options.maxBytes ?? WORKSKIN_MAX_COMPILED_CSS_BYTES;
+  if (byteLength(source) > budget) return "";
   const cleanedSource = stripCssComments(source);
   let root: Root;
   try {
@@ -737,7 +1087,15 @@ export function sanitizeCompiledCss(compiledCss: string): string {
     return "";
   }
   stripComments(root);
-  return root.toString().replace(/<\/style/gi, "<\\/style");
+  if (root.nodes.length === 0) return "";
+  const context: CompiledCssValidationContext = {
+    workSlug,
+    keyframePrefix: `${WORKSKIN_CLASS_PREFIX}${workId.slice(0, 8)}-`,
+    backdropBudget: { remaining: WORKSKIN_MAX_BACKDROP_FILTERS },
+  };
+  if (!compiledRootIsAllowed(root, context)) return "";
+  const css = root.toString().replace(/<\/style/gi, "<\\/style");
+  return `${WORKSKIN_COMPILED_CONTAINMENT}${css}`;
 }
 
 /** Compile authored CSS into the `ws-` sandbox. Never throws. */
@@ -778,6 +1136,7 @@ export function scopeWorkskinCss(
 
   stripBannedAtRules(root, warnings);
   const renames = collectKeyframes(root, options, warnings);
+  stripNestedAtRules(root, warnings);
   const backdropBudget = { remaining: WORKSKIN_MAX_BACKDROP_FILTERS };
   root.walkDecls((decl) => {
     processDeclaration(decl, { options, renames, warnings, backdropBudget });

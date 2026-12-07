@@ -9,10 +9,7 @@ import { getDatabase } from "../../../../../server/db";
 import { authenticateRequest } from "../../../../../server/auth/session-store";
 import { approvePenNameClaim, rejectPenNameClaim } from "../../../../../server/auth/claims";
 import { privateJson } from "../../../../../server/http/private-response";
-import {
-  confirmPendingTags,
-  PendingTagsCapacityError,
-} from "../../../../../server/cache/pending-tags";
+import { PendingTagsCapacityError } from "../../../../../server/cache/pending-tags";
 import { schedulePendingTagDrain } from "../../../../../server/cache/drain";
 import { revalidateWorkTags } from "../../../../../server/works/write-cache";
 
@@ -58,21 +55,10 @@ export async function POST(
   }
   if (!result.ok) return privateJson({ error: result.code }, result.status);
 
-  // The approval transaction committed the queue intent; expire the tags now
-  // and confirm only the ones a concurrent writer did not re-register.
-  const revalidated = await revalidateWorkTags(result.cacheTags);
-  if (revalidated.revalidated.length > 0) {
-    try {
-      await confirmPendingTags(
-        handle.client,
-        revalidated.revalidated,
-        result.cacheSnapshot,
-        new Date(),
-      );
-    } catch {
-      // The durable queue keeps the tags for the next drain.
-    }
-  }
+  // The approval transaction committed the queue intent. Expire the tags for
+  // this request, but leave the durable registrations to the two-pass drain;
+  // one synchronous expiry is not a shared-cache backend acknowledgement.
+  await revalidateWorkTags(result.cacheTags);
   schedulePendingTagDrain();
   return privateJson(
     {

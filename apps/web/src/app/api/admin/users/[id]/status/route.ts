@@ -9,7 +9,16 @@
 import { NextResponse } from "next/server";
 import { adminUpdateUserStatusInputSchema } from "@powlshaw/contracts";
 import { getDatabase } from "../../../../../../server/db";
-import { updateUserStatus } from "../../../../../../server/auth/identity";
+import {
+  updateUserStatus,
+  type IdentityResult,
+  type StatusChangeSummary,
+} from "../../../../../../server/auth/identity";
+import { PendingTagsCapacityError } from "../../../../../../server/cache/pending-tags";
+import {
+  drainPendingTagQueue,
+  schedulePendingTagDrain,
+} from "../../../../../../server/cache/drain";
 import {
   authenticateRequest,
   clearSessionCookies,
@@ -43,14 +52,27 @@ export async function POST(
     return privateJson({ error: "cannot_modify_self" }, 400);
   }
 
-  const result = await updateUserStatus(handle.client, {
-    targetUserId: parsed.data.userId,
-    status: parsed.data.status,
-    role: parsed.data.role,
-    requirePreReview: parsed.data.requirePreReview,
-    actorId: auth.actor.id,
-  });
+  let result: IdentityResult<StatusChangeSummary>;
+  try {
+    result = await updateUserStatus(handle.client, {
+      targetUserId: parsed.data.userId,
+      status: parsed.data.status,
+      role: parsed.data.role,
+      requirePreReview: parsed.data.requirePreReview,
+      actorId: auth.actor.id,
+    });
+  } catch (error) {
+    if (error instanceof PendingTagsCapacityError) {
+      return privateJson({ error: "pending_tags_capacity" }, 503);
+    }
+    throw error;
+  }
   if (!result.ok) return privateJson({ error: result.code }, result.status);
+
+  // Deactivation registered its fan-out tags in the same transaction; drain
+  // them now (best effort) and keep the independent scheduler as the backstop.
+  await drainPendingTagQueue();
+  schedulePendingTagDrain();
 
   const response = NextResponse.json(result, { status: 200, headers: withPrivateNoStore() });
   if (result.status !== "active" && parsed.data.userId === auth.actor.id) {

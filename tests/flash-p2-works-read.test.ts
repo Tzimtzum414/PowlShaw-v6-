@@ -323,7 +323,7 @@ describe("P2 works read — loadWorkReadingView", () => {
       structureMode: "multi_chapter",
       contentHtml: "<p>整本前言</p>",
       wordCount: 1234,
-      compiledScopedCss: ".scoped{color:#111}",
+      compiledScopedCss: ".work-skin-canvas .ws-scoped{color:#111}",
       colorSchemePolicy: "light_only",
       initialPublishedAt: isoAt(0),
       contentUpdatedAt: isoAt(86_400_000),
@@ -378,7 +378,9 @@ describe("P2 works read — loadWorkReadingView", () => {
     expect(view.work.slug).toBe("read-multi");
     expect(view.bylines.kind).toBe("signed");
     expect(view.reading.contentHtml).toBe("<p>章正文</p>");
-    expect(view.compiledScopedCss).toBe(".scoped{color:#111}");
+    expect(view.compiledScopedCss).toBe(
+      ".work-skin-canvas{overflow:clip;contain:layout paint}.work-skin-canvas .ws-scoped{color:#111}",
+    );
     expect(view.colorSchemePolicy).toBe("light_only");
     expect(view.publishedDateLabel).toBe("2026·12·01");
     expect(view.updatedStampLabel).toBe("26/12/02 UPDATE");
@@ -465,13 +467,15 @@ describe("P2 works read — loadWorkReadingView", () => {
       slug: "read-css",
       authorId: owner.authorId,
       rawCustomCss: rawCss,
-      compiledScopedCss: ".compiled{}",
+      compiledScopedCss: ".work-skin-canvas .ws-compiled{}",
       typographyConfigJson: JSON.stringify({ shareCustomCssSource: true }),
     });
 
     const guest = requireView(await loadView(client, "read-css"));
     expect(guest.rawCustomCssSource).toBeNull();
-    expect(guest.compiledScopedCss).toBe(".compiled{}");
+    expect(guest.compiledScopedCss).toBe(
+      ".work-skin-canvas{overflow:clip;contain:layout paint}.work-skin-canvas .ws-compiled{}",
+    );
 
     const nonAuthor = requireView(
       await loadView(client, "read-css", { id: other.userId, status: "active" }),
@@ -561,6 +565,37 @@ describe("P2 works read — loadWorkReadingView", () => {
     expect(guest.compiledScopedCss).not.toContain("ARTIST_NOTE_LEAK_MARKER");
     expect(guest.compiledScopedCss).toContain(".work-skin-canvas .ws-hero{color:red}");
     expect(guest.rawCustomCssSource).toBeNull();
+  });
+
+  it("revalidates legacy compiled CSS against the work identity and fails closed on violations", async () => {
+    const client = handle.client;
+    await seedSignedWork(client, {
+      slug: "read-css-unsafe",
+      compiledScopedCss:
+        ".work-skin-canvas .ws-hero{position:fixed;background:url('https://evil.example/x.png')}",
+    });
+
+    const view = requireView(await loadView(client, "read-css-unsafe"));
+    expect(view.compiledScopedCss).toBe("");
+  });
+
+  it("passes the work id to compiled-CSS keyframe validation", async () => {
+    const client = handle.client;
+    const workId = "legacykeyframe01";
+    const prefix = `ws-${workId.slice(0, 8)}-`;
+    const compiledScopedCss = `@keyframes ${prefix}fade{from{opacity:0}}.work-skin-canvas .ws-x{animation:${prefix}fade 1s}`;
+    await seedSignedWork(client, { id: workId, slug: "read-css-keyframes", compiledScopedCss });
+
+    const view = requireView(await loadView(client, "read-css-keyframes"));
+    expect(view.compiledScopedCss).toContain(`@keyframes ${prefix}fade`);
+    expect(view.compiledScopedCss).toContain(`animation:${prefix}fade`);
+
+    await seedSignedWork(client, {
+      slug: "read-css-keyframes-wrong-work",
+      compiledScopedCss: compiledScopedCss.replaceAll(prefix, "ws-deadbeef-"),
+    });
+    const wrongWork = requireView(await loadView(client, "read-css-keyframes-wrong-work"));
+    expect(wrongWork.compiledScopedCss).toBe("");
   });
 
   it("fails closed to empty compiled CSS when a legacy row cannot be parsed", async () => {

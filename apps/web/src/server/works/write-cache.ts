@@ -11,12 +11,12 @@
  */
 import { cacheTag, isCacheTag, type CacheTag } from "@powlshaw/contracts";
 
-import type { LibsqlClient } from "../db/index.ts";
 import {
-  confirmPendingTags,
-  mergePendingTags,
+  mergePendingTagsInTransaction,
   PendingTagsCapacityError,
+  PendingTagsRegistrationError,
   type PendingTagsMerge,
+  type SqlExecutor,
 } from "../cache/pending-tags.ts";
 
 export interface WorkWriteCacheEvent {
@@ -75,30 +75,25 @@ export function buildWorkWriteTags(scope: WorkWriteCacheScope): CacheTag[] {
 }
 
 /**
- * Records the tag set in `cache.pending_tags` and returns the merged queue.
+ * Registers the tag set inside the caller's write transaction.
  *
- * If the queue write fails the freshly computed tags are still returned with a
- * null snapshot so the caller can hand them to `revalidateWorkTags` and keep the
- * response shape (the write itself already committed).
+ * The domain mutation and the cache-invalidation intent must commit together:
+ * once the transaction returns, the queue already contains every tag (or the
+ * whole write was rolled back). Capacity failures propagate so the route can
+ * return an explicit 503 instead of committing an un-invalidatable write.
  */
-export async function queueWorkWriteTags(
-  client: LibsqlClient,
+export async function queueWorkWriteTagsInTransaction(
+  tx: SqlExecutor,
   scope: WorkWriteCacheScope,
   now: Date = new Date(),
 ): Promise<PendingTagsMerge> {
-  const tags = buildWorkWriteTags(scope);
   try {
-    return await mergePendingTags(client, tags, now);
+    return await mergePendingTagsInTransaction(tx, buildWorkWriteTags(scope), now);
   } catch (error) {
-    // The domain write already committed. Degrade to a best-effort revalidation
-    // (the caller does that next) but make the durable-queue loss observable
-    // instead of silently pretending the tags were queued.
-    const overCapacity = error instanceof PendingTagsCapacityError;
-    console.error(
-      overCapacity ? "pending tag queue is over capacity" : "pending tag merge failed",
-      error,
-    );
-    return { requested: tags, tags, snapshot: null, overCapacity };
+    if (error instanceof PendingTagsCapacityError) throw error;
+    // Any other queue write failure must surface as a retryable 503; the
+    // caller's transaction rolls back, so the work write is not committed.
+    throw new PendingTagsRegistrationError(error);
   }
 }
 
@@ -143,24 +138,4 @@ export async function revalidateWorkTags(tags: readonly CacheTag[]): Promise<Rev
     }
   }
   return result;
-}
-
-/**
- * Revalidates the merged tag intent and confirms the successfully revalidated
- * tags out of the durable queue. Confirmation never fails the write.
- */
-export async function completeWorkWriteCache(
-  client: LibsqlClient,
-  merge: PendingTagsMerge,
-  now: Date = new Date(),
-): Promise<CacheTag[]> {
-  const result = await revalidateWorkTags(merge.requested);
-  if (result.revalidated.length > 0 && merge.snapshot !== null) {
-    try {
-      await confirmPendingTags(client, result.revalidated, merge.snapshot, now);
-    } catch {
-      // The queue keeps the tags for the next drain.
-    }
-  }
-  return merge.requested;
 }

@@ -383,6 +383,55 @@ describe("works publish", () => {
       expect(tags).toContain(tag);
     }
     expect(outcome.cacheTags.every(isCacheTag)).toBe(true);
+
+    // P1-1: the work commit and the cache intent are one transaction.
+    const pending = await readSiteSetting(handle.client, "cache.pending_tags");
+    expect(Array.isArray(pending)).toBe(true);
+    if (Array.isArray(pending)) {
+      expect(pending).toContain(cacheTag.work("p2-first-work"));
+      expect(pending).toContain(cacheTag.author(owner.slug));
+    }
+  });
+
+  it("rolls back the publish and returns 503 when the tag queue is full", async () => {
+    const owner = await seedOwner();
+    const bulk = Array.from({ length: 2_000 }, (_, index) => `work:bulk-${index}`);
+    await seedSiteSetting(handle.client, "cache.pending_tags", bulk);
+
+    const outcome = await publishWork(handle.client, {
+      actorId: owner.userId,
+      existingWorkId: null,
+      payload: publishPayload([owner.slug], { slug: "p2-full-queue", title: "队列满" }),
+      now: NOW,
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "pending_tags_capacity", status: 503 });
+    expect(await countRows(handle.client, "works", "slug = ?", ["p2-full-queue"])).toBe(0);
+    expect(await readSiteSetting(handle.client, "cache.pending_tags")).toEqual(bulk);
+  });
+
+  it("rolls back the publish and returns 503 when the tag queue write fails", async () => {
+    const owner = await seedOwner();
+    await handle.client.execute(
+      `CREATE TRIGGER fixture_publish_pending_tags_abort
+       BEFORE INSERT ON site_settings
+       WHEN NEW.key = 'cache.pending_tags'
+       BEGIN SELECT RAISE(ABORT, 'fixture pending tag write failure'); END`,
+    );
+
+    const outcome = await publishWork(handle.client, {
+      actorId: owner.userId,
+      existingWorkId: null,
+      payload: publishPayload([owner.slug], { slug: "p2-queue-write-fail", title: "队列写失败" }),
+      now: NOW,
+    });
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: "pending_tags_registration_failed",
+      status: 503,
+    });
+    expect(await countRows(handle.client, "works", "slug = ?", ["p2-queue-write-fail"])).toBe(0);
   });
 
   it("rejects a stale expectedVersion with 409", async () => {
@@ -737,6 +786,28 @@ describe("works withdraw", () => {
     expect(
       await single(handle.client, "SELECT visibility FROM work_chapters WHERE id = ?", [chapterId]),
     ).toMatchObject({ visibility: "draft" });
+    expect(outcome.cacheTags).toContain(cacheTag.work(outcome.workSlug));
+    expect(outcome.cacheTags).toContain(cacheTag.author(owner.slug));
+  });
+
+  it("rolls back the withdrawal and returns 503 when the tag queue is full", async () => {
+    const owner = await seedOwner();
+    const { workId, chapterId } = await seedPublished(owner);
+    const bulk = Array.from({ length: 2_000 }, (_, index) => `work:bulk-${index}`);
+    await seedSiteSetting(handle.client, "cache.pending_tags", bulk);
+
+    const outcome = await withdrawWork(handle.client, {
+      actorId: owner.userId,
+      workId,
+      now: new Date(Date.parse(P2_NOW) + 60_000),
+    });
+
+    expect(outcome).toMatchObject({ ok: false, code: "pending_tags_capacity", status: 503 });
+    expect((await workRow(workId))["visibility"]).toBe("published");
+    expect(
+      await single(handle.client, "SELECT visibility FROM work_chapters WHERE id = ?", [chapterId]),
+    ).toMatchObject({ visibility: "published" });
+    expect(await readSiteSetting(handle.client, "cache.pending_tags")).toEqual(bulk);
   });
 
   it("rejects a withdrawal after the window", async () => {
@@ -1039,6 +1110,24 @@ describe("write routes", () => {
     expect(response.status).toBe(403);
     const body = (await response.json()) as Record<string, unknown>;
     expect(body["error"]).toBe("author_not_owned");
+  });
+
+  it("returns a private no-store 503 when publish cannot queue its tags", async () => {
+    const owner = await seedOwner();
+    const headers = await coffeeHeaders(owner.userId);
+    const bulk = Array.from({ length: 2_000 }, (_, index) => `work:bulk-${index}`);
+    await seedSiteSetting(handle.client, "cache.pending_tags", bulk);
+
+    const response = await publishRoute(
+      jsonRequest(`${BASE}/api/desk/works/new/publish`, publishBody([owner.slug]), { headers }),
+      routeContext({ id: "new" }),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("private");
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toMatchObject({ error: "pending_tags_capacity" });
+    expect(await countRows(handle.client, "works", "slug = ?", ["路由发布"])).toBe(0);
+    expect(await readSiteSetting(handle.client, "cache.pending_tags")).toEqual(bulk);
   });
 
   it("withdraws a freshly published work through the route", async () => {

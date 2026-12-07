@@ -15,6 +15,7 @@ import {
   POST as deskClaimsPOST,
 } from "../apps/web/src/app/api/desk/claims/route";
 import { GET as ownershipGET } from "../apps/web/src/app/api/private/author-ownership/[slug]/route";
+import { takeDownWork } from "../apps/web/src/server/works/takedown";
 import {
   countRows,
   createP2Database,
@@ -475,6 +476,40 @@ describe("author profile · 问讯处与公开字段", () => {
     if (!profile) return;
     expect(profile.askboxItems.map((item) => item.questionText)).toEqual(["公开问题", "作品问题"]);
     expect(profile.askboxItems[0]?.answerHtml).toBe("<p>公开回答</p>");
+  });
+
+  it("hides a work-targeted answer once the target work is taken down", async () => {
+    const admin = await seedUser(db.client, { username: "ask-takedown-admin", role: "admin" });
+    const asker = await seedUser(db.client, { username: "ask-takedown-asker" });
+    const author = await seedAuthor(db.client, { slug: "ask-takedown-author" });
+    const work = await seedWork(db.client, {
+      slug: "ask-takedown-work",
+      visibility: "published",
+    });
+    await seedWorkAuthor(db.client, { workId: work, authorId: author });
+    await seedAskboxItem(db.client, {
+      targetAuthorId: author,
+      targetWorkId: work,
+      senderUserId: asker,
+      questionText: "下架前可见",
+      answerHtml: "<p>回答</p>",
+      status: "answered_public",
+      answeredAt: "2026-03-02T00:00:00.000Z",
+    });
+
+    const before = await loadAuthorProfile(db.client, "ask-takedown-author");
+    expect(before?.askboxItems.map((item) => item.questionText)).toEqual(["下架前可见"]);
+
+    const outcome = await takeDownWork(db.client, {
+      actorId: admin,
+      workSlug: "ask-takedown-work",
+      now: new Date(P2_NOW),
+    });
+    expect(outcome.ok).toBe(true);
+
+    const after = await loadAuthorProfile(db.client, "ask-takedown-author");
+    expect(after).not.toBeNull();
+    expect(after?.askboxItems).toEqual([]);
   });
 
   it("serializes only public author fields", async () => {
