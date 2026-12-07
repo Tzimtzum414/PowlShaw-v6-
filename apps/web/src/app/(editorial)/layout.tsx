@@ -6,7 +6,7 @@ import { EditorialHeader } from "@/components/editorial/EditorialHeader";
  * V6 `(editorial)` shell (`02 §2.1, §3.1`, `D70`, `D74`):
  * - Single-layer `58px` sticky translucent masthead + four switchable papers
  * - `overflow-x-clip` preserves `position: sticky` while allowing hero architectural bleeds with zero horizontal scroll
- * - Zero `headers()` / `cookies()` calls to preserve `cacheComponents` static shells
+ * - Zero `headers()` / `cookies()` / `usePathname()` calls in layout to preserve `cacheComponents` static shells & strict CSP
  */
 export default function EditorialLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (

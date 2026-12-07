@@ -10,7 +10,7 @@ Status: approved (2026-12-07)
 ## 1. 当前工作树与分支状态
 
 - **工作树**：`e:\Tzimtzum\powlshaw-ui`（分支 `feat/ui`）
-- **基线同步**：已基于 `main`（`93b6e59`，V6.0 契约收束：5 档红调东京塔 `TOWER_TONE_KEYS`、纯文字白立方空房间、`/plates/*` 不可变缓存）完成 rebase 与旧铜版终极清理
+- **基线同步**：已将 `feat/ui` 无冲突变基至 `feat/core`（`f0ae086`，P2 后端本地复核基线；`main` 仍停留在 `v6.0.0-p1` `f891fcf`，未改动 `main` 及任何后端文件），直连全部真实 P2 `/api/*` 与 `@/server/*` 接口开发，零 Mock。
 - **前置已保留重资产与拍板项**：
   - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
   - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；天体采用「绛绯晚霞」昼 `#9E262B` / 夜 `#C4545A`；页脚奥付精简为墨鸟朱月 + 版权声明；`/home` 编目板块采用顺纸微沉 `--bg-panel` + 顺纸墨阶 `--bg-panel-hover` + 上下 `10%` 细线）；
@@ -55,10 +55,44 @@ Status: approved (2026-12-07)
 
 ---
 
-## 4. 下一阶段入口（P2）
+### 【P2】个人主页（`(editorial)`）、上传工作台（4 套皮肤分组）与单篇阅读页（文末四向回链） — **DONE**
 
-- **开工前必做**：在 `e:\Tzimtzum\powlshaw-ui` 执行 `git rebase main` 同步 Core P2 后端合流接口（确认 `docs/handoff/state-core.md` 就绪）。
-- **P2 施工范围**：`03-identity-authors.md` 个人主页（`(editorial)` 28px 点格子 + `12×12` 锁符私密抽屉 + 信笺提问箱）、`04-works-studio.md` 上传编辑器（`/desk/editor*` 子布局隐顶栏 + 4 皮肤分组 + 词级 Diff）与单篇阅读页（`(book)` + `8+2` 预设 + 文末四向回链）；Tier-B 表单强制分流内置 `flash` 子代理。
+1. **Sol P0 UI 放行项收口 & 共享基础升级**：
+   - `apps/web/src/styles/globals.css`：为 `.work-skin-canvas` 补齐 `overflow: clip; contain: layout paint;`（关闭 `sol-rework-ticket.md` P0 UI 放行项 #2）；新增 `[data-shell="editorial"]:has([data-shell="editor-studio"])` 纯 CSS 顶栏/底栏隐藏规则（零 FOUC/CLS）；补齐 `.ps-arictia-btn` 在 `< 640px` 的 `44×44px` 最小热区；引入 `src/styles/presets/index.css`。
+   - `apps/web/src/styles/presets/*.css`：落地全部去拟物化 `8+2` 装帧预设（`classic-book`、`ancient-sidenotes`、`quiet-poetry`、`dossier-archive`、`typewriter-mono`、`red-hash-manuscript`、`stage-script`、`parallel-columns`、`multimodal`）与 6 斜杠实验块样式（`experimental-blocks.css`）。
+   - `apps/web/src/lib/ui/`：新增 `bindery-basket.ts`（`ps:bindery:basket` 上限 50 篇）、`reader-prefs.ts`（双层 `ps:reader:standard_paper` + 单篇覆写）、`text-diff.ts`（CJK 词级 LCS Diff）、`studio-idb.ts`（IndexedDB 本地草稿保护）、`client-pathname.ts`（零顶层布局 `usePathname` 阻塞）。
+   - `apps/web/src/config/site-copy.ts`：保持 `SITE_COPY` 与 `@powlshaw/contracts` `CopyOverrideKey` 1:1 锁定，新增独立冻结导出 `P2_UI_COPY` 收口 P2 全部新增微文案；`apps/web/src/components/primitives/Icon.tsx` 扩充编辑器/管理台单色图标注册表；`EditorialHeader.tsx` 接入真实 `POST /api/auth/logout` 并在 `/desk/editor*` 自动隐去；`BookShellFrame.tsx` 接入双层标准纸本偏好并加固移动端 `>= 44×44px` 热区；`verify-tokens-contrast.mjs` 精修 `md:` 正则消除后端对象键 `md: "text/markdown"` 误报。
+2. **Tier-B `flash` 子代理交付（主脑全量审阅 diff 与门禁验证通过）**：
+   - 认证与单层评论：`apps/web/src/components/auth/AuthForms.tsx`、`apps/web/src/app/(editorial)/{login,register,reset-password}/page.tsx`、`apps/web/src/components/book/WorkCommentsSection.tsx`（含 `normalizeSafeNextPath` 防开放重定向、密码明暗切换、`/heimu` 黑幕交互、盲审 `#阶段编号` 显式勾选与单层回复/软删占位）。
+   - 工作台与历史笔名认领：`apps/web/src/components/desk/{DeskOverviewClient,ClaimsFormClient}.tsx`、`apps/web/src/app/(editorial)/desk/{page.tsx,claims/page.tsx,claims/actions.ts,_data.ts}`、`apps/web/src/app/(editorial)/authors/me/page.tsx`（作品与草稿列表、15 分钟撤回二次确认、名下笔名卡片、历史笔名检索认领含 `strictly_isolated` 选项、自助改密）。
+   - 社团管理台：`apps/web/src/components/desk/AdminConsoleClient.tsx`、`apps/web/src/app/(editorial)/desk/admin/page.tsx`（招新邀请码签发与复制、历史认领审批、成员角色/状态与 15 分钟一次性重置口令、D22 作品转入内部馆藏二次确认）。
+3. **Tier-A 主脑精雕**：
+   - **上传与装帧工作台（`/desk/editor*`）**：`apps/web/src/app/(editorial)/desk/editor/{layout.tsx,page.tsx,[id]/page.tsx,actions.ts}`、`apps/web/src/components/studio/{tiptap-extensions.ts,StudioSkinDrawer.tsx,WorkStudioEditor.tsx}`——嵌套子布局隐藏外刊 `58px` 顶栏、Tiptap 3 集成 6 斜杠实验块、`[En]` 外文标定、`motif_tag`（`<= 16` 字）、`.docx`/`.md` 拖入导入、多章排序、IndexedDB + `work_drafts` 双层自动保存与离线/409 冲突提示、表层 4 套直觉推荐皮肤分组直达全部 `8+2` 预设、自由 CSS PostCSS 实时沙盒告警与默认关闭的 `shareCustomCssSource` 显式开关、朱砂 `<del>` 删除线 + 青瓷 `<ins>` 底划线形色双编码快照 Diff 与回滚。
+   - **单篇阅读页（`app/(book)/works/[slug]*`）**：`apps/web/src/app/(book)/works/{_loader.ts,[slug]/page.tsx,[slug]/[chapterSlug]/page.tsx}`、`apps/web/src/components/book/{WorkReadingClient,WorkBacklinksBar,PdfSpreadViewer,LongGalleryViewer}.tsx`——`8+2` 预设、`pdf_spread` 禁脚本沙盒（`isEvalSupported: false, enableScripting: false`）、双层 `[标准纸本]` 逃生阀、仅 `rawCustomCssSource !== null` 时渲染只读 `[查看装帧源码]` 抽屉并调用 `extractCustomCssArtistNote` 展示首段 `/* 装帧手记 */`、文末「四向静默互文回链」（空项隐藏）+「卷内前后邻篇 + `✜ 随机串门`」与单层评论区。
+   - **个人主页（`app/(editorial)/authors/[slug]`）**：`apps/web/src/app/(editorial)/authors/[slug]/page.tsx`、`apps/web/src/components/editorial/AuthorProfileClient.tsx`——纯无状态 `'use cache'` + `cacheTag('author:' + slug)`、五签切换、`28×28px` 柔和纸墨/微朱砂点格子（外层 `45×45px` 透明热区、点击展开轻卡含氛围词与本人原位补写随手记）、`12×12` 单色 SVG 锁符按需私密抽屉（`ps_logged_in=1` 匿名零请求）、`max-w-[560px]` 信笺提问箱、空态隐藏多余筛选/图例。
+
+### P2 真机验收与门禁结论
+
+- **内置 `browser` 子代理 + Playwright 四视口实机验收（`http://localhost:3010` 本地播种真库 `seed-local.ts`）**：
+  - 未登录 `/authors/lin`、`/authors/shen`、`/authors/lin-alias` 对 `/api/private/*` 请求数严格为 **`0`**；`/authors/lin-alias` 零关联马甲链接；`/authors/shen` 点格子实测 `28×28px` / 热区 `45×45px`，轻卡展示 `灯下`/`重读` 与随手记；`/authors/lin` 提问箱容器宽 `560px`；
+  - `/works/lanterns-at-dawn` `.work-skin-canvas` 计算样式 `isolation: isolate; overflow: clip; contain: layout paint; z-index: 0`，`elementFromPoint` 验证高危 `z-index` 装帧绝不遮挡 `.ps-system-ui` 眉栏；`[标准纸本]` 剥离/恢复 `<style>` 正常；`1280×800` 连点 `[A+]` 至 `21px` 零溢出；
+  - 登录 `lin` 后：`/authors/lin` 渲染 `12×12` 单色 SVG 锁符 `私密抽屉`；`/works/lanterns-at-dawn` 渲染 `[查看装帧源码]` 抽屉并展示首段手记 `作者手记：灯影偏左，请勿居中。`；`/desk` 列表、`/desk/claims` 搜索检出 `old-pen`、`/desk/editor/[id]` 隐藏外刊 `58px` 顶栏 + 4 套皮肤分组直达 `8+2` 预设 + `shareCustomCssSource` + 6 斜杠实验块 + `.ps-diff-del`/`.ps-diff-ins` 词级 Diff 全通；登录 `admin` 后 `/desk/admin` 四签全通；
+  - `390×844` / `1024×768` / `1280×800 ([A+ 21px])` / `1440×900`（× 4 套素纸 × 昼/夜 × `prefers-reduced-motion: reduce`）全矩阵 **`noOverflow = true`、`smallZh = 0`、`CLS = 0`（`<= 0.01`）**，移动端按钮热区全部 `>= 44×44px`。
+- **自动化门禁**：
+  - `node apps/web/scripts/verify-tokens-contrast.mjs` — **`0` 违例**（`520` 对比度断言 + `198` 源文件静态扫描 + `5` 色区）；
+  - `pnpm verify` — Prettier / ESLint (`--max-warnings 0`) / TypeScript / `34 文件 / 919 例` Vitest（含 Sol P1/P2 红队）/ `db:fk-check` 全绿；
+  - `pnpm build` — Next.js `16.4.6` (`cacheComponents: true` + Turbopack) + `phase0-csp.mjs` SHA-256 脚本白名单全绿。
+- **跨端平台契约备忘（供 `main` / Core 下个契约窗口跟进，未越界私改只读文件）**：
+  1. **动态 SSR 路由生产 CSP Nonce**：冻结的 `apps/web/next.config.ts` 与 `apps/web/scripts/phase0-csp.mjs` 仅将构建期静态 `.html` 壳中的 Flight 脚本哈希写入 `script-src`，在 `next start`（`NODE_ENV=production`）下访问动态 DB 路由（`/authors/[slug]`、`/works/[slug]`、`/desk*`）时，浏览器会拦截 Next.js 按请求生成的动态 Flight `<script>` 导致 React #412；需在后续 `main` 契约窗口由 `src/proxy.ts` 为动态响应下发 per-request CSP `nonce`（开发模式 `next dev` 下 `script-src` 放行 `'unsafe-inline'`，本次已据此完整通过真机交互验收）。
+  2. **合流提醒**：由于开工时 `main` 尚停留在 `v6.0.0-p1`（`f891fcf`），本分支已在 `powlshaw-ui` 无冲突变基至 `feat/core`（`f0ae086`）；待主控将 `feat/core` 合入 `main` 后，再合入 `feat/ui` 将零冲突平滑快进/合流。
+  3. **多章独立章目写接口**：当前 Core P2 提供作品级 `publish` 与按章 `draft` 接口，新建/重排本地草稿章目已于前端提示并暂存 IndexedDB，待后续 Core 补齐章目 CRUD 端点即可直连落库。
+
+---
+
+## 4. 下一阶段入口（P3）
+
+- **开工前必做**：待主控完成 P2 合流（`feat/core` & `feat/ui` → `main`，打 `v6.0.0-p2`）与 P3 Core 合流后，在 `e:\Tzimtzum\powlshaw-ui` 执行 `git rebase main`。
+- **P3 施工范围**：`09-home-archive-discovery.md` 门廊 `/`、季刊首页 `/home`、空房间 `/wander`（明信片 PNG / `.canvas` / `#room=` 分享）、统一检索 `/search` 与 `⌘K/Ctrl K`、`/about` 及后台文案/公告管理台。
 - **复现验证命令**：
   ```powershell
   node apps/web/scripts/verify-tokens-contrast.mjs

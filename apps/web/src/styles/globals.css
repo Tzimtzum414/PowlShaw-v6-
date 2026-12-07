@@ -2,6 +2,7 @@
 @import "./tokens.css";
 @import "./generated-fonts.css";
 @import "./generated-textures.css";
+@import "./presets/index.css";
 
 html {
   scrollbar-gutter: stable;
@@ -291,7 +292,7 @@ h1[tabindex="-1"]:focus-visible {
     color 0.35s ease;
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 639px) {
   .ps-arictia-btn {
     min-height: 44px;
     min-width: 44px;
@@ -600,13 +601,26 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
-/* Work-Skin Canvas Isolation Guard (`02 §3.2`) */
+/* Work-Skin Canvas Isolation Guard (`02 §3.2`, `04 §4 R3`, Sol P0 Release Gate) */
 .work-skin-canvas {
   position: relative;
   isolation: isolate;
   z-index: 0;
   background-color: var(--ws-paper);
   color: var(--ws-ink);
+  overflow: clip;
+  contain: layout paint;
+}
+
+/* `/desk/editor*` Nested Sub-Layout Chrome Hiding (`04 §3.1`, `D74` — zero FOUC, zero CLS) */
+[data-shell="editorial"]:has([data-shell="editor-studio"]) > header,
+[data-shell="editorial"]:has([data-shell="editor-studio"]) > footer {
+  display: none;
+}
+
+[data-shell="editorial"]:has([data-shell="editor-studio"]) > main {
+  max-width: none;
+  padding: 0;
 }
 
 /* Three V6 Ritual Moments & View Transitions (`02 §6`, `D66`, `D75`) */

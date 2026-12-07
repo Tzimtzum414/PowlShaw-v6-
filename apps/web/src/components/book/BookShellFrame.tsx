@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
@@ -20,42 +13,19 @@ import {
   useAppearanceState,
   V6_PAPERS,
 } from "@/lib/ui/appearance";
+import { useClientPathname } from "@/lib/ui/client-pathname";
+import {
+  FONT_SIZE_STEPS_PX,
+  setGlobalStandardPaper,
+  setWorkStandardPaperOverride,
+  useReaderPrefs,
+  writeFontStep,
+} from "@/lib/ui/reader-prefs";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
-const FONT_SIZE_STEPS_PX = [14, 15.5, 17, 19, 21] as const;
-const FONT_STEP_STORAGE_KEY = "ps-book-font-step";
-const STANDARD_PAPER_STORAGE_KEY = "ps-standard-paper";
-const BOOK_PREFS_EVENT = "ps:book-prefs";
-
-function subscribeBookPrefs(onStoreChange: () => void) {
-  window.addEventListener("storage", onStoreChange);
-  window.addEventListener(BOOK_PREFS_EVENT, onStoreChange);
-  return () => {
-    window.removeEventListener("storage", onStoreChange);
-    window.removeEventListener(BOOK_PREFS_EVENT, onStoreChange);
-  };
-}
-
-function readFontStepSnapshot(): number {
-  try {
-    const raw = window.localStorage.getItem(FONT_STEP_STORAGE_KEY);
-    if (raw === null) return 2;
-    const parsed = Number(raw);
-    if (Number.isInteger(parsed) && parsed >= 0 && parsed < FONT_SIZE_STEPS_PX.length) {
-      return parsed;
-    }
-  } catch {
-    // Ignore storage access errors.
-  }
-  return 2;
-}
-
-function readStandardPaperSnapshot(): boolean {
-  try {
-    return window.localStorage.getItem(STANDARD_PAPER_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
+function extractWorkSlugFromPathname(pathname: string): string | null {
+  const match = /^\/works\/([^/]+)/.exec(pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
 export interface BookShellFrameProps {
@@ -72,12 +42,13 @@ export interface BookShellFrameProps {
  */
 export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   useRoutePopoverCleanup();
-  const fontStepIndex = useSyncExternalStore(subscribeBookPrefs, readFontStepSnapshot, () => 2);
-  const standardPaper = useSyncExternalStore(
-    subscribeBookPrefs,
-    readStandardPaperSnapshot,
-    () => false,
-  );
+  const pathname = useClientPathname();
+  const activeWorkSlug = extractWorkSlugFromPathname(pathname);
+  const {
+    fontStepIndex,
+    activeFontSizePx,
+    effectiveStandardPaper: standardPaper,
+  } = useReaderPrefs(activeWorkSlug);
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
   const [retracted, setRetracted] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
@@ -121,28 +92,19 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   }, [toolsDrawerOpen, headerHasFocus]);
 
   const adjustFontStep = (dir: -1 | 1) => {
-    const next = Math.min(FONT_SIZE_STEPS_PX.length - 1, Math.max(0, fontStepIndex + dir));
-    try {
-      window.localStorage.setItem(FONT_STEP_STORAGE_KEY, String(next));
-      window.dispatchEvent(new Event(BOOK_PREFS_EVENT));
-    } catch {
-      // Ignore storage error.
-    }
+    writeFontStep(fontStepIndex + dir);
   };
 
   const toggleStandardPaper = () => {
     const next = !standardPaper;
-    try {
-      if (next) window.localStorage.setItem(STANDARD_PAPER_STORAGE_KEY, "1");
-      else window.localStorage.removeItem(STANDARD_PAPER_STORAGE_KEY);
-      window.dispatchEvent(new Event(BOOK_PREFS_EVENT));
-    } catch {
-      // Ignore storage error.
+    if (activeWorkSlug) {
+      setWorkStandardPaperOverride(activeWorkSlug, next);
+    } else {
+      setGlobalStandardPaper(next);
     }
   };
 
   const { readerBar, nav, topbar } = SITE_COPY.chrome;
-  const activeFontSizePx = FONT_SIZE_STEPS_PX[fontStepIndex] ?? 17;
   const isRetractedVisual = retracted && !toolsDrawerOpen && !headerHasFocus;
 
   const bookScopeStyle = {
@@ -187,7 +149,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
           <Link
             href="/home"
             aria-label={readerBar.back}
-            className="inline-flex min-h-[44px] shrink-0 items-center px-1 text-[var(--ink-primary)] no-underline"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center px-1 text-[var(--ink-primary)] no-underline"
           >
             <span className="max-[399px]:hidden">[ {readerBar.back} ]</span>
             <span className="min-[400px]:hidden">[ {readerBar.backCompact} ]</span>
@@ -202,7 +164,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
             aria-pressed={standardPaper}
             aria-label={readerBar.standardPaper}
             onClick={toggleStandardPaper}
-            className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center bg-transparent px-1 ${
+            className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 ${
               standardPaper
                 ? "font-medium text-[var(--ink-primary)] underline"
                 : "text-[var(--ink-secondary)]"
@@ -217,7 +179,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
             aria-expanded={toolsDrawerOpen}
             aria-label={readerBar.mobileToolsTrigger}
             onClick={() => setToolsDrawerOpen(true)}
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center bg-transparent px-1 text-[var(--ink-primary)]"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 text-[var(--ink-primary)]"
           >
             <span className="max-[399px]:hidden">[ {readerBar.mobileToolsTrigger} ]</span>
             <span className="min-[400px]:hidden">[ ⋯ ]</span>

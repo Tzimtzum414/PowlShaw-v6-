@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { APPEARANCE_COPY, SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
@@ -15,6 +15,7 @@ import {
   useAppearanceState,
   V6_PAPERS,
 } from "@/lib/ui/appearance";
+import { useClientPathname } from "@/lib/ui/client-pathname";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
 export interface EditorialHeaderProps {
@@ -71,15 +72,34 @@ export function EditorialHeader({
   unreadInboxCount = 0,
 }: Readonly<EditorialHeaderProps>) {
   useRoutePopoverCleanup();
-  const pathname = usePathname();
+  const pathname = useClientPathname();
+  const router = useRouter();
   const accountPopoverId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const accountPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [openSubmenuKey, setOpenSubmenuKey] = useState<string | null>(null);
   const { paper, effectiveTheme } = useAppearanceState();
+
+  const isEditorStudioRoute = pathname === "/desk/editor" || pathname.startsWith("/desk/editor/");
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+      window.dispatchEvent(new Event("ps-auth-change"));
+      accountPopoverRef.current?.hidePopover?.();
+      setDrawerOpen(false);
+      router.push("/home");
+      router.refresh();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   const isApple = useSyncExternalStore(emptySubscribe, getIsAppleClient, getIsAppleServer);
   const isLoggedIn = useSyncExternalStore(
@@ -170,6 +190,10 @@ export function EditorialHeader({
       : nav.inbox;
 
   const displayAccount = accountDisplayName?.trim() || topbar.accountMenuProfile;
+
+  if (isEditorStudioRoute) {
+    return null;
+  }
 
   return (
     <>
@@ -344,12 +368,14 @@ export function EditorialHeader({
                       {topbar.accountMenuManage}
                     </Link>
                     <div className="my-1 border-t border-[var(--border-hair)]" />
-                    <Link
-                      href="/login"
-                      className="flex min-h-[34px] items-center px-2 text-[var(--ink-muted)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    <button
+                      type="button"
+                      disabled={loggingOut}
+                      onClick={() => void handleLogout()}
+                      className="flex min-h-[34px] w-full cursor-pointer items-center border-0 bg-transparent px-2 text-left text-[var(--ink-muted)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed"
                     >
                       {nav.logout}
-                    </Link>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -442,6 +468,14 @@ export function EditorialHeader({
                   <Icon name="lock" size={12} />
                   <span>{topbar.accountMenuDrawer}</span>
                 </Link>
+                <button
+                  type="button"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogout()}
+                  className="inline-flex min-h-[44px] w-full cursor-pointer items-center border-0 bg-transparent px-2 text-left text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed"
+                >
+                  {nav.logout}
+                </button>
               </>
             ) : (
               <Link

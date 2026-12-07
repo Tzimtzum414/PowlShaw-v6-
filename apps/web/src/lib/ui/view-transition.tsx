@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { useClientPathname } from "./client-pathname";
 
 type ViewTransitionDoc = Document & {
   startViewTransition?: (callback: () => Promise<void> | void) => {
@@ -81,7 +82,7 @@ export function useViewTransitionNavigate() {
  * Cleans up open `[popover]` elements when Next.js 16 `<Activity mode="hidden">` or route changes occur (`02 §R6`).
  */
 export function useRoutePopoverCleanup() {
-  const pathname = usePathname();
+  const pathname = useClientPathname();
 
   useEffect(() => {
     const openPopovers = document.querySelectorAll<HTMLElement>("[popover]");

@@ -429,7 +429,7 @@ export async function verifyTokensContrast() {
       if (/\b768px\b/.test(line)) {
         issues.push(`[scan:768px] ${loc} contains forbidden isolated 768px breakpoint`);
       }
-      if (/(?<![-\w])(?:max-)?md:/.test(line)) {
+      if (/(?<![-\w])(?:max-)?md:(?!\s)/.test(line)) {
         issues.push(
           `[scan:md-prefix] ${loc} uses erased Tailwind \`md:\` / \`max-md:\` breakpoint prefix`,
         );
