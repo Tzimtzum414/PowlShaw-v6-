@@ -8,7 +8,7 @@ export interface ColophonProps {
 
 /**
  * V6 Publication Colophon (`09 §2.2`, `D69`, `D70`):
- * - `32px` vermilion A1b bird seal with `½ --lh` clear safety zone
+ * - `32px` vermilion Plan F1+ Syzygy seal (E3 crescent default) with `½ --lh` clear safety zone
  * - Founding year `EST. 2017` + 3 configurable editorial colophon lines (zero work/word totals per D69)
  * - Links: RSS, `关于破晓` (`/about`, exclusively in footer), `[ 返扉页 ]` (`/`).
  */

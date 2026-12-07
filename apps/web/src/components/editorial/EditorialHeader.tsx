@@ -180,9 +180,9 @@ export function EditorialHeader({
             <Link
               href="/home"
               aria-label={nav.brandHomeAriaLabel}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 text-[var(--ink-primary)] no-underline"
+              className="ps-syzygy-trigger inline-flex min-h-[44px] shrink-0 items-center gap-2 text-[var(--ink-primary)] no-underline"
             >
-              <BrandMark size={24} showWordmark hideLatinOnMobile enableViewTransition />
+              <BrandMark size={28} showWordmark hideLatinOnMobile enableViewTransition />
               <span className="hidden font-[family-name:var(--font-mono)] text-[11px] tracking-[0.08em] text-[var(--ink-muted)] xl:inline">
                 {topbar.estLabel}
               </span>

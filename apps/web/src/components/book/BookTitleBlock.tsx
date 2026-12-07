@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import type { TrackVariant } from "@powlshaw/contracts";
-import { TrackGlyph } from "@/components/primitives/TrackGlyph";
 
 export interface BookTitleBlockProps {
   eyebrow: string;
+  /** @deprecated Kept optional for caller compatibility; BookTitleBlock renders pure typography without track icons. */
   trackVariant?: TrackVariant;
   motifTag?: string | null;
+  /** @deprecated Kept optional for caller compatibility; BookTitleBlock renders pure typography without track icons. */
   isTeaRoom?: boolean;
   title: string;
   subtitleHook?: string | null;
@@ -22,9 +23,7 @@ export interface BookTitleBlockProps {
  */
 export function BookTitleBlock({
   eyebrow,
-  trackVariant,
   motifTag,
-  isTeaRoom = false,
   title,
   subtitleHook,
   authorLine,
@@ -37,7 +36,6 @@ export function BookTitleBlock({
   return (
     <header className={`mb-[var(--spacing-2)] text-left ${className}`.trim()}>
       <div className="mb-[var(--spacing-h)] flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-        {trackVariant ? <TrackGlyph track={trackVariant} isTeaRoom={isTeaRoom} /> : null}
         <span>{eyebrow}</span>
         {motifTag ? (
           <>

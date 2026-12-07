@@ -1,10 +1,15 @@
 export { ArictiaButton, type ArictiaButtonProps } from "./ArictiaButton";
 export {
-  BRAND_MARK_ARC_D,
+  BRAND_MARK_BIRD_D,
   BRAND_MARK_FAR_WING_D,
+  BRAND_MARK_MICRO_BIRD_D,
+  BRAND_MARK_MICRO_FAR_WING_D,
+  BRAND_MARK_MOON_MICRO_D,
   BRAND_MARK_PATH_D,
   BrandMark,
+  type BrandMarkPhase,
   type BrandMarkProps,
+  type BrandMarkVariant,
 } from "./BrandMark";
 export { ControlStrip, type ControlStripProps } from "./ControlStrip";
 export { CycleWheel, type CycleWheelItem, type CycleWheelProps } from "./CycleWheel";
@@ -34,7 +39,14 @@ export {
 export { EditionNumeral, type EditionNumeralProps } from "./EditionNumeral";
 export { EditionStrip, type EditionStripProps } from "./EditionStrip";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
-export { Fleuron, type FleuronProps, type FleuronVariant } from "./Fleuron";
+export {
+  FLEURON_VARIANT_LABELS,
+  FLEURON_VARIANTS,
+  Fleuron,
+  type FleuronProps,
+  type FleuronVariant,
+  type LegacyFleuronVariant,
+} from "./Fleuron";
 export {
   DangerConfirmAction,
   DelayedLoadingText,
@@ -59,6 +71,11 @@ export { Icon, type IconName, type IconProps } from "./Icon";
 export { IndexTab, type IndexTabProps } from "./IndexTab";
 export { MarginBubbleDrop, type MarginBubbleDropProps } from "./MarginBubbleDrop";
 export { PaperDialog, PaperDrawer, type PaperDialogProps, type PaperDrawerProps } from "./overlays";
+export {
+  PrologueAudioFeather,
+  resolvePrologueAudioSrc,
+  type PrologueAudioFeatherProps,
+} from "./PrologueAudioFeather";
 export { ProseFigure, type ProseFigureProps } from "./ProseFigure";
 export { SectionRule, type SectionRuleProps } from "./SectionRule";
 export { Stamp, type StampProps, type StampVariant } from "./Stamp";

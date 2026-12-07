@@ -13,7 +13,7 @@ Status: approved (2026-12-07)
 - **基线同步**：已基于 `main`（`93b6e59`，V6.0 契约收束：5 档红调东京塔 `TOWER_TONE_KEYS`、纯文字白立方空房间、`/plates/*` 不可变缓存）完成 rebase 与旧铜版终极清理
 - **前置已保留重资产与拍板项**：
   - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
-  - `W3-B · 双翼藏朱（微扩S丰翼 + 50% 砚灰外弧）` 品牌徽记（`brand-mark.svg` / Favicon 套件 / `apple-touch-icon.png` / `BrandMark.tsx`）；
+  - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；飞鸟零位移 + 纯 CSS 双圆遮罩 + 残月常驻 `favicon.svg` / `favicon.ico` / `apple-touch-icon.png` / `BrandMark.tsx` / `EmptyState` 单色水印）；
   - `/home` 锁死 3D 倒悬东京塔与 `L2` 刺线不遮字轨道（`1d81d02`，本阶段仅补齐 `<ArictiaButton>` 复用与 `12px` 字数标签 Layer 0 合规）；
   - Round 2/3 拍板 `sw-theme-eclipse`（先锋日蚀双环 / 残月刻弧）作为 `DayNightPaperPopover` 触发图标。
 
@@ -65,3 +65,11 @@ Status: approved (2026-12-07)
   pnpm verify
   pnpm build
   ```
+
+### 【Phase B 视觉定稿局部落地（纯排印列表 & 5 款章节尾花）】 — **DONE**
+
+1. **作品列表去图标纯排印（已锁定）**：
+   - `apps/web/src/components/editorial/WorkIndexRow.tsx` 与 `apps/web/src/components/book/BookTitleBlock.tsx` 全届次彻底停止渲染 `TrackGlyph` 几何图标（含第 1–9 届历史赛道参数），保留可选 `trackVariant`/`isTeaRoom` 兼容接口名以防外侧调用断裂；`/specimen` 同步撤销 `TrackGlyph` 陈列改为纯排印锁定说明。
+2. **章节尾花 5 款定稿落地（`<Fleuron />`）**：
+   - `apps/web/src/components/primitives/Fleuron.tsx` 与 `primitives/index.ts` 正式上线 Round 2 定稿 5 款带对称延伸细线的章节尾花（`cjk-rings` 东亚古典三连零 `〇〇〇`、`feather` 破晓白鸟孤羽、`twig` 东亚折枝新芽、`eclipse-phases` 日蚀三阶微相、`arch-portal` 微雕石拱门印），响应式宽 `180px`（mobile）/ `220px`（`>= 640px`）自适应书籍栏宽并继承 `--ink-muted` 昼夜变色；正面下线旧款 `floral`/`asterism` SVG 源码（内部仅保留对只读 `@powlshaw/contracts` `FLEURON_STYLES` 枚举 `"ivy" | "asterism" | "triple_zero"` 与 `"floral"` 的安全回退映射）；`/specimen` 与 `SpecimenBookReader` 同步展示全部 5 款。
+   - **契约同步备忘**：`packages/contracts/src/dto/views.ts` 内的 `FLEURON_STYLES` 目前仍为只读契约旧三枚枚举，后续随主仓契约窗口同步扩充或切换至上述 5 键即可。

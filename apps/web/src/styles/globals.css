@@ -482,6 +482,102 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
+/* V6 Prologue Hidden Soundtrack Feather ⇄ Twin Wave Hairlines (`09 §2.1`, `D75`) */
+.ps-audio-feather {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background-color: transparent;
+  padding: 0;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.ps-audio-feather:hover,
+.ps-audio-feather:focus-visible,
+.ps-audio-feather[aria-pressed="true"] {
+  color: var(--zone-accent);
+}
+
+.ps-audio-glyph--waves {
+  opacity: 0;
+}
+
+.ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--feather {
+  opacity: 0;
+}
+
+.ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--waves {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ps-audio-feather {
+    transition:
+      color 380ms var(--ease-editorial),
+      transform 380ms var(--ease-editorial);
+  }
+
+  .ps-audio-feather:hover {
+    transform: scale(1.08);
+  }
+
+  .ps-audio-feather:active {
+    transform: scale(0.96);
+  }
+
+  .ps-audio-glyph {
+    transition:
+      opacity 240ms var(--ease-editorial),
+      transform 240ms var(--ease-editorial);
+  }
+
+  .ps-audio-glyph--waves {
+    transform: scale(0.88);
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--feather {
+    transform: scale(0.88);
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--waves {
+    transform: scale(1);
+  }
+
+  .ps-audio-wave-1,
+  .ps-audio-wave-2 {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-wave-1 {
+    animation: ps-audio-wave-breathe 2.6s var(--ease-editorial) infinite alternate;
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-wave-2 {
+    animation: ps-audio-wave-breathe 2.6s var(--ease-editorial) -1.3s infinite alternate;
+  }
+}
+
+@keyframes ps-audio-wave-breathe {
+  from {
+    opacity: 0.72;
+    transform: translateY(-0.65px) scaleY(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0.65px) scaleY(1.08);
+  }
+}
+
+@media (pointer: coarse) {
+  .ps-audio-feather {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1, §5.2`, `modern-web-guidance` `viewport-aware-dropdowns`) */
 .ps-paper-popover {
   border: 1px solid var(--border-control);
@@ -554,6 +650,84 @@ dialog.ps-paper-drawer[open] {
 
 .ps-ritual-unmask-bar {
   animation: ps-unmask-wipe var(--dur-unmask) var(--ease-editorial) forwards;
+}
+
+/* Plan F1+ "朔望同圆" Syzygy Dual-Phase BrandMark Engine (`02 §6`, E3 Crescent R=370 default ⇄ Hover F1+ Sun R=286) */
+.ps-syzygy-svg {
+  --syzygy-sun-disc: translate(573.4px, 561.4px) scale(0.773);
+  --syzygy-sun-shadow: translate(165px, 153px) scale(0.45);
+  --syzygy-moon-disc: translate(514px, 502px) scale(1);
+  --syzygy-moon-shadow: translate(447.53px, 435.53px) scale(1);
+
+  --syzygy-disc: var(--syzygy-moon-disc);
+  --syzygy-shadow: var(--syzygy-moon-shadow);
+  --syzygy-flip-disc: var(--syzygy-sun-disc);
+  --syzygy-flip-shadow: var(--syzygy-sun-shadow);
+}
+
+/* Ancestor seasonal / event route phase override (`data-brand-phase="sun|moon"`) */
+:where([data-brand-phase="sun"]) .ps-syzygy-svg[data-phase="auto"] {
+  --syzygy-disc: var(--syzygy-sun-disc);
+  --syzygy-shadow: var(--syzygy-sun-shadow);
+  --syzygy-flip-disc: var(--syzygy-moon-disc);
+  --syzygy-flip-shadow: var(--syzygy-moon-shadow);
+}
+
+:where([data-brand-phase="moon"]) .ps-syzygy-svg[data-phase="auto"] {
+  --syzygy-disc: var(--syzygy-moon-disc);
+  --syzygy-shadow: var(--syzygy-moon-shadow);
+  --syzygy-flip-disc: var(--syzygy-sun-disc);
+  --syzygy-flip-shadow: var(--syzygy-sun-shadow);
+}
+
+/* Explicit component-level phase lock (`phase="sun" | "moon"`) */
+.ps-syzygy-svg[data-phase="sun"] {
+  --syzygy-disc: var(--syzygy-sun-disc);
+  --syzygy-shadow: var(--syzygy-sun-shadow);
+  --syzygy-flip-disc: var(--syzygy-moon-disc);
+  --syzygy-flip-shadow: var(--syzygy-moon-shadow);
+}
+
+.ps-syzygy-svg[data-phase="moon"] {
+  --syzygy-disc: var(--syzygy-moon-disc);
+  --syzygy-shadow: var(--syzygy-moon-shadow);
+  --syzygy-flip-disc: var(--syzygy-sun-disc);
+  --syzygy-flip-shadow: var(--syzygy-sun-shadow);
+}
+
+.ps-syzygy-disc,
+.ps-syzygy-shadow {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  transition: transform var(--dur-syzygy) var(--ease-editorial);
+}
+
+.ps-syzygy-disc {
+  transform: var(--syzygy-disc);
+}
+
+.ps-syzygy-shadow {
+  transform: var(--syzygy-shadow);
+}
+
+/* Fine-pointer hover & keyboard focus eclipse morph (touch taps never leave stuck hover) */
+@media (hover: hover) {
+  .ps-syzygy-trigger:hover .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-disc,
+  .ps-syzygy-root[data-interactive="true"]:hover .ps-syzygy-disc {
+    transform: var(--syzygy-flip-disc);
+  }
+  .ps-syzygy-trigger:hover .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-shadow,
+  .ps-syzygy-root[data-interactive="true"]:hover .ps-syzygy-shadow {
+    transform: var(--syzygy-flip-shadow);
+  }
+}
+
+.ps-syzygy-trigger:focus-visible .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-disc {
+  transform: var(--syzygy-flip-disc);
+}
+
+.ps-syzygy-trigger:focus-visible .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-shadow {
+  transform: var(--syzygy-flip-shadow);
 }
 
 /* V6 Dual-Scheme Media Branching (`modern-web-guidance` `dark-mode-toggle`) — zero JS flash */
@@ -744,6 +918,8 @@ dialog.ps-paper-drawer[open] {
   .ps-bulletin-summary::before,
   .ps-book-sticky-shell,
   .ps-book-main-bar,
+  .ps-syzygy-disc,
+  .ps-syzygy-shadow,
   .ps-prose a,
   *,
   *::before,

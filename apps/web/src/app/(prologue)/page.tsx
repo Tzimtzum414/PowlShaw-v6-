@@ -5,7 +5,13 @@ import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
 import { GateFrameButton } from "@/components/primitives/GateFrameButton";
 import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
-import { DEFAULT_EPIGRAPH_POOL, SITE_COPY } from "@/config/site-copy";
+import { PrologueAudioFeather } from "@/components/primitives/PrologueAudioFeather";
+import {
+  DEFAULT_EPIGRAPH_POOL,
+  DEFAULT_PROLOGUE_AUDIO_ASSET_KEY,
+  SITE_COPY,
+} from "@/config/site-copy";
+import { STATIC_PROLOGUE_AUDIO_PATH } from "@/lib/ui/prologue-audio-manifest.generated";
 
 export const metadata: Metadata = {
   title: {
@@ -32,6 +38,7 @@ export default function ProloguePage() {
     ? fallbackEpigraph.slice(PROLOGUE_EPIGRAPH_LEAD.length)
     : fallbackEpigraph;
   const serializedPool = JSON.stringify(DEFAULT_EPIGRAPH_POOL).replace(/</g, "\\u003c");
+  const audioAssetKey = DEFAULT_PROLOGUE_AUDIO_ASSET_KEY ?? STATIC_PROLOGUE_AUDIO_PATH;
 
   return (
     <main
@@ -126,11 +133,20 @@ export default function ProloguePage() {
         </nav>
       </section>
 
-      <footer
-        lang="en"
-        className="flex min-h-11 items-center justify-center font-[family-name:var(--font-mono)] text-[0.75rem] leading-none tracking-[0.08em] text-[var(--ink-muted)] tabular-nums sm:min-h-9"
-      >
-        {copy.colophonLabel}
+      <footer className="grid min-h-11 grid-cols-[minmax(44px,1fr)_auto_minmax(44px,1fr)] items-center gap-2 sm:min-h-9">
+        <span aria-hidden="true" />
+        <span
+          lang="en"
+          className="text-center font-[family-name:var(--font-mono)] text-[0.75rem] leading-none tracking-[0.08em] text-[var(--ink-muted)] tabular-nums"
+        >
+          {copy.colophonLabel}
+        </span>
+        <div className="flex justify-end">
+          <PrologueAudioFeather
+            audioAssetKey={audioAssetKey}
+            ariaLabel={copy.audioToggleAriaLabel}
+          />
+        </div>
       </footer>
     </main>
   );

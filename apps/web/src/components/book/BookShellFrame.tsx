@@ -286,9 +286,9 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
               <Link
                 href="/home"
                 aria-label={nav.brandHomeAriaLabel}
-                className="inline-flex min-h-[44px] items-center gap-2 text-[var(--ink-primary)] no-underline"
+                className="ps-syzygy-trigger inline-flex min-h-[44px] items-center gap-2 text-[var(--ink-primary)] no-underline"
               >
-                <BrandMark size={24} showWordmark />
+                <BrandMark size={28} showWordmark />
               </Link>
 
               <nav
