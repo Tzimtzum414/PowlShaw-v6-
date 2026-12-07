@@ -7,12 +7,13 @@
  * transaction so a read-modify-write can never overwrite a concurrent writer.
  *
  * Re-registration of an already queued tag is tracked in
- * `cache.pending_tags_gen`: every merge bumps the tag's generation, and a
- * confirm/drain only removes a tag whose generation still matches the snapshot
- * taken when it was revalidated. This is the "clear only confirmed entries that
- * were not re-registered" contract. Entries that were re-registered stay in the
- * queue for the next drain.
+ * `cache.pending_tags_gen`: every merge assigns a fresh generation to each of
+ * its requested tags, and a confirm/drain only removes a tag whose generation
+ * still matches the snapshot taken before it was revalidated. A removed and
+ * later re-registered tag must never reuse its prior generation.
  */
+import { randomUUID } from "node:crypto";
+
 import { isCacheTag, type CacheTag } from "../../../../../packages/contracts/src/cache-tags";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { withWriteTransaction } from "../auth/identity.ts";
@@ -79,10 +80,15 @@ export class PendingTagsCapacityError extends Error {
   }
 }
 
+// Keep numeric generations readable for rows from before this change. All new
+// registrations use UUIDs, so draining a tag cannot reset its generation.
+type RegistrationGeneration = string | number;
+type Registrations = Record<string, RegistrationGeneration>;
+
 export interface PendingTagsSnapshot {
   readonly raw: string;
   /** tag → generation at the moment the merge committed. */
-  readonly registrations: Readonly<Record<string, number>>;
+  readonly registrations: Readonly<Registrations>;
 }
 
 export interface PendingTagsMerge {
@@ -96,7 +102,7 @@ export interface PendingTagsMerge {
 interface PendingTagsState {
   readonly tags: CacheTag[];
   readonly raw: string | null;
-  readonly registrations: Record<string, number>;
+  readonly registrations: Registrations;
   readonly corrupt: boolean;
 }
 
@@ -108,14 +114,18 @@ function normalizeTags(tags: readonly string[]): CacheTag[] {
   return Array.from(accepted);
 }
 
-function parseRegistrations(raw: unknown): Record<string, number> {
+function parseRegistrations(raw: unknown): Registrations {
   if (typeof raw !== "string") return {};
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const registrations: Record<string, number> = {};
+    const registrations: Registrations = {};
     for (const [tag, value] of Object.entries(parsed)) {
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+      if (!isCacheTag(tag)) continue;
+      if (
+        (typeof value === "string" && value.length > 0) ||
+        (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+      ) {
         registrations[tag] = value;
       }
     }
@@ -175,10 +185,10 @@ async function quarantineCorrupt(
 async function writeState(
   executor: SqlExecutor,
   tags: readonly CacheTag[],
-  registrations: Readonly<Record<string, number>>,
+  registrations: Readonly<Registrations>,
   nowIso: string,
 ): Promise<void> {
-  const kept: Record<string, number> = {};
+  const kept: Registrations = {};
   for (const tag of tags) {
     const generation = registrations[tag];
     if (generation !== undefined) kept[tag] = generation;
@@ -233,9 +243,10 @@ export async function mergePendingTagsInTransaction(
     throw new PendingTagsCapacityError(merged.length);
   }
 
-  const registrations: Record<string, number> = state.corrupt ? {} : { ...state.registrations };
-  for (const tag of accepted) {
-    registrations[tag] = (registrations[tag] ?? 0) + 1;
+  const registrations: Registrations = state.corrupt ? {} : { ...state.registrations };
+  if (accepted.length > 0) {
+    const generation = randomUUID();
+    for (const tag of accepted) registrations[tag] = generation;
   }
   await writeState(tx, merged, registrations, nowIso);
   return {
@@ -272,9 +283,12 @@ export async function confirmPendingTags(
       return await withWriteRetry(client, async (tx) => {
         const state = await readState(tx);
         if (state.corrupt) return [];
-        const cleared = state.tags.filter(
-          (tag) => remove.has(tag) && state.registrations[tag] === snapshot.registrations[tag],
-        );
+        const cleared = state.tags.filter((tag) => {
+          const generation = snapshot.registrations[tag];
+          return (
+            remove.has(tag) && generation !== undefined && state.registrations[tag] === generation
+          );
+        });
         if (cleared.length === 0) return [];
         const clearedSet = new Set(cleared);
         const remaining = state.tags.filter((tag) => !clearedSet.has(tag));
@@ -337,7 +351,7 @@ export async function drainPendingTags(
   let conflicts = 0;
   let corrupt = false;
   let batches = 0;
-  const alreadyRevalidated = new Set<CacheTag>();
+  const revalidatedGenerations = new Map<CacheTag, RegistrationGeneration>();
 
   for (let round = 0; round < MAX_DRAIN_ROUNDS; round += 1) {
     let state: PendingTagsState | null = null;
@@ -351,13 +365,16 @@ export async function drainPendingTags(
       const batch = state.tags.slice(0, MAX_PENDING_TAGS);
       const done: CacheTag[] = [];
       for (const tag of batch) {
-        if (alreadyRevalidated.has(tag)) {
+        const generation = state.registrations[tag];
+        if (generation !== undefined && revalidatedGenerations.get(tag) === generation) {
           done.push(tag);
           continue;
         }
         try {
           await revalidate(tag);
-          alreadyRevalidated.add(tag);
+          // A retry can reuse success only for the same registration. A legacy
+          // entry without a generation must be revalidated on every retry.
+          if (generation !== undefined) revalidatedGenerations.set(tag, generation);
           done.push(tag);
         } catch {
           // A failed tag stays queued for the next drain.

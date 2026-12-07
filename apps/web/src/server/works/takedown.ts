@@ -31,7 +31,6 @@ import { isUlidLike } from "./ids.ts";
 import { buildWorkWriteTags, revalidateWorkTags, type WorkWriteCacheEvent } from "./write-cache.ts";
 
 const CLOCK_EXCLUDED_KEY = "clock.excluded_work_ids";
-const CLOCK_EXCLUDED_MAX = 200;
 
 export interface TakeDownWorkParams {
   readonly actorId: string;
@@ -69,11 +68,12 @@ interface TakeDownWorkRow {
 
 async function isAdmin(client: Executor, actorId: string): Promise<boolean> {
   const result = await client.execute({
-    sql: "SELECT role FROM users WHERE id = ? LIMIT 1",
+    sql: `SELECT 1 FROM users
+           WHERE id = ? AND role = 'admin' AND status = 'active' AND is_active = 1
+           LIMIT 1`,
     args: [actorId],
   });
-  const row = result.rows[0];
-  return row !== undefined && readString(row["role"]) === "admin";
+  return result.rows.length === 1;
 }
 
 async function loadWorkBySlug(client: Executor, slug: string): Promise<TakeDownWorkRow | null> {
@@ -91,25 +91,6 @@ async function loadWorkBySlug(client: Executor, slug: string): Promise<TakeDownW
   };
 }
 
-async function loadChapterIds(client: Executor, workId: string): Promise<string[]> {
-  const result = await client.execute({
-    sql: "SELECT id FROM work_chapters WHERE work_id = ?",
-    args: [workId],
-  });
-  return result.rows.map((row) => readString(row["id"]));
-}
-
-async function loadReviewIds(client: Executor, workId: string): Promise<string[]> {
-  const result = await client.execute({
-    sql: `SELECT r.id
-            FROM reviews r
-            JOIN event_submissions es ON es.id = r.submission_id
-           WHERE es.work_id = ?`,
-    args: [workId],
-  });
-  return result.rows.map((row) => readString(row["id"]));
-}
-
 async function loadEvents(client: Executor, workId: string): Promise<WorkWriteCacheEvent[]> {
   const result = await client.execute({
     sql: `SELECT e.id, e.slug
@@ -124,28 +105,34 @@ async function loadEvents(client: Executor, workId: string): Promise<WorkWriteCa
   }));
 }
 
-async function loadReferencingSalonIds(client: Executor, workId: string): Promise<string[]> {
-  const result = await client.execute({
-    sql: `SELECT id FROM salon_posts
-           WHERE source_work_id = ? OR referenced_work_ids_json LIKE ?`,
-    args: [workId, `%"${workId}"%`],
-  });
-  return result.rows.map((row) => readString(row["id"]));
-}
-
 async function downgradeSearchDocuments(
   client: Executor,
-  docType: string,
-  ids: readonly string[],
+  workId: string,
+  salonReference: string,
   nowIso: string,
 ): Promise<number> {
-  if (ids.length === 0) return 0;
-  const placeholders = ids.map(() => "?").join(", ");
+  // 01 §5.5: use the index's related-work binding, including every document
+  // that depends on the work. Also cover legacy rows and multi-work salon posts
+  // that can lack this particular related_work_id. Never promote a private row.
   const result = await client.execute({
     sql: `UPDATE search_documents
              SET visibility_scope = 'members_only', updated_at = ?
-           WHERE doc_type = ? AND entity_id IN (${placeholders})`,
-    args: [nowIso, docType, ...ids],
+           WHERE visibility_scope = 'public' AND (
+             (doc_type = 'work' AND entity_id = ?) OR related_work_id = ?
+             OR (doc_type = 'work_chapter' AND entity_id IN (
+               SELECT id FROM work_chapters WHERE work_id = ?
+             ))
+             OR (doc_type = 'review' AND entity_id IN (
+               SELECT r.id FROM reviews r
+               JOIN event_submissions es ON es.id = r.submission_id
+               WHERE es.work_id = ?
+             ))
+             OR (doc_type = 'salon' AND entity_id IN (
+               SELECT id FROM salon_posts
+               WHERE source_work_id = ? OR referenced_work_ids_json LIKE ?
+             ))
+           )`,
+    args: [nowIso, workId, workId, workId, workId, workId, salonReference],
   });
   return result.rowsAffected;
 }
@@ -173,7 +160,7 @@ async function appendClockExclusion(
     }
   }
   if (ids.includes(workId)) return;
-  const next = [...ids, workId].slice(-CLOCK_EXCLUDED_MAX);
+  const next = [...ids, workId];
   await client.execute({
     sql: `INSERT INTO site_settings (key, value_json, updated_by_id, updated_at)
           VALUES (?, ?, ?, ?)
@@ -195,7 +182,13 @@ export async function takeDownWork(
   const outcome = await withWriteTransaction(client, async (tx) => {
     if (!(await isAdmin(tx, params.actorId))) return worksWriteFailure("forbidden", 403);
     const current = await loadWorkBySlug(tx, params.workSlug);
-    if (current === null) return worksWriteFailure("not_found", 404);
+    // D22 only narrows a readable audience; it never releases an unpublished work.
+    if (
+      current === null ||
+      (current.visibility !== "published" && current.visibility !== "members_only")
+    ) {
+      return worksWriteFailure("not_found", 404);
+    }
 
     const nextVersion = current.version + 1;
     const updated = await tx.execute({
@@ -210,25 +203,20 @@ export async function takeDownWork(
     }
 
     const chapters = await tx.execute({
-      sql: "UPDATE work_chapters SET visibility = 'members_only', updated_at = ? WHERE work_id = ?",
+      sql: `UPDATE work_chapters SET visibility = 'members_only', updated_at = ?
+             WHERE work_id = ? AND visibility = 'published'`,
       args: [nowIso, current.id],
     });
 
-    const chapterIds = await loadChapterIds(tx, current.id);
-    const reviewIds = await loadReviewIds(tx, current.id);
-    const salonIds = await loadReferencingSalonIds(tx, current.id);
-
-    let searchDocs = 0;
-    searchDocs += await downgradeSearchDocuments(tx, "work", [current.id], nowIso);
-    searchDocs += await downgradeSearchDocuments(tx, "work_chapter", chapterIds, nowIso);
-    searchDocs += await downgradeSearchDocuments(tx, "review", reviewIds, nowIso);
-    searchDocs += await downgradeSearchDocuments(tx, "salon", salonIds, nowIso);
+    const salonReference = `%"${current.id}"%`;
+    const searchDocs = await downgradeSearchDocuments(tx, current.id, salonReference, nowIso);
 
     const salonPosts = await tx.execute({
       sql: `UPDATE salon_posts
                SET visibility = 'members_only', updated_at = ?
-             WHERE source_work_id = ? OR referenced_work_ids_json LIKE ?`,
-      args: [nowIso, current.id, `%"${current.id}"%`],
+             WHERE visibility = 'public'
+               AND (source_work_id = ? OR referenced_work_ids_json LIKE ?)`,
+      args: [nowIso, current.id, salonReference],
     });
 
     const askboxItems = await tx.execute({

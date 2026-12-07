@@ -9,7 +9,10 @@ import { getDatabase } from "../../../../../server/db";
 import { authenticateRequest } from "../../../../../server/auth/session-store";
 import { approvePenNameClaim, rejectPenNameClaim } from "../../../../../server/auth/claims";
 import { privateJson } from "../../../../../server/http/private-response";
-import { confirmPendingTags } from "../../../../../server/cache/pending-tags";
+import {
+  confirmPendingTags,
+  PendingTagsCapacityError,
+} from "../../../../../server/cache/pending-tags";
 import { schedulePendingTagDrain } from "../../../../../server/cache/drain";
 import { revalidateWorkTags } from "../../../../../server/works/write-cache";
 
@@ -40,18 +43,19 @@ export async function POST(
   const action = parseAction(rawInput);
   if (action === null) return privateJson({ error: "invalid_action" }, 400);
 
-  const result =
-    action === "approve"
-      ? await approvePenNameClaim(handle.client, {
-          claimId: id,
-          reviewerId: actor.id,
-          now: new Date(),
-        })
-      : await rejectPenNameClaim(handle.client, {
-          claimId: id,
-          reviewerId: actor.id,
-          now: new Date(),
-        });
+  const decideClaim = action === "approve" ? approvePenNameClaim : rejectPenNameClaim;
+  let result: Awaited<ReturnType<typeof approvePenNameClaim>>;
+  try {
+    result = await decideClaim(handle.client, {
+      claimId: id,
+      reviewerId: actor.id,
+      now: new Date(),
+    });
+  } catch (error) {
+    const code =
+      error instanceof PendingTagsCapacityError ? "pending_tags_capacity" : "claim_review_failed";
+    return privateJson({ error: code }, 503);
+  }
   if (!result.ok) return privateJson({ error: result.code }, result.status);
 
   // The approval transaction committed the queue intent; expire the tags now
