@@ -463,19 +463,26 @@ describe("P2 Sol — rate limits, concurrent writes, and takedown", () => {
     };
     // Both requests finish their preflight before either writer enters the real SQLite write
     // transaction. Serialize transaction acquisition, as the fixture has one connection.
-    const contenderArrived = Promise.withResolvers<void>();
-    const winnerFinished = Promise.withResolvers<void>();
+    const latch = () => {
+      let release: () => void = () => undefined;
+      const ready = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { ready, release };
+    };
+    const contenderArrived = latch();
+    const winnerFinished = latch();
     const realTransaction = db.client.transaction.bind(db.client);
     const acquire = vi
       .spyOn(db.client, "transaction")
-      .mockImplementationOnce(async (mode) => {
-        await contenderArrived.promise;
-        return realTransaction(mode);
+      .mockImplementationOnce(async () => {
+        await contenderArrived.ready;
+        return realTransaction("write");
       })
-      .mockImplementationOnce(async (mode) => {
-        contenderArrived.resolve();
-        await winnerFinished.promise;
-        return realTransaction(mode);
+      .mockImplementationOnce(async () => {
+        contenderArrived.release();
+        await winnerFinished.ready;
+        return realTransaction("write");
       });
     const publish = (title: string) =>
       publishWork(db.client, {
@@ -485,7 +492,7 @@ describe("P2 Sol — rate limits, concurrent writes, and takedown", () => {
         now: NOW,
       });
     const [winner, loser] = await Promise.all([
-      publish("Folio A").finally(() => winnerFinished.resolve()),
+      publish("Folio A").finally(() => winnerFinished.release()),
       publish("Folio B"),
     ]).finally(() => acquire.mockRestore());
     expect(winner.ok).toBe(true);
