@@ -1,29 +1,20 @@
-# P2 Core 返工单 — 未封板
+# P2 Core 返修复核 — 保留未结放行项
 
-复核基线：[Flash 交接](./relay-flash-to-sol.md) `9281463`（代码 `082f224`）；本轮代码点修 `4531ca8`。规格/架构与状态/可靠性独立复核均未确认 P0；下列 P1 和跨阶段证据缺口仍阻止封板。锁定用例、门禁数据见 [Core 状态](./state-core.md)。
+来源：[Flash 交接](./relay-flash-to-sol.md)及 `9434f49c2e80bdd134fac8f722420492e73a0897` 返修；Sol 按 `695e23d` 基线复核。提交与本地门禁见 [Core 状态](./state-core.md)。
 
-## 状态、安全与可靠性
+## 本地结论
 
-1. **P1 · 发布、撤回提交与失效登记脱节。** [发布](../../apps/web/src/server/works/publish.ts#L682-L699)与[撤回](../../apps/web/src/server/works/withdraw.ts#L156-L224)先提交业务，再经[写后入队](../../apps/web/src/server/works/write-cache.ts#L84-L102)登记；入队失败只记日志，撤回标签的作者集合也不是事务快照。将标签构建、受影响作者集合的读取和 `mergePendingTagsInTransaction` 与业务变更放在同一事务；登记失败时整体回滚，再由路由返回明确的 `503` 和 `private, no-store`。验收成功提交、容量与持久化失败时回滚，以及失败响应的缓存头：`pnpm test tests/flash-p2-works-write.test.ts tests/flash-p2-cache-queue.test.ts`。
-2. **P1 · 缓存队列缺共享缓存确认和独立重试。** [即时确认](../../apps/web/src/server/works/write-cache.ts#L118-L166)、[响应后排空](../../apps/web/src/server/cache/drain.ts#L15-L42)和[内部排空入口](../../apps/web/src/app/api/internal/revalidate/route.ts#L81-L105)把 `revalidateTag(tag, { expire: 0 })` 不抛当作完成。它是 Route Handler 的受支持 API，但返回 `void`，并不是共享缓存后端的执行确认；仓内未见无新写入时的独立排空调度。取得可等待的后端确认，在确认前保留对应登记；配置独立排空和队长/失败观测，不导入 Next 私有 API。验收：`pnpm test tests/flash-p2-cache-queue.test.ts tests/flash-p2-works-write.test.ts tests/flash-p2-authors.test.ts`，并在另行获准的隔离环境验证实际失效与无写入时的恢复；远端 Turso 并发和 Fluid Compute 多实例仍未验证。
+1. **P1-1 已验收**：[发布](../../apps/web/src/server/works/publish.ts#L682-L699)与[撤回](../../apps/web/src/server/works/withdraw.ts#L157-L224)在业务事务内取署名并登记标签；登记容量或写入失败整体回滚，由路由返回 `503`（`pending_tags_capacity`／`pending_tags_registration_failed`）与 `private, no-store`。
+2. **P1-2 应用层已验收，平台仍未结**：[排空](../../apps/web/src/server/cache/pending-tags.ts#L401-L478)首次派发后保留记录，至少 30 秒后同代次再次派发才 CAS 清除；[调度配置](../../.github/workflows/cache-drain.yml#L9-L44)每 5 分钟独立排空，`remaining > 1500` 时告警并失败。不能把 Next `revalidateTag(tag, { expire: 0 })` 返回当作共享缓存后端执行确认。
+3. **P1-3 本地已验收**：[D75 读闸](../../apps/web/src/lib/server/workskin-sandbox.ts#L1065-L1090)继续拒绝不合规存量产物；[编译器](../../apps/web/src/lib/server/workskin-sandbox.ts#L1092-L1172)对齐现行规则和声明策略，在编译期剥离不兼容项并复验输出，普通允许样式往返后仍保留。原始 CSS 分享权限不变。提交 `86d3ba1`。
+4. **新增 D22 路径已修**：[账号停用](../../apps/web/src/server/auth/identity.ts#L527-L571)和[管理下架](../../apps/web/src/server/works/takedown.ts#L81-L146)同用[事务收窄](../../apps/web/src/server/works/audience-restriction.ts#L61-L155)，同时收拢可见关联数据并登记作品、署名作者、活动等标签；避免重复递增版本，不改草稿或封存稿。提交 `f2e2a8e`。
 
-## 规格与架构
+## 未结放行项与验收
 
-1. **P1 · D75 旧编译 CSS 只清理注释，未复验现行沙盒。** [兼容读取](../../apps/web/src/lib/server/workskin-sandbox.ts#L722-L744)在解析失败时返回空 CSS，但已解析产物只剥注释，并由[阅读投影](../../apps/web/src/server/works/reading.ts#L471-L490)直接消费，不重校验现行声明、at-rule 和选择器规则。复用现行沙盒策略校验存量产物，或从服务端可信源重新编译；不能验证的返回空 CSS，保持原始 CSS 的分享门控。用合法与不符合策略的普通存量夹具验证保留和拒绝：`pnpm test tests/flash-p2-workskin.test.ts tests/flash-p2-works-read.test.ts`。未盘点生产是否存在旧版本产物。
-2. **待联验 · D22 首字节跨面收拢。** [下架事务](../../apps/web/src/server/works/takedown.ts#L175-L258)已收窄作品、分章与公开关联数据；[提问箱](../../apps/web/src/server/works/takedown.ts#L222-L227)沿用 `answered_held`，与[揭面规格](../superpowers/specs/v6/05-events.md#L69-L72)共享状态。接入 P4 时，揭面释放与公开读取均须同时校验目标作品仍公开，不能仅凭此状态重新公开。本地先跑 `pnpm test tests/sol-redteam/p2.redteam.test.ts tests/flash-p2-works-write.test.ts tests/flash-p1-media-routes.test.ts`；后续按阶段验收正文/媒体、回链、检索、提问箱、时钟和普通活动票数投影，写入器和读取器以同一作品可见性约束为准。不引入冻结状态或读写 D73 的 `event_match_votes`。
-3. **待联验 · 13 平面隔离。** [认领事务](../../apps/web/src/server/auth/claims.ts#L363-L385)已登记目标及认领人 `public_grouped` 标签，[公开笔名投影](../../apps/web/src/server/auth/author-profile.ts#L218-L253)有 DTO 层边界；尚无实际 `author:<slug>` 缓存消费者的失效证据。按阶段逐面验收检索/OG、RSS、站内信箱、HTML/RSC/DOM 等真实出口，不用 DTO 测试替代。Core 定向检查：`pnpm test tests/flash-p2-authors.test.ts tests/flash-p2-works-read.test.ts tests/sol-redteam/p2.redteam.test.ts`。
+1. **P1 · 共享缓存确认及云上排空（Core／运维）**：[同代次确认](../../apps/web/src/server/cache/pending-tags.ts#L401-L478)与平台实际刷新之间仍有崩溃窗口。上线前在获准的隔离环境实测 Turso 并发、Fluid 多实例、无新写入时的调度恢复及队列告警；需要硬保证时应接入可等待的外部失效确认，在收到确认前保留对应登记。验证 workflow secrets、周期执行和中断告警，不导入 Next 私有 API。应用层回归：`pnpm test tests/flash-p2-cache-queue.test.ts tests/flash-p2-works-write.test.ts`。
+2. **P0 放行项 · 基础画布 containment（UI）**：[全局画布规则](../../apps/web/src/styles/globals.css)补 `.work-skin-canvas` 的 `overflow: clip; contain: layout paint`（[规格](../superpowers/specs/v6/04-works-studio.md#L75-L81)）。在 UI 工作树验证有、无定制 CSS 的画布；Core 为合规产物加前缀不替代基础样式，勿在 Core 改 UI。
+3. **D22 首字节与揭面（Core／P4 联验）**：[受众收窄](../../apps/web/src/server/works/audience-restriction.ts#L61-L155)已持久化提问箱 `answered_held`；[活动揭面](../superpowers/specs/v6/05-events.md#L69-L72)释放及公开读取必须复核作品仍公开，不能仅凭 `answered_held`。待用实际正文、媒体首字节、回链、检索、提问箱、时钟及适用的公开活动投影验收；D73 的 `event_match_votes` 保持休眠，不以此表补写读入口。Core 回归：`pnpm test tests/sol-redteam/p2.redteam.test.ts tests/flash-p2-works-write.test.ts tests/flash-p1-media-routes.test.ts`。
+4. **身份 13 平面隔离（跨阶段联验）**：[认领](../../apps/web/src/server/auth/claims.ts#L363-L385)与[公开笔名 DTO](../../apps/web/src/server/auth/author-profile.ts#L218-L253)的本地边界已核；需验证 `author:<slug>` 在实际缓存消费者中生效，并逐面验收检索、OG、RSS、信箱、HTML／RSC／DOM 等公开出口，不以 DTO 测试代替。Core 回归：`pnpm test tests/flash-p2-authors.test.ts tests/flash-p2-works-read.test.ts`。
+5. **D75 存量兼容（Core／运维）**：尚无生产旧编译产物盘点；先在获准环境统计当前读闸拒绝范围，再评估从可信源码重编；不得放宽读取校验或扩大原始样式可见范围。Core 回归：`pnpm test tests/flash-p2-workskin.test.ts tests/flash-p2-works-read.test.ts`。
 
-## 已核与回交
-
-- [队列代次](../../apps/web/src/server/cache/pending-tags.ts#L241-L296)兼容旧整数，重新登记不复用代次，排空重试不复用旧登记的成功结果；[认领路由](../../apps/web/src/app/api/admin/claims/%5Bid%5D/route.ts#L43-L56)的事务异常已映射为私有 `503`。Flash 的编译注释清洗、嵌套规则拒绝与源码门控已有本地回归；不等同于旧产物的完整沙盒复验。
-- 请 `ds4.1flash` 处理 Core 返工并补普通业务回归，保持锁定用例/夹具不动。按序校验锁定差异、`pnpm verify`、`pnpm build`，再交 Sol 双视角复核。清零且集成证据齐备前，不封板、不合并、不部署。未改 UI、冻结契约或历史档案。
-
-## 返修回执（ds4.1flash，2026-12-07）
-
-- 代码 `9434f49c2e80bdd134fac8f722420492e73a0897`，基线 `4531ca8`；当前状态见 [Core 状态](./state-core.md)。
-- **P1-1 本地清零**：`publish.ts` / `withdraw.ts` 在业务事务内读取署名并调用 `queueWorkWriteTagsInTransaction`；容量或登记写失败整体回滚，路由返回私有 `503`（`pending_tags_capacity` / `pending_tags_registration_failed`）。回归覆盖成功提交、容量满回滚、注册触发器失败回滚、路由 `503` 缓存头。
-- **P1-2 本地清零（应用层）**：`cache.pending_tags_dispatched` + 30 秒延迟同代次二次 dispatch 才清队列；`DrainResult` 暴露 `dispatched/deferred/failed/remaining`；`.github/workflows/cache-drain.yml` 每 5 分钟独立排空并设 1500 条告警。明确边界：Next 公开 API 无共享缓存后端 ack，确认提交与平台 flush 间崩溃仍可能丢失，硬保证需外部 purge ack；远端 Turso/Fluid 多实例与 workflow 实跑未验证。
-- **P1-3 本地清零**：`sanitizeCompiledCss` 逐条复验现行策略，无上下文/超预算/解析失败/任一违规整表返回空；编译预算 524,288B；旧内核 `progid`/`-ms-filter` 拒绝；规则内嵌套 `@supports` 编译期剥离；读路径前置画布 containment。
-- **复核新增修复**：账号停用降级作品/匿名化作者时，在同一事务登记 `work:<slug>` / `author:<slug>` 等标签，路由容量失败返回私有 `503`，成功后触发排空。
-- **未清零**：`apps/web/src/styles/globals.css` 的 `.work-skin-canvas` containment 属 UI 工作树；D22 首字节与 13 平面仍需 P4 集成证据；生产旧编译产物未盘点；远端隔离环境未验证。以上未完成前不封板、不合并、不部署。
-- **门禁**：锁定用例零差异；`pnpm verify` 34 文件 / 919 例；`pnpm build` 通过。
+以上证据齐备前不封板、不合并、不部署。锁定用例、冻结契约、迁移和 UI 未改。
