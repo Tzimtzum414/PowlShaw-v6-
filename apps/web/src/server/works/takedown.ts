@@ -1,15 +1,8 @@
 /**
  * P2 — 04 §4 R4 / D22 0 秒下架级联.
  *
- * One write transaction downgrades every surface that can leak a taken-down
- * work: the work and its chapters, search documents that reference it, salon
- * quote snippets, guest-visible askbox Q&A, plus the literary-clock exclusion
- * list in `site_settings`. Cache invalidation intent commits with the visibility
- * changes. Only after commit does Next expire the corresponding cache tags.
- *
- * The operation is idempotent: the work id is appended to
- * `clock.excluded_work_ids` only when absent, so a second call leaves the list
- * unchanged while still re-asserting the members-only visibility.
+ * The audience, dependent surfaces and cache intent change in one transaction.
+ * Next is asked to expire the tags only after that transaction commits.
  */
 import type { CacheTag } from "@powlshaw/contracts";
 
@@ -18,6 +11,10 @@ import { schedulePendingTagDrain } from "../cache/drain.ts";
 import { mergePendingTagsInTransaction, type PendingTagsSnapshot } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
+  narrowWorkDependentsInTransaction,
+  type TakeDownAffected,
+} from "./audience-restriction.ts";
+import {
   readNumber,
   readString,
   worksWriteFailure,
@@ -25,21 +22,14 @@ import {
   type WorksWriteFailure,
 } from "./drafts.ts";
 import { isUlidLike } from "./ids.ts";
-import { buildWorkWriteTags, revalidateWorkTags, type WorkWriteCacheEvent } from "./write-cache.ts";
+import { revalidateWorkTags } from "./write-cache.ts";
 
-const CLOCK_EXCLUDED_KEY = "clock.excluded_work_ids";
+export type { TakeDownAffected };
 
 export interface TakeDownWorkParams {
   readonly actorId: string;
   readonly workSlug: string;
   readonly now?: Date;
-}
-
-export interface TakeDownAffected {
-  readonly chapters: number;
-  readonly searchDocs: number;
-  readonly salonPosts: number;
-  readonly askboxItems: number;
 }
 
 export interface TakeDownWorkSuccess {
@@ -88,87 +78,6 @@ async function loadWorkBySlug(client: Executor, slug: string): Promise<TakeDownW
   };
 }
 
-async function loadEvents(client: Executor, workId: string): Promise<WorkWriteCacheEvent[]> {
-  const result = await client.execute({
-    sql: `SELECT e.id, e.slug
-            FROM event_submissions es
-            JOIN events e ON e.id = es.event_id
-           WHERE es.work_id = ?`,
-    args: [workId],
-  });
-  return result.rows.map((row) => ({
-    id: readString(row["id"]),
-    slug: readString(row["slug"]),
-  }));
-}
-
-async function downgradeSearchDocuments(
-  client: Executor,
-  workId: string,
-  salonReference: string,
-  nowIso: string,
-): Promise<number> {
-  // 01 §5.5: use the index's related-work binding, including every document
-  // that depends on the work. Also cover legacy rows and multi-work salon posts
-  // that can lack this particular related_work_id. Never promote a private row.
-  const result = await client.execute({
-    sql: `UPDATE search_documents
-             SET visibility_scope = 'members_only', updated_at = ?
-           WHERE visibility_scope = 'public' AND (
-             (doc_type = 'work' AND entity_id = ?) OR related_work_id = ?
-             OR (doc_type = 'work_chapter' AND entity_id IN (
-               SELECT id FROM work_chapters WHERE work_id = ?
-             ))
-             OR (doc_type = 'review' AND entity_id IN (
-               SELECT r.id FROM reviews r
-               JOIN event_submissions es ON es.id = r.submission_id
-               WHERE es.work_id = ?
-             ))
-             OR (doc_type = 'salon' AND entity_id IN (
-               SELECT id FROM salon_posts
-               WHERE source_work_id = ? OR referenced_work_ids_json LIKE ?
-             ))
-           )`,
-    args: [nowIso, workId, workId, workId, workId, workId, salonReference],
-  });
-  return result.rowsAffected;
-}
-
-async function appendClockExclusion(
-  client: Executor,
-  actorId: string,
-  workId: string,
-  nowIso: string,
-): Promise<void> {
-  const existing = await client.execute({
-    sql: "SELECT value_json FROM site_settings WHERE key = ? LIMIT 1",
-    args: [CLOCK_EXCLUDED_KEY],
-  });
-  const raw = existing.rows[0]?.["value_json"];
-  let ids: string[] = [];
-  if (raw !== undefined && raw !== null) {
-    try {
-      const parsed: unknown = JSON.parse(readString(raw));
-      if (Array.isArray(parsed)) {
-        ids = parsed.filter((value): value is string => typeof value === "string");
-      }
-    } catch {
-      ids = [];
-    }
-  }
-  if (ids.includes(workId)) return;
-  const next = [...ids, workId];
-  await client.execute({
-    sql: `INSERT INTO site_settings (key, value_json, updated_by_id, updated_at)
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT(key) DO UPDATE SET
-            value_json = excluded.value_json,
-            updated_by_id = excluded.updated_by_id,
-            updated_at = excluded.updated_at`,
-    args: [CLOCK_EXCLUDED_KEY, JSON.stringify(next), actorId, nowIso],
-  });
-}
-
 export async function takeDownWork(
   client: LibsqlClient,
   params: TakeDownWorkParams,
@@ -199,59 +108,21 @@ export async function takeDownWork(
       return worksWriteFailure("version_conflict", 409, fresh?.version ?? current.version);
     }
 
-    const chapters = await tx.execute({
-      sql: `UPDATE work_chapters SET visibility = 'members_only', updated_at = ?
-             WHERE work_id = ? AND visibility = 'published'`,
-      args: [nowIso, current.id],
-    });
-
-    const salonReference = `%"${current.id}"%`;
-    const searchDocs = await downgradeSearchDocuments(tx, current.id, salonReference, nowIso);
-
-    const salonPosts = await tx.execute({
-      sql: `UPDATE salon_posts
-               SET visibility = 'members_only', updated_at = ?
-             WHERE visibility = 'public'
-               AND (source_work_id = ? OR referenced_work_ids_json LIKE ?)`,
-      args: [nowIso, current.id, salonReference],
-    });
-
-    const askboxItems = await tx.execute({
-      sql: `UPDATE askbox_items
-               SET status = 'answered_held'
-             WHERE target_work_id = ? AND status = 'answered_public'`,
-      args: [current.id],
-    });
-
-    await appendClockExclusion(tx, params.actorId, current.id, nowIso);
-
-    const events = await loadEvents(tx, current.id);
-    const authors = await tx.execute({
-      sql: `SELECT a.slug FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-             WHERE wa.work_id = ? ORDER BY wa.sort_order ASC, wa.id ASC`,
-      args: [current.id],
-    });
-    const tags = buildWorkWriteTags({
-      workSlug: current.slug,
-      authorSlugs: authors.rows.map((row) => readString(row["slug"])),
-      events,
-      includeEventsIndex: true,
-      includeSalon: true,
-    });
-    const merge = await mergePendingTagsInTransaction(tx, tags, now);
+    const { affected, cacheTags } = await narrowWorkDependentsInTransaction(
+      tx,
+      [current],
+      params.actorId,
+      nowIso,
+    );
+    const merge = await mergePendingTagsInTransaction(tx, cacheTags, now);
     return {
       ok: true as const,
       workId: current.id,
       workSlug: current.slug,
       version: nextVersion,
       excluded: true as const,
-      affected: {
-        chapters: chapters.rowsAffected,
-        searchDocs,
-        salonPosts: salonPosts.rowsAffected,
-        askboxItems: askboxItems.rowsAffected,
-      },
-      cacheTags: tags,
+      affected,
+      cacheTags,
       cacheSnapshot: merge.snapshot,
     };
   });

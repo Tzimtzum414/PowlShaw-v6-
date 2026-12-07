@@ -15,6 +15,7 @@ import {
   resetPasswordInputSchema,
 } from "@powlshaw/contracts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
+import { narrowWorkDependentsInTransaction } from "../works/audience-restriction.ts";
 import { hashPassword, isAcceptablePassword, verifyPassword } from "./password";
 import {
   checkAuthRateLimit,
@@ -525,45 +526,46 @@ export async function updateUserStatus(
     let anonymizedAuthors = 0;
     let demotedWorks = 0;
     if (input.status === "deactivated") {
-      const claimed = await tx.execute({
-        sql: "SELECT id, slug FROM authors WHERE claimed_by_user_id = ?",
+      const related = await tx.execute({
+        sql: `SELECT DISTINCT w.id, w.slug
+                FROM works w JOIN work_authors wa ON wa.work_id = w.id
+                JOIN authors a ON a.id = wa.author_id
+               WHERE w.visibility IN ('published', 'members_only') AND a.claimed_by_user_id = ?`,
         args: [input.targetUserId],
       });
-      const authorIds = claimed.rows.map((claimedRow) => String(claimedRow["id"]));
-      const authorSlugs = claimed.rows.map((claimedRow) => String(claimedRow["slug"]));
-      anonymizedAuthors = authorIds.length;
-      await tx.execute({
+      const works = related.rows.map((work) => ({
+        id: String(work["id"]),
+        slug: String(work["slug"]),
+      }));
+      if (works.length > 0) {
+        const demoted = await tx.execute({
+          sql: `UPDATE works
+                   SET visibility = 'members_only', version = version + 1, needs_search_reindex = 1
+                 WHERE visibility = 'published' AND id IN (SELECT value FROM json_each(?))`,
+          args: [JSON.stringify(works.map((work) => work.id))],
+        });
+        demotedWorks = demoted.rowsAffected;
+      }
+      // Reassert the dependent scope on already narrowed works too; older
+      // records may still have published chapters or companion projections.
+      const { cacheTags: workTags } = await narrowWorkDependentsInTransaction(
+        tx,
+        works,
+        input.actorId,
+        nowIso,
+      );
+      const anonymized = await tx.execute({
         sql: `UPDATE authors
                  SET bio_markdown = '', askbox_enabled = 0, askbox_allow_anonymous = 0,
                      claimed_by_user_id = NULL, inbox_rss_token_hash = NULL
-               WHERE claimed_by_user_id = ?`,
+               WHERE claimed_by_user_id = ?
+               RETURNING slug`,
         args: [input.targetUserId],
       });
-      const demotedSlugs = new Set<string>();
-      for (const authorId of authorIds) {
-        const demoted = await tx.execute({
-          sql: `UPDATE works SET visibility = 'members_only', needs_search_reindex = 1
-                 WHERE id IN (SELECT work_id FROM work_authors WHERE author_id = ?)
-                   AND visibility = 'published'
-               RETURNING slug`,
-          args: [authorId],
-        });
-        demotedWorks += demoted.rows.length;
-        for (const demotedRow of demoted.rows) {
-          demotedSlugs.add(String(demotedRow["slug"]));
-        }
-        await tx.execute({
-          sql: `UPDATE work_chapters SET visibility = 'members_only'
-                 WHERE work_id IN (SELECT work_id FROM work_authors WHERE author_id = ?)
-                   AND visibility = 'published'`,
-          args: [authorId],
-        });
-      }
-      // Account deactivation changes the author profile even when the account
-      // owned no published work. Register the exact fan-out tags in the same
-      // transaction so the route can never commit anonymisation with stale
-      // profile/work caches.
+      anonymizedAuthors = anonymized.rows.length;
+      // Profile anonymisation still needs invalidation with no published works.
       const cacheTags = new Set<string>([
+        ...workTags,
         cacheTag.home(),
         cacheTag.prologue(),
         cacheTag.searchFacets(),
@@ -571,8 +573,7 @@ export async function updateUserStatus(
         cacheTag.feed(),
         cacheTag.reviewsIndex(),
       ]);
-      for (const authorSlug of authorSlugs) cacheTags.add(cacheTag.author(authorSlug));
-      for (const demotedSlug of demotedSlugs) cacheTags.add(cacheTag.work(demotedSlug));
+      for (const row of anonymized.rows) cacheTags.add(cacheTag.author(String(row["slug"])));
       await mergePendingTagsInTransaction(tx, [...cacheTags], now);
     }
 
