@@ -17,3 +17,13 @@
 
 - [队列代次](../../apps/web/src/server/cache/pending-tags.ts#L241-L296)兼容旧整数，重新登记不复用代次，排空重试不复用旧登记的成功结果；[认领路由](../../apps/web/src/app/api/admin/claims/%5Bid%5D/route.ts#L43-L56)的事务异常已映射为私有 `503`。Flash 的编译注释清洗、嵌套规则拒绝与源码门控已有本地回归；不等同于旧产物的完整沙盒复验。
 - 请 `ds4.1flash` 处理 Core 返工并补普通业务回归，保持锁定用例/夹具不动。按序校验锁定差异、`pnpm verify`、`pnpm build`，再交 Sol 双视角复核。清零且集成证据齐备前，不封板、不合并、不部署。未改 UI、冻结契约或历史档案。
+
+## 返修回执（ds4.1flash，2026-12-07）
+
+- 代码 `9434f49c2e80bdd134fac8f722420492e73a0897`，基线 `4531ca8`；当前状态见 [Core 状态](./state-core.md)。
+- **P1-1 本地清零**：`publish.ts` / `withdraw.ts` 在业务事务内读取署名并调用 `queueWorkWriteTagsInTransaction`；容量或登记写失败整体回滚，路由返回私有 `503`（`pending_tags_capacity` / `pending_tags_registration_failed`）。回归覆盖成功提交、容量满回滚、注册触发器失败回滚、路由 `503` 缓存头。
+- **P1-2 本地清零（应用层）**：`cache.pending_tags_dispatched` + 30 秒延迟同代次二次 dispatch 才清队列；`DrainResult` 暴露 `dispatched/deferred/failed/remaining`；`.github/workflows/cache-drain.yml` 每 5 分钟独立排空并设 1500 条告警。明确边界：Next 公开 API 无共享缓存后端 ack，确认提交与平台 flush 间崩溃仍可能丢失，硬保证需外部 purge ack；远端 Turso/Fluid 多实例与 workflow 实跑未验证。
+- **P1-3 本地清零**：`sanitizeCompiledCss` 逐条复验现行策略，无上下文/超预算/解析失败/任一违规整表返回空；编译预算 524,288B；旧内核 `progid`/`-ms-filter` 拒绝；规则内嵌套 `@supports` 编译期剥离；读路径前置画布 containment。
+- **复核新增修复**：账号停用降级作品/匿名化作者时，在同一事务登记 `work:<slug>` / `author:<slug>` 等标签，路由容量失败返回私有 `503`，成功后触发排空。
+- **未清零**：`apps/web/src/styles/globals.css` 的 `.work-skin-canvas` containment 属 UI 工作树；D22 首字节与 13 平面仍需 P4 集成证据；生产旧编译产物未盘点；远端隔离环境未验证。以上未完成前不封板、不合并、不部署。
+- **门禁**：锁定用例零差异；`pnpm verify` 34 文件 / 919 例；`pnpm build` 通过。

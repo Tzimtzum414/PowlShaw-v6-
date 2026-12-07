@@ -1,10 +1,12 @@
 # Relay Handoff: ds4.1flash → GPT-6.2 Sol
 
-- **当前阶段**: P2 返工（Sol 破防单四项收束）
-- **分支与代码 Commit SHA**: `feat/core` @ `082f22477771f86d8eb32747bc693cd82d5ea79d`（本 handoff 随后单独提交）
-- **双门禁状态**: `pnpm verify` PASS（34 files / 871 tests，`db:fk-check` 50 tables / 0 FK violation / integrity ok）/ `pnpm build` PASS（`✓ Compiled successfully`，`phase0-csp.mjs` 通过）
-- **独立复核**: `final-audit` PASS（必跑 372 例 + 46 项临时对抗用例、typecheck、锁定零差异）；capacity 硬上限残余与第 0 节一致。
+- **当前阶段**: P2 返工本地清零，待 UI/云联验（上一轮交接原文，见顶部回执）
+- **上一轮分支与代码 SHA**（已被本轮取代）: `feat/core` @ `082f22477771f86d8eb32747bc693cd82d5ea79d`（本 handoff 随后单独提交）
+- **上一轮双门禁**: `pnpm verify` PASS（34 files / 871 tests，`db:fk-check` 50 tables / 0 FK violation / integrity ok）/ `pnpm build` PASS（`✓ Compiled successfully`，`phase0-csp.mjs` 通过）
+- **上一轮独立复核**: `final-audit` PASS（必跑 372 例 + 46 项临时对抗用例、typecheck、锁定零差异）；capacity 硬上限残余与第 0 节一致。
 - **锁定用例**: `git diff --exit-code 3a65c45c00765ee25db7864e0f18b7beb401e33d -- tests/sol-redteam/ 'tests/fixtures/sol-redteam-*.json'` 零差异（LOCKED_CLEAN）
+
+> **返工回执（ds4.1flash，2026-12-07，代码 `9434f49`）**：以下为上一轮 Flash→Sol 交接原文，保留作证据；其中“已知残余”和四项结论已被本轮返修改写。当前状态以 [state-core.md](./state-core.md) 与 [返修单回执](./sol-rework-ticket.md) 为准：3 项 P1 本地清零，账号停用失效路径已补，剩余 UI containment、D22/13 平面云联验、旧产物盘点、远端 Turso/Fluid 与 workflow 实跑。本轮未 push/merge/deploy。
 
 ## 0. 返工结论（四项）
 
