@@ -2,12 +2,20 @@ import { ViewTransition } from "react";
 import { SITE_COPY } from "@/config/site-copy";
 
 /**
- * Single-path negative-space bird seal (`A1b · 黄金均衡档`, Round 3 locked selection, `02 §6`).
- * Negative-space invariant: always a solid circle (`currentColor`) with the flying bird hollowed out (`evenodd`),
- * never inverted to a hollow ring + solid bird in dark mode.
+ * PowlShaw Brand Mark (`W3-B · 双翼藏朱 · 微扩S丰翼 + 50% 砚灰外弧`).
+ * Composition:
+ * - `BRAND_MARK_PATH_D`: unified zero-seam closed contour (outstretched near S-wing + crested head + convex chest + forked tail) in `100%` `currentColor`.
+ * - `BRAND_MARK_FAR_WING_D`: shoulder-tucked far wing in `--accent-vermilion` (`#B2342C` day / `#CC6258` night; `0.58` opacity in monochrome vermilion stamp or hover state to preserve twin-wing depth).
+ * - `BRAND_MARK_ARC_D`: lower-right calligraphic cradle arc in `50%` `currentColor` (`>= 3.4:1` day / `>= 4.6:1` night contrast across all four V6 papers).
  */
+export const BRAND_MARK_ARC_D =
+  "M936 346A458 458 0 0 1 258 902C242 894 252 872 272 876A420 420 0 0 0 900 364C906 344 928 334 936 346Z";
+
+export const BRAND_MARK_FAR_WING_D =
+  "M308 114C424 150 520 228 570 352L512 378C472 298 412 256 328 244C306 200 300 154 308 114Z";
+
 export const BRAND_MARK_PATH_D =
-  "M500 12A488 488 0 1 1 499.9 12Z M204.8 221.4C281.4 300.0 404.0 319.1 501.6 376.6C547.6 403.4 578.3 435.9 589.7 470.4C610.8 413.0 649.1 307.6 718.1 292.3C760.2 282.7 794.7 303.8 811.9 326.8C829.2 330.6 840.6 334.4 846.4 341.1C833.0 353.6 811.9 361.2 788.9 368.9C760.2 413.0 752.5 504.9 700.8 585.3C645.3 671.5 549.5 721.3 442.3 753.9C381.0 773.0 331.2 803.7 291.0 834.3C281.4 840.1 273.7 834.3 279.5 822.8C308.2 775.0 348.4 732.8 390.6 700.3C329.3 730.9 260.3 748.1 204.8 742.4C195.2 740.5 193.3 730.9 202.9 723.2C289.0 688.8 386.7 635.1 463.3 556.6C392.5 558.5 333.1 529.8 289.0 483.8C335.0 491.5 381.0 489.6 419.3 474.3C329.3 460.8 252.6 411.0 216.3 340.2C264.1 365.1 321.6 382.3 377.1 388.1C285.2 349.8 222.0 292.3 200.9 229.1C199.0 221.4 200.9 217.6 204.8 221.4Z M390.6 150.6C449.9 227.2 524.6 265.5 574.4 328.7C593.6 351.7 601.2 376.6 603.2 401.5C562.9 363.2 503.6 330.6 432.7 294.2C396.3 275.1 375.2 232.9 381.0 162.1C381.9 150.6 386.7 146.7 390.6 150.6Z";
+  "M30 208C144 252 256 226 366 244C452 258 512 302 552 358C596 308 636 278 668 262C640 252 612 244 586 234C660 220 720 196 772 198C826 200 874 224 914 252C854 252 812 286 782 356C738 462 688 586 576 666C502 718 420 744 344 770C308 810 264 854 206 878C228 840 254 802 286 770C232 814 178 860 124 878C168 818 222 762 288 716C372 658 450 598 470 548C484 516 472 486 430 470C350 440 248 432 156 426C112 422 84 402 68 368C126 374 184 366 234 350C136 338 66 286 30 208Z";
 
 export interface BrandMarkProps {
   variant?: "ink" | "vermilion";
@@ -44,6 +52,13 @@ export function BrandMark({
         ? "text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] group-hover:text-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion)]"
         : "text-[var(--ink-primary)]";
 
+  const farWingClass =
+    variant === "vermilion"
+      ? "opacity-[0.58]"
+      : interactiveHover
+        ? "transition-opacity duration-[120ms] ease-[var(--ease-editorial)] group-hover:opacity-[0.58]"
+        : undefined;
+
   const sealSvg = (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -55,7 +70,13 @@ export function BrandMark({
       aria-label={showWordmark ? undefined : (ariaLabel ?? sealAriaLabel)}
       className={`shrink-0 select-none ${colorClasses}`}
     >
-      <path fill="currentColor" fillRule="evenodd" clipRule="evenodd" d={BRAND_MARK_PATH_D} />
+      <path fill="currentColor" fillOpacity={0.5} d={BRAND_MARK_ARC_D} />
+      <path
+        fill={variant === "vermilion" ? "currentColor" : "var(--accent-vermilion)"}
+        className={farWingClass}
+        d={BRAND_MARK_FAR_WING_D}
+      />
+      <path fill="currentColor" d={BRAND_MARK_PATH_D} />
     </svg>
   );
 

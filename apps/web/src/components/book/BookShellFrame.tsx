@@ -11,13 +11,15 @@ import {
 import Link from "next/link";
 import { SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
+import { DayNightToggle } from "@/components/primitives/DayNightToggle";
+import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
+import { PaperDrawer } from "@/components/primitives/overlays";
 import {
   applyPaperToDom,
-  applyThemeSettingToDom,
-  DayNightPaperPopover,
+  selectEffectiveTheme,
+  useAppearanceState,
   V6_PAPERS,
-} from "@/components/primitives/DayNightPaperPopover";
-import { PaperDrawer } from "@/components/primitives/overlays";
+} from "@/lib/ui/appearance";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
 const FONT_SIZE_STEPS_PX = [14, 15.5, 17, 19, 21] as const;
@@ -80,6 +82,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   const [retracted, setRetracted] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [headerHasFocus, setHeaderHasFocus] = useState(false);
+  const { paper, effectiveTheme } = useAppearanceState();
 
   const lastScrollYRef = useRef(0);
   const upwardDeltaRef = useRef(0);
@@ -269,7 +272,10 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                   [ {readerBar.fontIncrease} ]
                 </button>
 
-                <DayNightPaperPopover variant="eyebrow" />
+                <div className="flex items-center gap-1">
+                  <PaperSchemePopover variant="eyebrow" />
+                  <DayNightToggle variant="eyebrow" />
+                </div>
               </div>
             </div>
           </div>
@@ -398,43 +404,57 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
           </div>
 
           <div className="flex flex-col gap-2 border-b border-[var(--border-hair)] pb-3">
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(
                 [
                   { key: "light", label: topbar.themeLightFull },
                   { key: "dark", label: topbar.themeDarkFull },
-                  {
-                    key: "system",
-                    label: `${SITE_COPY.prologue.themeLightLabel}/${SITE_COPY.prologue.themeDarkLabel}`,
-                  },
                 ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => applyThemeSettingToDom(item.key, true)}
-                  className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-1 text-[12px] text-[var(--ink-primary)]"
-                >
-                  {item.label}
-                </button>
-              ))}
+              ).map((item) => {
+                const active = effectiveTheme === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectEffectiveTheme(item.key, true)}
+                    className={`min-h-[44px] cursor-pointer border px-2 text-[12px] transition-colors duration-[140ms] ${
+                      active
+                        ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {V6_PAPERS.map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => applyPaperToDom(p.key, true)}
-                  className="flex min-h-[44px] cursor-pointer items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[12px] text-[var(--ink-primary)]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
-                    style={{ backgroundColor: p.dayHex }}
-                  />
-                  <span>{p.label}</span>
-                </button>
-              ))}
+              {V6_PAPERS.map((p) => {
+                const active = paper === p.key;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => applyPaperToDom(p.key, true)}
+                    className={`flex min-h-[44px] cursor-pointer items-center gap-2 border px-2.5 text-[12px] text-[var(--ink-primary)] transition-colors duration-[140ms] ${
+                      active
+                        ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] hover:border-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
+                      style={{
+                        backgroundColor: effectiveTheme === "dark" ? p.nightHex : p.dayHex,
+                      }}
+                    />
+                    <span>{p.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

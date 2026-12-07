@@ -447,6 +447,41 @@ dialog.ps-paper-drawer[open] {
   display: flex;
 }
 
+/* V6 Frameless, Background-Free Icon Trigger (`02 §5.2`, Search / Paper / DayNight) */
+.ps-icon-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background-color: transparent;
+  padding: 0;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 380ms var(--ease-editorial),
+    transform 380ms var(--ease-editorial);
+}
+
+.ps-icon-action:hover,
+.ps-icon-action[data-open="true"] {
+  color: var(--zone-accent);
+}
+
+.ps-icon-action:hover {
+  transform: scale(1.08);
+}
+
+.ps-icon-action:active {
+  transform: scale(0.96);
+}
+
+@media (pointer: coarse) {
+  .ps-icon-action {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1, §5.2`, `modern-web-guidance` `viewport-aware-dropdowns`) */
 .ps-paper-popover {
   border: 1px solid var(--border-control);
@@ -680,6 +715,10 @@ dialog.ps-paper-drawer[open] {
 
 /* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */
 @media (prefers-reduced-motion: reduce) {
+  .ps-icon-action:hover,
+  .ps-icon-action:active {
+    transform: none;
+  }
   .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
   .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
   .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
@@ -690,6 +729,7 @@ dialog.ps-paper-drawer[open] {
   .ps-ritual-unmask-bar {
     animation: none;
   }
+  .ps-icon-action,
   .ps-gate-btn,
   .ps-gate-btn::before,
   .ps-gate-btn::after,

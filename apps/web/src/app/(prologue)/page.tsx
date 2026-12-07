@@ -2,8 +2,9 @@ import { ViewTransition } from "react";
 import type { Metadata } from "next";
 import { PROLOGUE_EPIGRAPH_INIT_SCRIPT, PROLOGUE_EPIGRAPH_LEAD } from "@powlshaw/contracts";
 import { BrandMark } from "@/components/primitives/BrandMark";
-import { DayNightPaperPopover } from "@/components/primitives/DayNightPaperPopover";
+import { DayNightToggle } from "@/components/primitives/DayNightToggle";
 import { GateFrameButton } from "@/components/primitives/GateFrameButton";
+import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
 import { DEFAULT_EPIGRAPH_POOL, SITE_COPY } from "@/config/site-copy";
 
 export const metadata: Metadata = {
@@ -38,8 +39,9 @@ export default function ProloguePage() {
       data-zone="prologue"
       className="grid min-h-dvh grid-rows-[auto_1fr_auto] bg-[var(--bg-page)] px-6 py-5 sm:px-10 sm:py-7"
     >
-      <div className="flex min-h-11 items-center justify-end sm:min-h-9">
-        <DayNightPaperPopover />
+      <div className="flex min-h-11 items-center justify-end gap-1.5 sm:min-h-9">
+        <PaperSchemePopover />
+        <DayNightToggle />
       </div>
 
       <section

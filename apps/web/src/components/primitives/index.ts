@@ -1,5 +1,11 @@
 export { ArictiaButton, type ArictiaButtonProps } from "./ArictiaButton";
-export { BRAND_MARK_PATH_D, BrandMark, type BrandMarkProps } from "./BrandMark";
+export {
+  BRAND_MARK_ARC_D,
+  BRAND_MARK_FAR_WING_D,
+  BRAND_MARK_PATH_D,
+  BrandMark,
+  type BrandMarkProps,
+} from "./BrandMark";
 export { ControlStrip, type ControlStripProps } from "./ControlStrip";
 export { CycleWheel, type CycleWheelItem, type CycleWheelProps } from "./CycleWheel";
 export {
@@ -8,11 +14,20 @@ export {
   applyThemeSettingToDom,
   DayNightPaperPopover,
   DayNightPaperPopover as ThemePaperPopover,
+  DayNightToggle,
   isPaperKey,
+  PaperSchemePopover,
   resolveEffectiveTheme,
+  selectEffectiveTheme,
+  toggleEffectiveTheme,
+  useAppearanceState,
   V6_PAPERS,
+  type AppearanceState,
   type DayNightPaperPopoverProps,
+  type DayNightToggleProps,
+  type EffectiveTheme,
   type PaperKey,
+  type PaperSchemePopoverProps,
   type ThemeSetting,
   type V6PaperOption,
 } from "./DayNightPaperPopover";

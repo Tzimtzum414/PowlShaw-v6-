@@ -59,7 +59,7 @@ export const SITE_COPY = {
     colophonLabel: "POWLSHAW · EST. 2017",
     themeLightLabel: "昼",
     themeDarkLabel: "夜",
-    themeSwitchAriaLabel: "切换昼夜主题与四案素纸底色",
+    themeSwitchAriaLabel: "切换昼夜模式",
     paperSelectorTitle: "素纸底色",
     paperWashi: "宣白月晕",
     paperPorcelain: "冷素瓷白",
@@ -72,7 +72,7 @@ export const SITE_COPY = {
     siteDescription: "破晓写作组文学档案馆（EST. 2017）、正赛与活动评议主场及共同体阅读客厅。",
     topbar: {
       estLabel: "EST. 2017",
-      themeToggleAria: "展开昼夜与素纸底色面板",
+      themeToggleAria: "展开四案素纸底色面板",
       themeLightFull: "昼 · 素纸",
       themeDarkFull: "夜 · 墨砚",
       paperSectionLabel: "全站素纸",
@@ -797,6 +797,18 @@ export function formatSiteCopy(
     return full;
   });
 }
+
+/**
+ * Decoupled appearance & frameless topbar icon copy (`DayNightToggle`, `PaperSchemePopover`, Search trigger).
+ * Kept as a separate frozen export so `SITE_COPY` leaf keys remain 1:1 synchronized with `@powlshaw/contracts` `CopyOverrideKey`.
+ */
+export const APPEARANCE_COPY = Object.freeze({
+  paperPopoverAria: "选择页面素纸底色",
+  dayNightToggleTitle: "切换昼夜模式",
+  dayNightSwitchToDark: "切换至夜间模式",
+  dayNightSwitchToLight: "切换至白昼模式",
+  searchTriggerAriaTemplate: "检索全站作品与内容（{shortcut}）",
+});
 
 /**
  * D29 Visual Direction Specimen centralized copy (`02 §R3.3, §8`, `D29`, `D58–D67`).

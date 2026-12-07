@@ -3,16 +3,18 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { SITE_COPY } from "@/config/site-copy";
+import { APPEARANCE_COPY, SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
+import { DayNightToggle } from "@/components/primitives/DayNightToggle";
+import { Icon } from "@/components/primitives/Icon";
+import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
+import { PaperDialog, PaperDrawer } from "@/components/primitives/overlays";
 import {
   applyPaperToDom,
-  applyThemeSettingToDom,
-  DayNightPaperPopover,
+  selectEffectiveTheme,
+  useAppearanceState,
   V6_PAPERS,
-} from "@/components/primitives/DayNightPaperPopover";
-import { Icon } from "@/components/primitives/Icon";
-import { PaperDialog, PaperDrawer } from "@/components/primitives/overlays";
+} from "@/lib/ui/appearance";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
 export interface EditorialHeaderProps {
@@ -61,7 +63,7 @@ function getIsLoggedInServer(): boolean {
  * V6.0 Single-Layer 58px Sticky Translucent Masthead (`00 §4.2`, `02 §2.1`, `D70`, `D74`):
  * - Desktop (`>= 1024px`): Brand + `EST. 2017` + 6 primary channels (`正赛 / 活动 / 共读 / 实验室 [no dropdown] / 评议 / 讨论室`)
  *   + fine vertical divider + independent `空房间` (`/wander`)
- * - Right fixed order: `检索` (`⌘K`/`Ctrl K`) · `消息` (logged-in only, zero red dot) · `DayNightPaperPopover` · `个人ID▾` (`max-w-[8em]` ellipsis via `useSyncExternalStore` on `ps_logged_in=1`, zero anonymous fetch)
+ * - Right fixed order: frameless icon group (`搜索` · `素纸` · `昼/夜`) | `消息` (logged-in only, zero red dot) · `个人ID▾` (`max-w-[8em]` ellipsis via `useSyncExternalStore` on `ps_logged_in=1`, zero anonymous fetch)
  * - `< 1024px`: Collapses into right-sliding pure-white `PaperDrawer` with `>= 44×44px` hit areas.
  */
 export function EditorialHeader({
@@ -77,6 +79,7 @@ export function EditorialHeader({
   const [searchOpen, setSearchOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [openSubmenuKey, setOpenSubmenuKey] = useState<string | null>(null);
+  const { paper, effectiveTheme } = useAppearanceState();
 
   const isApple = useSyncExternalStore(emptySubscribe, getIsAppleClient, getIsAppleServer);
   const isLoggedIn = useSyncExternalStore(
@@ -112,6 +115,10 @@ export function EditorialHeader({
   const { nav, topbar, searchModal, colophon } = SITE_COPY.chrome;
   const { pages, prologue } = SITE_COPY;
   const searchShortcut = isApple ? nav.searchShortcutMac : nav.searchShortcutOther;
+  const searchTriggerLabel = APPEARANCE_COPY.searchTriggerAriaTemplate.replace(
+    "{shortcut}",
+    searchShortcut,
+  );
 
   const primaryChannels: readonly PrimaryChannel[] = [
     {
@@ -262,18 +269,26 @@ export function EditorialHeader({
             </nav>
           </div>
 
-          {/* Right Fixed Order (`00 §4.2`): Search · Inbox (logged-in) · DayNightPaperPopover · AccountID▾ / Login · Drawer */}
-          <div className="flex shrink-0 items-center gap-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)] max-sm:min-h-[44px] [@media(pointer:coarse)]:min-h-[44px]"
-            >
-              <span>{nav.search}</span>
-              <kbd className="hidden font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] lg:inline">
-                {searchShortcut}
-              </kbd>
-            </button>
+          {/* Right Fixed Order: Frameless Icon Group (Search · Paper · Day/Night) | Inbox (logged-in) · AccountID▾ / Login · Drawer */}
+          <div className="flex shrink-0 items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
+            <div className="flex items-center gap-0.5 sm:gap-1">
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label={searchTriggerLabel}
+                title={searchTriggerLabel}
+                className="ps-icon-action h-[34px] w-[34px] max-sm:h-[44px] max-sm:w-[44px]"
+              >
+                <Icon name="search" size={18} />
+              </button>
+              <PaperSchemePopover />
+              <DayNightToggle />
+            </div>
+
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-px bg-[var(--border-hair)] lg:inline-block"
+            />
 
             {isLoggedIn ? (
               <Link
@@ -283,8 +298,6 @@ export function EditorialHeader({
                 {inboxLabel}
               </Link>
             ) : null}
-
-            <DayNightPaperPopover />
 
             {isLoggedIn ? (
               <div className="relative hidden lg:inline-flex">
@@ -459,46 +472,60 @@ export function EditorialHeader({
             <div className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
               {prologue.themeLightLabel} / {prologue.themeDarkLabel}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(
                 [
                   { key: "light", label: topbar.themeLightFull },
                   { key: "dark", label: topbar.themeDarkFull },
-                  {
-                    key: "system",
-                    label: `${prologue.themeLightLabel}/${prologue.themeDarkLabel}`,
-                  },
                 ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => applyThemeSettingToDom(item.key, true)}
-                  className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]"
-                >
-                  {item.label}
-                </button>
-              ))}
+              ).map((item) => {
+                const active = effectiveTheme === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectEffectiveTheme(item.key, true)}
+                    className={`min-h-[44px] cursor-pointer border px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] ${
+                      active
+                        ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
             <div className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
               {topbar.paperSectionLabel}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {V6_PAPERS.map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => applyPaperToDom(p.key, true)}
-                  className="flex min-h-[44px] cursor-pointer items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
-                    style={{ backgroundColor: p.dayHex }}
-                  />
-                  <span>{p.label}</span>
-                </button>
-              ))}
+              {V6_PAPERS.map((p) => {
+                const active = paper === p.key;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => applyPaperToDom(p.key, true)}
+                    className={`flex min-h-[44px] cursor-pointer items-center gap-2 border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-[140ms] ${
+                      active
+                        ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] hover:border-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
+                      style={{
+                        backgroundColor: effectiveTheme === "dark" ? p.nightHex : p.dayHex,
+                      }}
+                    />
+                    <span>{p.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </nav>
