@@ -1,0 +1,810 @@
+/**
+ * 09 §2.4 / §3 R1 — `/api/search` 6+1 hit groups (D73: no `lore` group).
+ *
+ * The public groups come from the dual-token `search_documents` index
+ * (`01 §4 R7`): works, authors, reviews, reading essays, salon posts and
+ * reading-room chapters. Logged-in visitors additionally receive their own
+ * `margin_bubbles` under `my_bubbles`.
+ *
+ * MATCH branch (`q.trim().length >= 2` and not pure-symbol): the query is built
+ * by the segmenter into per-sentence word/bigram phrase groups. Sentences are
+ * joined with the `_s_` sentinel so a phrase can never span a sentence boundary
+ * (exactly how `buildSegmentedColumns` wrote the index). Any MATCH syntax error
+ * is caught and the same group falls back to the escaped, parameterized LIKE
+ * scan (`01 §4 R7` / I-12). Single-character and pure-symbol queries skip FTS
+ * entirely and always use LIKE.
+ */
+import {
+  TRACK_VARIANTS,
+  type SearchHitDto,
+  type SearchPublicGroupKey,
+  type TrackVariant,
+} from "@powlshaw/contracts";
+
+import type { LibsqlClient } from "../../../../../packages/db/src/client";
+import type { SessionActor } from "../auth/session";
+import { isStaff } from "../auth/session";
+import { escapeLikePattern, isShortLiteralQuery } from "../../lib/server/search-literal.ts";
+import {
+  SENTENCE_SENTINEL,
+  quoteFtsToken,
+  segmentWords,
+  sentenceBigramTokens,
+  splitSentences,
+} from "../../lib/server/search-segmenter.ts";
+
+export const SEARCH_HITS_PER_GROUP = 8;
+
+const SEARCH_QUERY_MAX_CHARS = 200;
+const EXCERPT_MAX_CHARS = 160;
+const EXCERPT_MAX_SEGMENTS = 3;
+const EXCERPT_LEAD_CHARS = 40;
+const EXCERPT_MAX_TERMS = 12;
+
+const SEG_COLUMNS = "{title_seg_tokens body_seg_tokens}";
+const BIGRAM_COLUMNS = "{title_bigram_tokens body_bigram_tokens}";
+const DOCUMENT_SOURCE = "search_documents sd";
+
+type Row = Record<string, unknown>;
+type SqlArg = string | number | null;
+
+export interface ExcerptSegment {
+  readonly text: string;
+  readonly highlighted: boolean;
+}
+
+export type SearchGroupMap = Readonly<Record<SearchPublicGroupKey, readonly SearchHitDto[]>>;
+
+interface MatchPredicate {
+  readonly sql: string;
+  readonly args: readonly string[];
+}
+
+interface GroupQuery {
+  readonly sql: string;
+  readonly args: readonly SqlArg[];
+}
+
+function readString(row: Row, key: string): string {
+  const value = row[key];
+  return typeof value === "string" ? value : "";
+}
+
+function readNullableString(row: Row, key: string): string | null {
+  const value = row[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function readNumber(row: Row, key: string): number {
+  const value = row[key];
+  return typeof value === "number" ? value : Number(value ?? 0);
+}
+
+function asTrackVariant(value: unknown): TrackVariant | null {
+  if (typeof value !== "string") return null;
+  return TRACK_VARIANTS.find((candidate) => candidate === value) ?? null;
+}
+
+function normalizeSearchQuery(raw: string): string {
+  return raw.normalize("NFKC").replace(/\s+/gu, " ").trim().slice(0, SEARCH_QUERY_MAX_CHARS);
+}
+
+function clipCodePoints(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return chars.slice(0, max).join("");
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Pure excerpt splitter for `SearchHitDto.excerptSegments`.
+ *
+ * Plain text only: the input is never HTML-escaped or re-encoded, and every
+ * segment stays at or below 160 Unicode code points with at most 3 segments.
+ */
+export function buildExcerptSegments(
+  text: string,
+  terms: readonly string[],
+): readonly ExcerptSegment[] {
+  const source = collapseWhitespace(text);
+  const normalizedTerms = [...new Set(terms.map((term) => term.normalize("NFKC").trim()))]
+    .filter((term) => term.length > 0)
+    .sort((left, right) => right.length - left.length)
+    .slice(0, EXCERPT_MAX_TERMS);
+  if (source.length === 0) return [];
+  if (normalizedTerms.length === 0) {
+    return [{ text: clipCodePoints(source, EXCERPT_MAX_CHARS), highlighted: false }];
+  }
+
+  const folded = source.toLowerCase();
+  const firstMatch = findMatch(folded, normalizedTerms, 0);
+  if (firstMatch === null) {
+    return [{ text: clipCodePoints(source, EXCERPT_MAX_CHARS), highlighted: false }];
+  }
+
+  const windowStart = Math.max(0, firstMatch.start - EXCERPT_LEAD_CHARS);
+  const windowEnd = Math.min(source.length, windowStart + EXCERPT_MAX_CHARS);
+  const segments: ExcerptSegment[] = [];
+  if (windowStart < firstMatch.start) {
+    segments.push({
+      text: clipCodePoints(source.slice(windowStart, firstMatch.start), EXCERPT_MAX_CHARS),
+      highlighted: false,
+    });
+  }
+  segments.push({
+    text: clipCodePoints(source.slice(firstMatch.start, firstMatch.end), EXCERPT_MAX_CHARS),
+    highlighted: true,
+  });
+  if (firstMatch.end < windowEnd) {
+    segments.push({
+      text: clipCodePoints(source.slice(firstMatch.end, windowEnd), EXCERPT_MAX_CHARS),
+      highlighted: false,
+    });
+  }
+  return capSegments(segments);
+}
+
+interface FoundMatch {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Earliest match wins; longer terms win a same-offset tie (terms are pre-sorted). */
+function findMatch(folded: string, terms: readonly string[], from: number): FoundMatch | null {
+  let best: FoundMatch | null = null;
+  for (const term of terms) {
+    const index = folded.indexOf(term.toLowerCase(), from);
+    if (index === -1) continue;
+    if (best === null || index < best.start) {
+      best = { start: index, end: index + term.length };
+    }
+  }
+  return best;
+}
+
+function capSegments(segments: readonly ExcerptSegment[]): readonly ExcerptSegment[] {
+  if (segments.length <= EXCERPT_MAX_SEGMENTS) {
+    return segments.map((segment) => ({
+      text: clipCodePoints(segment.text, EXCERPT_MAX_CHARS),
+      highlighted: segment.highlighted,
+    }));
+  }
+  const kept = segments.slice(0, EXCERPT_MAX_SEGMENTS - 1);
+  const tail = segments
+    .slice(EXCERPT_MAX_SEGMENTS - 1)
+    .map((segment) => segment.text)
+    .join("");
+  return [
+    ...kept.map((segment) => ({
+      text: clipCodePoints(segment.text, EXCERPT_MAX_CHARS),
+      highlighted: segment.highlighted,
+    })),
+    { text: clipCodePoints(tail, EXCERPT_MAX_CHARS), highlighted: false },
+  ];
+}
+
+/** Query terms used for excerpt highlighting (longest first, bounded). */
+export function extractSearchTerms(raw: string): readonly string[] {
+  const query = normalizeSearchQuery(raw);
+  if (query.length === 0) return [];
+  const terms = new Set<string>();
+  for (const sentence of splitSentences(query)) {
+    for (const word of segmentWords(sentence)) terms.add(word);
+    for (const bigram of sentenceBigramTokens(sentence).split(" ")) {
+      if (bigram.length > 1) terms.add(bigram);
+    }
+  }
+  for (const word of segmentWords(query)) terms.add(word);
+  terms.add(query);
+  return [...terms]
+    .filter((term) => term.length > 0)
+    .sort((left, right) => right.length - left.length)
+    .slice(0, EXCERPT_MAX_TERMS);
+}
+
+export type SearchMatchStrategy = "fts" | "like" | "none";
+
+/** I-12: one-character and pure-symbol queries must take the LIKE branch. */
+export function selectSearchMatchStrategy(raw: string): SearchMatchStrategy {
+  const query = normalizeSearchQuery(raw);
+  if (query.length === 0) return "none";
+  if (isShortLiteralQuery(query) || Array.from(query).length < 2) return "like";
+  return "fts";
+}
+
+function joinSentenceGroups(groups: readonly (readonly string[])[]): string {
+  return groups.map((group) => group.join(" ")).join(` ${SENTENCE_SENTINEL} `);
+}
+
+/**
+ * FTS5 MATCH expression for a safely segmented query. Returns `null` when the
+ * query must use LIKE (empty, one character, pure symbols, or no token).
+ */
+export function buildSearchMatchExpression(raw: string): string | null {
+  if (selectSearchMatchStrategy(raw) !== "fts") return null;
+  const sentences = splitSentences(normalizeSearchQuery(raw));
+  if (sentences.length === 0) return null;
+  const wordGroups = sentences
+    .map((sentence) => segmentWords(sentence))
+    .filter((group) => group.length > 0);
+  const bigramGroups = sentences
+    .map((sentence) =>
+      sentenceBigramTokens(sentence)
+        .split(" ")
+        .filter((token) => token.length > 1),
+    )
+    .filter((group) => group.length > 0);
+
+  const parts: string[] = [];
+  for (const group of wordGroups) {
+    parts.push(`${SEG_COLUMNS} : ${quoteFtsToken(group.join(" "))}`);
+  }
+  for (const group of bigramGroups) {
+    parts.push(`${BIGRAM_COLUMNS} : ${quoteFtsToken(group.join(" "))}`);
+  }
+  if (wordGroups.length > 1) {
+    parts.push(`${SEG_COLUMNS} : ${quoteFtsToken(joinSentenceGroups(wordGroups))}`);
+  }
+  if (bigramGroups.length > 1) {
+    parts.push(`${BIGRAM_COLUMNS} : ${quoteFtsToken(joinSentenceGroups(bigramGroups))}`);
+  }
+  return parts.length > 0 ? parts.join(" OR ") : null;
+}
+
+function likePattern(raw: string): string {
+  return `%${escapeLikePattern(normalizeSearchQuery(raw))}%`;
+}
+
+function buildMatchPredicate(
+  raw: string,
+  useFts: boolean,
+  titleColumns: readonly string[],
+): MatchPredicate | null {
+  if (useFts) {
+    const expression = buildSearchMatchExpression(raw);
+    if (expression === null) return null;
+    return {
+      sql: "sd.rowid IN (SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH ?)",
+      args: [expression],
+    };
+  }
+  const pattern = likePattern(raw);
+  if (pattern === "%%") return null;
+  const columns = ["sd.plain_excerpt_text", ...titleColumns];
+  return {
+    sql: `(${columns.map((column) => `${column} LIKE ? ESCAPE '\\'`).join(" OR ")})`,
+    args: columns.map(() => pattern),
+  };
+}
+
+function documentVisibilityClause(actor: SessionActor | null): string {
+  return actor === null
+    ? "sd.visibility_scope = 'public'"
+    : "sd.visibility_scope IN ('public', 'members_only')";
+}
+
+async function executeGroup(client: LibsqlClient, query: GroupQuery): Promise<readonly Row[]> {
+  const result = await client.execute({ sql: query.sql, args: [...query.args] });
+  return result.rows.map((row) => ({ ...row }));
+}
+
+/**
+ * Runs one search_documents group through FTS and transparently retries the
+ * whole group with LIKE if the MATCH expression is rejected by SQLite.
+ */
+async function runDocumentGroup(
+  client: LibsqlClient,
+  raw: string,
+  titleColumns: readonly string[],
+  limit: number,
+  build: (match: MatchPredicate, useFts: boolean) => GroupQuery,
+): Promise<readonly Row[]> {
+  if (selectSearchMatchStrategy(raw) === "fts") {
+    try {
+      const match = buildMatchPredicate(raw, true, titleColumns);
+      if (match !== null) return await executeGroup(client, build(match, true));
+    } catch {
+      // 09 §3 — a malformed MATCH expression must never fail the whole search.
+    }
+  }
+  const match = buildMatchPredicate(raw, false, titleColumns);
+  if (match === null) return [];
+  return executeGroup(client, build(match, false)).then((rows) => rows.slice(0, limit));
+}
+
+function toExcerptSegments(
+  text: string,
+  raw: string,
+  fallbackTitle: string,
+): readonly ExcerptSegment[] {
+  const segments = buildExcerptSegments(text, extractSearchTerms(raw));
+  if (segments.length > 0) return segments;
+  return [{ text: clipCodePoints(fallbackTitle, EXCERPT_MAX_CHARS), highlighted: false }];
+}
+
+function finalizeHits(hits: readonly (SearchHitDto | null)[], limit: number): SearchHitDto[] {
+  const seen = new Set<string>();
+  const result: SearchHitDto[] = [];
+  for (const hit of hits) {
+    if (hit === null) continue;
+    const key = `${hit.group}:${hit.href}:${hit.title}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(hit);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+async function searchWorksGroup(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  raw: string,
+  limit: number,
+): Promise<SearchHitDto[]> {
+  const chapterScopes =
+    actor === null
+      ? "wc.visibility = 'published'"
+      : "wc.visibility IN ('published', 'members_only')";
+  const workScopes =
+    actor === null ? "w.visibility = 'published'" : "w.visibility IN ('published', 'members_only')";
+  const rows = await runDocumentGroup(client, raw, ["w.title", "wc.title"], limit, (match) => ({
+    sql: `SELECT sd.entity_id, sd.plain_excerpt_text, sd.is_spoiler_zone,
+                 w.id AS work_id, w.slug, w.title, w.subtitle_hook,
+                 wc.title AS chapter_title,
+                 (SELECT et.track_variant
+                    FROM event_submissions es
+                    JOIN event_tracks et ON et.id = es.track_id
+                   WHERE es.work_id = w.id
+                   ORDER BY es.sort_order ASC, es.id ASC
+                   LIMIT 1) AS track_variant,
+                 (SELECT group_concat(a.display_name, '、')
+                    FROM work_authors wa
+                    JOIN authors a ON a.id = wa.author_id
+                   WHERE wa.work_id = w.id AND wa.is_revealed = 1) AS byline
+            FROM ${DOCUMENT_SOURCE}
+            LEFT JOIN work_chapters wc
+              ON sd.doc_type = 'work_chapter' AND wc.id = sd.entity_id
+            JOIN works w
+              ON w.id = CASE WHEN sd.doc_type = 'work' THEN sd.entity_id ELSE wc.work_id END
+           WHERE sd.doc_type IN ('work', 'work_chapter')
+             AND ${workScopes}
+             AND (sd.doc_type = 'work' OR ${chapterScopes})
+             AND ${documentVisibilityClause(actor)}
+             AND ${match.sql}
+           ORDER BY w.initial_published_at DESC, w.created_at DESC, w.id ASC
+           LIMIT ?`,
+    args: [...match.args, limit],
+  }));
+
+  return finalizeHits(
+    rows.map((row): SearchHitDto => {
+      const title = readString(row, "title");
+      const chapterTitle = readNullableString(row, "chapter_title");
+      const byline = readNullableString(row, "byline");
+      const subtitleHook = readNullableString(row, "subtitle_hook");
+      const subtitleMeta =
+        ([chapterTitle, byline].filter((value) => value !== null).join(" · ") ||
+          byline ||
+          subtitleHook) ??
+        "";
+      return {
+        group: "works",
+        title,
+        href: `/works/${readString(row, "slug")}`,
+        subtitleMeta: subtitleMeta.length > 0 ? subtitleMeta : null,
+        trackVariant: asTrackVariant(row["track_variant"]),
+        isSpoilerZone: readNumber(row, "is_spoiler_zone") === 1,
+        excerptSegments: toExcerptSegments(readString(row, "plain_excerpt_text"), raw, title),
+      };
+    }),
+    limit,
+  );
+}
+
+async function searchAuthorsGroup(
+  client: LibsqlClient,
+  raw: string,
+  limit: number,
+): Promise<SearchHitDto[]> {
+  const pattern = likePattern(raw);
+  if (pattern === "%%") return [];
+  const rows = await executeGroup(client, {
+    sql: `SELECT a.slug, a.display_name, a.bio_markdown
+            FROM authors a
+           WHERE (a.display_name LIKE ? ESCAPE '\\' OR a.slug LIKE ? ESCAPE '\\')
+             AND EXISTS (
+                   SELECT 1
+                     FROM work_authors wa
+                     JOIN works w ON w.id = wa.work_id
+                    WHERE wa.author_id = a.id
+                      AND wa.is_revealed = 1
+                      AND w.visibility = 'published'
+                 )
+           ORDER BY a.display_name COLLATE NOCASE ASC, a.slug ASC
+           LIMIT ?`,
+    args: [pattern, pattern, limit],
+  });
+  return rows.map((row): SearchHitDto => {
+    const name = readString(row, "display_name");
+    const bio = readString(row, "bio_markdown");
+    return {
+      group: "authors",
+      title: name,
+      href: `/authors/${readString(row, "slug")}`,
+      subtitleMeta: `@${readString(row, "slug")}`,
+      trackVariant: null,
+      isSpoilerZone: false,
+      excerptSegments: toExcerptSegments(bio, raw, name),
+    };
+  });
+}
+
+async function searchReviewsGroup(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  raw: string,
+  limit: number,
+): Promise<SearchHitDto[]> {
+  const staff = actor !== null && isStaff(actor);
+  const nowIso = new Date().toISOString();
+  // Blind window (05 R4): a review under review, or a deadline still in the
+  // future, is invisible to everyone below curator. `reviewer_user_id` and
+  // `reviewer_user_id`-derived fields are never selected (I-10).
+  const blindClause = staff
+    ? "1 = 1"
+    : `NOT (
+         e.status = 'review'
+         OR (e.blind_release_mode = 'at_deadline'
+             AND e.status IN ('prep', 'writing')
+             AND (e.review_deadline_at IS NULL OR e.review_deadline_at > ?))
+       )`;
+  const baseArgs: SqlArg[] = staff ? [] : [nowIso];
+  const rows = await runDocumentGroup(
+    client,
+    raw,
+    ["w.title", "r.judge_display_name"],
+    limit,
+    (match) => ({
+      sql: `SELECT sd.entity_id, sd.plain_excerpt_text, sd.is_spoiler_zone,
+                 r.judge_display_name, e.slug AS event_slug,
+                 w.slug AS work_slug, w.title AS work_title
+            FROM ${DOCUMENT_SOURCE}
+            JOIN reviews r ON r.id = sd.entity_id AND r.deleted_at IS NULL
+            JOIN events e ON e.id = r.event_id
+            LEFT JOIN works w ON w.id = sd.related_work_id
+           WHERE sd.doc_type = 'review'
+             AND ${documentVisibilityClause(actor)}
+             AND ${blindClause}
+             AND ${match.sql}
+           ORDER BY r.created_at DESC, r.id ASC
+           LIMIT ?`,
+      args: [...baseArgs, ...match.args, limit],
+    }),
+  );
+
+  return finalizeHits(
+    rows.map((row): SearchHitDto => {
+      const workTitle = readNullableString(row, "work_title");
+      const judge = readNullableString(row, "judge_display_name");
+      const title = workTitle ?? "评议";
+      const eventSlug = readString(row, "event_slug");
+      return {
+        group: "reviews",
+        title,
+        href: `/reviews/${eventSlug}`,
+        subtitleMeta: judge === null ? "评议" : `评议 · ${judge}`,
+        trackVariant: null,
+        isSpoilerZone: readNumber(row, "is_spoiler_zone") === 1,
+        excerptSegments: toExcerptSegments(readString(row, "plain_excerpt_text"), raw, title),
+      };
+    }),
+    limit,
+  );
+}
+
+async function searchEssaysGroup(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  raw: string,
+  limit: number,
+): Promise<SearchHitDto[]> {
+  const essayScope =
+    actor === null ? "e.visibility = 'public'" : "e.visibility IN ('public', 'members_only')";
+  const rows = await runDocumentGroup(client, raw, ["e.title", "b.title"], limit, (match) => ({
+    sql: `SELECT sd.entity_id, sd.plain_excerpt_text, sd.is_spoiler_zone,
+                 e.title AS essay_title, e.visibility AS essay_visibility,
+                 e.has_spoiler_warning,
+                 b.slug AS book_slug, b.title AS book_title,
+                 a.display_name AS author_display
+            FROM ${DOCUMENT_SOURCE}
+            JOIN reading_essays e ON e.id = sd.entity_id
+            JOIN reading_books b ON b.id = e.book_id
+            LEFT JOIN authors a ON a.id = e.author_id
+           WHERE sd.doc_type = 'essay'
+             AND b.status <> 'taken_down'
+             AND ${essayScope}
+             AND ${documentVisibilityClause(actor)}
+             AND ${match.sql}
+           ORDER BY e.created_at DESC, e.id ASC
+           LIMIT ?`,
+    args: [...match.args, limit],
+  }));
+
+  return finalizeHits(
+    rows.map((row): SearchHitDto => {
+      const title = readString(row, "essay_title");
+      const bookTitle = readString(row, "book_title");
+      const author = readNullableString(row, "author_display");
+      return {
+        group: "essays",
+        title,
+        href: `/reading/${readString(row, "book_slug")}/essays/${readString(row, "entity_id")}`,
+        subtitleMeta: [bookTitle, author].filter((value) => value !== null).join(" · ") || null,
+        trackVariant: null,
+        isSpoilerZone:
+          readNumber(row, "is_spoiler_zone") === 1 || readNumber(row, "has_spoiler_warning") === 1,
+        excerptSegments: toExcerptSegments(readString(row, "plain_excerpt_text"), raw, title),
+      };
+    }),
+    limit,
+  );
+}
+
+async function searchSalonGroup(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  raw: string,
+  limit: number,
+): Promise<SearchHitDto[]> {
+  const salonScope =
+    actor === null ? "p.visibility = 'public'" : "p.visibility IN ('public', 'members_only')";
+  const rows = await runDocumentGroup(
+    client,
+    raw,
+    ["p.title", "p.display_name"],
+    limit,
+    (match) => ({
+      sql: `SELECT sd.entity_id, sd.plain_excerpt_text,
+                 p.channel, p.title AS post_title, p.display_name
+            FROM ${DOCUMENT_SOURCE}
+            JOIN salon_posts p ON p.id = sd.entity_id AND p.deleted_at IS NULL
+           WHERE sd.doc_type = 'salon'
+             AND ${salonScope}
+             AND ${documentVisibilityClause(actor)}
+             AND ${match.sql}
+           ORDER BY p.last_activity_at DESC, p.id ASC
+           LIMIT ?`,
+      args: [...match.args, limit],
+    }),
+  );
+
+  return finalizeHits(
+    rows.map((row): SearchHitDto => {
+      const title = readString(row, "post_title");
+      const channel = readString(row, "channel");
+      const displayName = readNullableString(row, "display_name");
+      return {
+        group: "salon",
+        title,
+        href:
+          channel === "threads"
+            ? `/salon/threads/${readString(row, "entity_id")}`
+            : `/salon/notes#note-${readString(row, "entity_id")}`,
+        subtitleMeta: channel === "threads" ? "讨论" : displayName,
+        trackVariant: null,
+        isSpoilerZone: false,
+        excerptSegments: toExcerptSegments(readString(row, "plain_excerpt_text"), raw, title),
+      };
+    }),
+    limit,
+  );
+}
+
+/**
+ * 07 R3 / I-08 two-branch spoiler gate, reused verbatim for `/search`:
+ *
+ *   book.status <> 'taken_down'
+ *   AND ((enrollment IS NULL AND book.access_mode = 'concluded_members_readonly')
+ *        OR (enrollment IS NOT NULL AND (lock = 0 OR chapter_index <= last_chapter_index)))
+ *
+ * The unenrolled branch is additionally limited to signed-in readers (guests
+ * cannot enter the reading room at all), which is how `07 R1` describes
+ * `concluded_members_readonly`: read-only access for logged-in non-enrollees.
+ */
+const BOOK_CHAPTER_GATE = `(
+  (enr.user_id IS NOT NULL AND (enr.spoiler_lock_enabled = 0 OR c.chapter_index <= enr.last_chapter_index))
+  OR (enr.user_id IS NULL AND b.access_mode = 'concluded_members_readonly')
+)`;
+
+async function searchBookChaptersGroup(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  raw: string,
+  limit: number,
+): Promise<SearchHitDto[]> {
+  const actorId = actor?.id ?? "";
+  const gate =
+    actor === null
+      ? "enr.user_id IS NOT NULL AND (enr.spoiler_lock_enabled = 0 OR c.chapter_index <= enr.last_chapter_index)"
+      : BOOK_CHAPTER_GATE;
+  const rows = await runDocumentGroup(client, raw, ["c.title", "b.title"], limit, (match) => ({
+    sql: `SELECT sd.entity_id, sd.plain_excerpt_text,
+                 c.chapter_index, c.title AS chapter_title,
+                 b.slug AS book_slug, b.title AS book_title
+            FROM ${DOCUMENT_SOURCE}
+            JOIN reading_chapters c ON c.id = sd.entity_id
+            JOIN reading_books b ON b.id = c.book_id
+            LEFT JOIN reading_enrollments enr
+              ON enr.book_id = b.id AND enr.user_id = ?
+           WHERE sd.doc_type = 'book_chapter'
+             AND b.status <> 'taken_down'
+             AND (${gate})
+             AND ${documentVisibilityClause(actor)}
+             AND ${match.sql}
+           ORDER BY b.created_at DESC, b.id ASC, c.chapter_index ASC
+           LIMIT ?`,
+    args: [actorId, ...match.args, limit],
+  }));
+
+  return finalizeHits(
+    rows.map((row): SearchHitDto => {
+      const bookTitle = readString(row, "book_title");
+      const chapterTitle = readString(row, "chapter_title");
+      const chapterIndex = readNumber(row, "chapter_index");
+      return {
+        group: "book_chapters",
+        title: bookTitle,
+        href: `/reading/${readString(row, "book_slug")}#chapter-${chapterIndex}`,
+        subtitleMeta: `第 ${chapterIndex} 章 · ${chapterTitle}`,
+        trackVariant: null,
+        isSpoilerZone: false,
+        excerptSegments: toExcerptSegments(readString(row, "plain_excerpt_text"), raw, bookTitle),
+      };
+    }),
+    limit,
+  );
+}
+
+export function emptySearchGroups(): SearchGroupMap {
+  return {
+    works: [],
+    authors: [],
+    reviews: [],
+    essays: [],
+    salon: [],
+    book_chapters: [],
+  };
+}
+
+/** The 6 public groups. `lore` is deliberately absent (D73/I-09). */
+export async function searchPublicGroups(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  rawQuery: string,
+  limitPerGroup = SEARCH_HITS_PER_GROUP,
+): Promise<SearchGroupMap> {
+  const query = normalizeSearchQuery(rawQuery);
+  if (query.length === 0) return emptySearchGroups();
+  const limit = Math.max(1, Math.min(limitPerGroup, 24));
+  const [works, authors, reviews, essays, salon, bookChapters] = await Promise.all([
+    searchWorksGroup(client, actor, query, limit),
+    searchAuthorsGroup(client, query, limit),
+    searchReviewsGroup(client, actor, query, limit),
+    searchEssaysGroup(client, actor, query, limit),
+    searchSalonGroup(client, actor, query, limit),
+    searchBookChaptersGroup(client, actor, query, limit),
+  ]);
+  return {
+    works,
+    authors,
+    reviews,
+    essays,
+    salon,
+    book_chapters: bookChapters,
+  };
+}
+
+/**
+ * The owner-only `my_bubbles` group. Margin bubbles are not part of the public
+ * search_documents index, so this group always uses the escaped LIKE branch and
+ * still honours the work/reading-room visibility gates.
+ */
+export async function searchMyBubbles(
+  client: LibsqlClient,
+  actor: SessionActor | null,
+  rawQuery: string,
+  limit = SEARCH_HITS_PER_GROUP,
+): Promise<readonly SearchHitDto[]> {
+  const query = normalizeSearchQuery(rawQuery);
+  if (actor === null || query.length === 0) return [];
+  const pattern = likePattern(query);
+  if (pattern === "%%") return [];
+  const rows = await executeGroup(client, {
+    sql: `SELECT mb.id, mb.target_type, mb.note_text, mb.quote_exact,
+                 w.slug AS work_slug, w.title AS work_title,
+                 wc.slug AS chapter_slug, wc.title AS chapter_title,
+                 w2.slug AS chapter_work_slug, w2.title AS chapter_work_title,
+                 c.chapter_index, c.title AS book_chapter_title,
+                 b.slug AS book_slug, b.title AS book_title
+            FROM margin_bubbles mb
+            LEFT JOIN works w
+              ON mb.target_type = 'work' AND w.id = mb.target_id
+            LEFT JOIN work_chapters wc
+              ON mb.target_type = 'work_chapter' AND wc.id = mb.target_id
+            LEFT JOIN works w2 ON w2.id = wc.work_id
+            LEFT JOIN reading_chapters c
+              ON mb.target_type = 'book_chapter' AND c.id = mb.target_id
+            LEFT JOIN reading_books b ON b.id = c.book_id
+            LEFT JOIN reading_enrollments enr
+              ON enr.book_id = b.id AND enr.user_id = ?
+           WHERE (mb.user_id = ? OR mb.author_id IN (
+                    SELECT id FROM authors WHERE claimed_by_user_id = ?
+                  ))
+             AND (
+               (mb.target_type = 'work' AND w.visibility IN ('published', 'members_only'))
+               OR (mb.target_type = 'work_chapter'
+                   AND wc.visibility IN ('published', 'members_only')
+                   AND w2.visibility IN ('published', 'members_only'))
+               OR (mb.target_type = 'book_chapter'
+                   AND b.status <> 'taken_down'
+                   AND ${BOOK_CHAPTER_GATE})
+             )
+             AND (
+               mb.note_text LIKE ? ESCAPE '\\'
+               OR mb.quote_exact LIKE ? ESCAPE '\\'
+               OR COALESCE(w.title, wc.title, b.title, '') LIKE ? ESCAPE '\\'
+             )
+           ORDER BY mb.updated_at DESC, mb.id ASC
+           LIMIT ?`,
+    args: [actor.id, actor.id, actor.id, pattern, pattern, pattern, limit],
+  });
+
+  return finalizeHits(
+    rows.map((row): SearchHitDto => {
+      const targetType = readString(row, "target_type");
+      const bubbleId = readString(row, "id");
+      const note = readString(row, "note_text");
+      const quote = readString(row, "quote_exact");
+      if (targetType === "work") {
+        const title = readString(row, "work_title");
+        return {
+          group: "my_bubbles",
+          title,
+          href: `/works/${readString(row, "work_slug")}#bubble-${bubbleId}`,
+          subtitleMeta: "我的气泡",
+          trackVariant: null,
+          isSpoilerZone: false,
+          excerptSegments: toExcerptSegments(note.length > 0 ? note : quote, query, title),
+        };
+      }
+      if (targetType === "work_chapter") {
+        const title = readString(row, "chapter_work_title");
+        const chapterTitle = readString(row, "chapter_title");
+        return {
+          group: "my_bubbles",
+          title,
+          href: `/works/${readString(row, "chapter_work_slug")}#bubble-${bubbleId}`,
+          subtitleMeta: `我的气泡 · ${chapterTitle}`,
+          trackVariant: null,
+          isSpoilerZone: false,
+          excerptSegments: toExcerptSegments(note.length > 0 ? note : quote, query, title),
+        };
+      }
+      const bookTitle = readString(row, "book_title");
+      return {
+        group: "my_bubbles",
+        title: bookTitle,
+        href: `/reading/${readString(row, "book_slug")}#bubble-${bubbleId}`,
+        subtitleMeta: `我的气泡 · 第 ${readNumber(row, "chapter_index")} 章`,
+        trackVariant: null,
+        isSpoilerZone: false,
+        excerptSegments: toExcerptSegments(note.length > 0 ? note : quote, query, bookTitle),
+      };
+    }),
+    limit,
+  );
+}
