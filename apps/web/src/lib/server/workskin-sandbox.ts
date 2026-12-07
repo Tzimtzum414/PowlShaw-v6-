@@ -40,21 +40,9 @@ export const WORKSKIN_MIN_Z_INDEX = -1;
 export const WORKSKIN_MAX_Z_INDEX = 20;
 export const WORKSKIN_ARTIST_NOTE_HEADER_MAX = 400;
 
-const BANNED_AT_RULES = new Set([
-  "import",
-  "font-face",
-  "charset",
-  "namespace",
-  "property",
-  "layer",
-  "page",
-  "counter-style",
-  "view-transition",
-  "media",
-  "container",
-  "scope",
-  "starting-style",
-]);
+// Other at-rules (including authored @media) are not part of the compiled format.
+const ALLOWED_AUTHORED_AT_RULES = new Set(["keyframes", "supports"]);
+const CSS_INTEGER = /^[+-]?\d+$/;
 
 const BANNED_PSEUDOS = new Set(["has", "global", "host", "host-context"]);
 
@@ -427,12 +415,12 @@ const processDeclaration = (
 
   if (prop === "z-index") {
     const normalized = deobfuscateCssValue(decl.value).trim();
-    const numeric = Number.parseInt(normalized, 10);
-    if (Number.isNaN(numeric)) {
+    if (!CSS_INTEGER.test(normalized)) {
       warn("css_z_index_clamped", "z-index 非整数已被剥离");
       decl.remove();
       return;
     }
+    const numeric = Number.parseInt(normalized, 10);
     const clamped = Math.min(WORKSKIN_MAX_Z_INDEX, Math.max(WORKSKIN_MIN_Z_INDEX, numeric));
     if (clamped !== numeric) {
       decl.value = String(clamped);
@@ -659,17 +647,16 @@ const collectKeyframes = (
   return renames;
 };
 
-const stripBannedAtRules = (root: Root, warnings: CssSandboxWarningDto[]): void => {
+const stripUnsupportedAtRules = (root: Root, warnings: CssSandboxWarningDto[]): void => {
   root.walkAtRules((atRule: AtRule) => {
     const name = atRule.name.toLowerCase();
-    if (name === "keyframes") return;
-    if (!BANNED_AT_RULES.has(name)) return;
+    if (ALLOWED_AUTHORED_AT_RULES.has(name)) return;
     const position = nodePosition(atRule);
     warnings.push(
       makeWarning(
         "css_at_rule_blocked",
         "stripped",
-        `@${name} 在作品沙盒中禁止（避免劫持系统布局或加载外部资源）`,
+        `@${name} 不在作品沙盒许可范围，已剥离`,
         position.line,
         position.column,
       ),
@@ -774,6 +761,15 @@ interface CompiledCssValidationContext {
   readonly backdropBudget: { remaining: number };
 }
 
+const createCompiledCssContext = (
+  workId: string,
+  workSlug: string,
+): CompiledCssValidationContext => ({
+  workSlug,
+  keyframePrefix: `${WORKSKIN_CLASS_PREFIX}${workId.slice(0, 8)}-`,
+  backdropBudget: { remaining: WORKSKIN_MAX_BACKDROP_FILTERS },
+});
+
 const COMPILED_URL_TOKEN = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
 
 const COMPILED_KEYFRAME_FRAME =
@@ -851,7 +847,7 @@ const compiledDeclarationIsAllowed = (
   }
 
   if (prop === "z-index") {
-    if (!/^[+-]?\d+$/.test(value)) return false;
+    if (!CSS_INTEGER.test(value)) return false;
     const numeric = Number.parseInt(value, 10);
     return numeric >= WORKSKIN_MIN_Z_INDEX && numeric <= WORKSKIN_MAX_Z_INDEX;
   }
@@ -988,10 +984,9 @@ const reducedMotionFreezeIsValid = (atRule: AtRule): boolean => {
 };
 
 /**
- * `@supports` is the one authored conditional group the compiler retains (it is
- * absent from `BANNED_AT_RULES` and covered by the compiler tests), so stored
- * artifacts may legitimately contain it. Its rules are revalidated under the
- * same policy; any other unknown at-rule fails the artifact closed.
+ * `@supports` is the one authored conditional group the compiler retains.
+ * Its nested rules are revalidated under the same policy; an unknown at-rule
+ * fails the stored artifact closed.
  */
 const supportsAtRuleIsAllowed = (
   atRule: AtRule,
@@ -1088,12 +1083,7 @@ export function sanitizeCompiledCss(
   }
   stripComments(root);
   if (root.nodes.length === 0) return "";
-  const context: CompiledCssValidationContext = {
-    workSlug,
-    keyframePrefix: `${WORKSKIN_CLASS_PREFIX}${workId.slice(0, 8)}-`,
-    backdropBudget: { remaining: WORKSKIN_MAX_BACKDROP_FILTERS },
-  };
-  if (!compiledRootIsAllowed(root, context)) return "";
+  if (!compiledRootIsAllowed(root, createCompiledCssContext(workId, workSlug))) return "";
   const css = root.toString().replace(/<\/style/gi, "<\\/style");
   return `${WORKSKIN_COMPILED_CONTAINMENT}${css}`;
 }
@@ -1134,12 +1124,29 @@ export function scopeWorkskinCss(
     return { css: "", warnings };
   }
 
-  stripBannedAtRules(root, warnings);
+  stripUnsupportedAtRules(root, warnings);
   const renames = collectKeyframes(root, options, warnings);
   stripNestedAtRules(root, warnings);
+  const { workId, workSlug } = options;
   const backdropBudget = { remaining: WORKSKIN_MAX_BACKDROP_FILTERS };
+  const validation = createCompiledCssContext(workId.trim(), workSlug.trim());
   root.walkDecls((decl) => {
     processDeclaration(decl, { options, renames, warnings, backdropBudget });
+    // Discard incompatible declarations while editing, not the surrounding
+    // stylesheet when readers later load it.
+    if (decl.parent && !compiledDeclarationIsAllowed(decl, validation)) {
+      const { line, column } = declarationPosition(decl);
+      warnings.push(
+        makeWarning(
+          "css_declaration_blocked",
+          "stripped",
+          "声明不符合现行作品沙盒，已剥离",
+          line,
+          column,
+        ),
+      );
+      decl.remove();
+    }
   });
   processRules(root, options, warnings);
   appendReducedMotionFreeze(root, options, renames);
@@ -1149,6 +1156,18 @@ export function scopeWorkskinCss(
 
   let css = root.toString();
   css = css.replace(/<\/style/gi, "<\\/style");
+  if (
+    css &&
+    (!workId.trim() ||
+      !workSlug.trim() ||
+      byteLength(css) > WORKSKIN_MAX_COMPILED_CSS_BYTES ||
+      !compiledRootIsAllowed(root, createCompiledCssContext(workId.trim(), workSlug.trim())))
+  ) {
+    warnings.push(
+      makeWarning("css_compiled_rejected", "error", "编译产物不符合现行作品沙盒，已拒绝"),
+    );
+    return { css: "", warnings };
+  }
   return { css, warnings };
 }
 
