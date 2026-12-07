@@ -96,6 +96,54 @@ const stripControlChars = (value: string): string =>
 
 const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
 
+/**
+ * Remove CSS comments before PostCSS tokenizes the source.
+ *
+ * PostCSS keeps comments that sit inside a token (a class name, a declaration
+ * value, an at-rule parameter or a keyframe name) in `selector` / `value` /
+ * `params` strings rather than as comment nodes, so AST-level comment removal
+ * alone leaks author notes. This scanner removes them outside quoted strings
+ * (a string payload that merely looks like a comment stays intact). An
+ * unterminated comment
+ * drops the remainder of the sheet, matching CSS tokenization.
+ */
+const stripCssComments = (source: string): string => {
+  let output = "";
+  let quote: '"' | "'" | null = null;
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index] ?? "";
+    if (quote !== null) {
+      output += char;
+      if (char === "\\" && index + 1 < source.length) {
+        output += source[index + 1] ?? "";
+        index += 2;
+        continue;
+      }
+      if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      output += char;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end === -1) break;
+      // Keep warning line numbers aligned with the author's sheet.
+      output += "\n".repeat((source.slice(index, end + 2).match(/\n/g) ?? []).length);
+      index = end + 2;
+      continue;
+    }
+    output += char;
+    index += 1;
+  }
+  return output;
+};
+
 /** Decode CSS escape sequences for *detection only* (never re-emitted). */
 const decodeCssEscapes = (value: string): string =>
   value.replace(
@@ -213,6 +261,13 @@ const rewriteSelector = (
           blocked = true;
           warn("css_selector_escape", `选择器禁止使用 :${name}()`);
         }
+      });
+      root.walkNesting(() => {
+        // Native nesting (`&`) needs parent resolution before scope validation,
+        // so it is rejected outright instead of being rewritten into a scoped
+        // descendant selector.
+        blocked = true;
+        warn("css_selector_escape", "作品样式暂不支持嵌套选择器");
       });
       root.walkTags((tag) => {
         const name = tag.value.toLowerCase();
@@ -512,7 +567,32 @@ const processRules = (
         rule.remove();
         return;
       }
-      if (ancestor.type === "atrule" && ancestor.name.toLowerCase() === "keyframes") return;
+      if (ancestor.type === "atrule" && ancestor.name.toLowerCase() === "keyframes") {
+        // Keyframe frame selectors (`from`, `to`, `50%`) can never be nested.
+        let nestedFrame = false;
+        try {
+          selectorParser((selectorRoot) => {
+            selectorRoot.walkNesting(() => {
+              nestedFrame = true;
+            });
+          }).processSync(rule.selector);
+        } catch {
+          nestedFrame = true;
+        }
+        if (nestedFrame) {
+          warnings.push(
+            makeWarning(
+              "css_selector_escape",
+              "stripped",
+              "作品样式暂不支持嵌套选择器",
+              position.line,
+              position.column,
+            ),
+          );
+          rule.remove();
+        }
+        return;
+      }
       if (ancestor.type === "root") break;
       ancestor = ancestor.parent;
     }
@@ -598,6 +678,68 @@ const appendReducedMotionFreeze = (
   void options;
 };
 
+/**
+ * Remove every authored CSS comment from a parsed tree.
+ *
+ * Comments are never runtime semantics, but they can carry identifying notes
+ * (blinding leaks), so the compiled artifact must not retain them. PostCSS
+ * keeps standalone comments as nodes while inline comments survive in `raws`
+ * (selector/value/params raw slices); both are cleared here. This is AST based
+ * on purpose: a regex over the serialized CSS would also eat string payloads
+ * that merely look like comments.
+ */
+const stripComments = (root: Root): void => {
+  root.walkComments((comment) => {
+    comment.remove();
+  });
+  const stripCommentRaw = (node: { raws?: Record<string, unknown> }, key: string): void => {
+    if (!node.raws) return;
+    const raw = node.raws[key];
+    const text =
+      typeof raw === "string"
+        ? raw
+        : raw && typeof raw === "object" && typeof (raw as { raw?: unknown }).raw === "string"
+          ? (raw as { raw: string }).raw
+          : null;
+    if (text !== null && text.includes("/*")) delete node.raws[key];
+  };
+  root.walkDecls((decl) => {
+    stripCommentRaw(decl, "value");
+    stripCommentRaw(decl, "between");
+    stripCommentRaw(decl, "important");
+  });
+  root.walkRules((rule) => {
+    stripCommentRaw(rule, "selector");
+    stripCommentRaw(rule, "between");
+  });
+  root.walkAtRules((atRule) => {
+    stripCommentRaw(atRule, "params");
+    stripCommentRaw(atRule, "between");
+    stripCommentRaw(atRule, "afterName");
+  });
+};
+
+/**
+ * Re-sanitize a stored `compiled_scoped_css` value.
+ *
+ * Rows written before comment stripping may still embed authored notes, so the
+ * reading DTO path runs them through the same AST cleanup. Parse failures fail
+ * closed (empty CSS) instead of returning the unsanitized artifact.
+ */
+export function sanitizeCompiledCss(compiledCss: string): string {
+  const source = stripControlChars(compiledCss ?? "");
+  if (!source.trim()) return "";
+  const cleanedSource = stripCssComments(source);
+  let root: Root;
+  try {
+    root = postcss.parse(cleanedSource);
+  } catch {
+    return "";
+  }
+  stripComments(root);
+  return root.toString().replace(/<\/style/gi, "<\\/style");
+}
+
 /** Compile authored CSS into the `ws-` sandbox. Never throws. */
 export function scopeWorkskinCss(
   rawCss: string,
@@ -616,9 +758,10 @@ export function scopeWorkskinCss(
   }
   if (!source.trim()) return { css: "", warnings };
 
+  const cleanedSource = stripCssComments(source);
   let root: Root;
   try {
-    root = postcss.parse(source);
+    root = postcss.parse(cleanedSource);
   } catch (error) {
     const line =
       typeof (error as { line?: unknown }).line === "number"
@@ -641,6 +784,9 @@ export function scopeWorkskinCss(
   });
   processRules(root, options, warnings);
   appendReducedMotionFreeze(root, options, renames);
+  // The compiled artifact is public-ish (every reader receives it); authored
+  // comments may carry identifying notes, so they never leave the compiler.
+  stripComments(root);
 
   let css = root.toString();
   css = css.replace(/<\/style/gi, "<\\/style");

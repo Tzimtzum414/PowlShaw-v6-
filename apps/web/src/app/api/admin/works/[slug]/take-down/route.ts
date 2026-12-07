@@ -9,6 +9,8 @@ import { privateJsonHeaders } from "../../../../../../server/http/private-respon
 import { getDatabase } from "../../../../../../server/db";
 import { isUlidLike } from "../../../../../../server/works/ids";
 import { takeDownWork } from "../../../../../../server/works/takedown";
+import { PendingTagsCapacityError } from "../../../../../../server/cache/pending-tags";
+import { schedulePendingTagDrain } from "../../../../../../server/cache/drain";
 
 function respond(
   payload: unknown,
@@ -49,7 +51,14 @@ export async function POST(
     );
   }
 
-  const outcome = await takeDownWork(handle.client, { actorId: actor.id, workSlug: slug });
+  let outcome: Awaited<ReturnType<typeof takeDownWork>>;
+  try {
+    outcome = await takeDownWork(handle.client, { actorId: actor.id, workSlug: slug });
+  } catch (error) {
+    const code =
+      error instanceof PendingTagsCapacityError ? "pending_tags_capacity" : "works_write_failed";
+    return respond({ error: code }, 503, token, sessionExpiresAt);
+  }
   if (!outcome.ok) {
     return respond(
       {
@@ -61,6 +70,7 @@ export async function POST(
       sessionExpiresAt,
     );
   }
+  schedulePendingTagDrain();
   return respond(
     {
       ok: true,

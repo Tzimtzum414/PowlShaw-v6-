@@ -34,6 +34,7 @@ import {
   type WorkTypographyConfigDto,
 } from "@powlshaw/contracts";
 
+import { sanitizeCompiledCss } from "../../lib/server/workskin-sandbox.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import { loadWorkCredits, loadAuthorsByIds, type WorkCredit } from "./credits.ts";
 import { isPublicWorkSlug, isUlidLike } from "./ids.ts";
@@ -482,7 +483,8 @@ export async function loadWorkReadingView(
   return {
     work: workDto,
     colorSchemePolicy: work.color_scheme_policy,
-    compiledScopedCss: work.compiled_scoped_css,
+    // Legacy rows may still embed authored comments; sanitize on read as well.
+    compiledScopedCss: sanitizeCompiledCss(work.compiled_scoped_css),
     rawCustomCssSource,
     typography,
     bylines,

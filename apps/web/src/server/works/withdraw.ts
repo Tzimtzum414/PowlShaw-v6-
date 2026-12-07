@@ -22,7 +22,7 @@ import {
   type Executor,
   type WorksWriteFailure,
 } from "./drafts.ts";
-import { queueWorkWriteTags, revalidateWorkTags } from "./write-cache.ts";
+import { completeWorkWriteCache, queueWorkWriteTags } from "./write-cache.ts";
 
 export interface WithdrawWorkParams {
   readonly actorId: string;
@@ -219,7 +219,7 @@ export async function withdrawWork(
   });
   if (!outcome.ok) return outcome;
 
-  const tags = await queueWorkWriteTags(client, { workSlug: outcome.workSlug, authorSlugs }, now);
-  await revalidateWorkTags(tags);
+  const merge = await queueWorkWriteTags(client, { workSlug: outcome.workSlug, authorSlugs }, now);
+  const tags = await completeWorkWriteCache(client, merge, now);
   return { ...outcome, cacheTags: tags };
 }

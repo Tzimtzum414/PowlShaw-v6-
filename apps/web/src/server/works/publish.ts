@@ -40,7 +40,11 @@ import {
   type WorksWriteFailure,
 } from "./drafts.ts";
 import { deriveWorkSlug, isReservedWorkSlug, normalizeWorkSlug } from "./ids.ts";
-import { queueWorkWriteTags, revalidateWorkTags, type WorkWriteCacheEvent } from "./write-cache.ts";
+import {
+  completeWorkWriteCache,
+  queueWorkWriteTags,
+  type WorkWriteCacheEvent,
+} from "./write-cache.ts";
 
 /** Post-`zod.parse` shape of `publishWorkInputSchema` (all defaults applied). */
 export interface PublishWorkPayload {
@@ -686,12 +690,12 @@ async function finalizePublish(
   now: Date,
 ): Promise<PublishWorkOutcome> {
   if (!outcome.ok) return outcome;
-  const tags = await queueWorkWriteTags(
+  const merge = await queueWorkWriteTags(
     client,
     { workSlug: scope.workSlug, authorSlugs: scope.authorSlugs, events: scope.events },
     now,
   );
-  await revalidateWorkTags(tags);
+  const tags = await completeWorkWriteCache(client, merge, now);
   return { ...outcome, cacheTags: tags };
 }
 

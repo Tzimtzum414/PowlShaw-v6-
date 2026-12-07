@@ -9,6 +9,9 @@ import { getDatabase } from "../../../../../server/db";
 import { authenticateRequest } from "../../../../../server/auth/session-store";
 import { approvePenNameClaim, rejectPenNameClaim } from "../../../../../server/auth/claims";
 import { privateJson } from "../../../../../server/http/private-response";
+import { confirmPendingTags } from "../../../../../server/cache/pending-tags";
+import { schedulePendingTagDrain } from "../../../../../server/cache/drain";
+import { revalidateWorkTags } from "../../../../../server/works/write-cache";
 
 type ClaimAction = "approve" | "reject";
 
@@ -50,6 +53,23 @@ export async function POST(
           now: new Date(),
         });
   if (!result.ok) return privateJson({ error: result.code }, result.status);
+
+  // The approval transaction committed the queue intent; expire the tags now
+  // and confirm only the ones a concurrent writer did not re-register.
+  const revalidated = await revalidateWorkTags(result.cacheTags);
+  if (revalidated.revalidated.length > 0) {
+    try {
+      await confirmPendingTags(
+        handle.client,
+        revalidated.revalidated,
+        result.cacheSnapshot,
+        new Date(),
+      );
+    } catch {
+      // The durable queue keeps the tags for the next drain.
+    }
+  }
+  schedulePendingTagDrain();
   return privateJson(
     {
       authorSlug: result.authorSlug,

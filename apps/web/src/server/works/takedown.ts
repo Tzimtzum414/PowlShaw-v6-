@@ -11,10 +11,14 @@
  * `clock.excluded_work_ids` only when absent, so a second call leaves the list
  * unchanged while still re-asserting the members-only visibility.
  */
-import { isCacheTag, type CacheTag } from "@powlshaw/contracts";
+import type { CacheTag } from "@powlshaw/contracts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
-import { MAX_PENDING_TAGS, PENDING_TAGS_KEY } from "../cache/pending-tags.ts";
+import {
+  confirmPendingTags,
+  mergePendingTagsInTransaction,
+  type PendingTagsSnapshot,
+} from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
   readNumber,
@@ -50,6 +54,8 @@ export interface TakeDownWorkSuccess {
   readonly excluded: true;
   readonly affected: TakeDownAffected;
   readonly cacheTags: readonly CacheTag[];
+  /** Generation snapshot of the queue entry committed with the visibility change. */
+  readonly cacheSnapshot: PendingTagsSnapshot | null;
 }
 
 export type TakeDownWorkOutcome = TakeDownWorkSuccess | WorksWriteFailure;
@@ -179,30 +185,6 @@ async function appendClockExclusion(
   });
 }
 
-// Use the existing write transaction instead of the best-effort post-commit queue.
-async function persistTakedownTags(tx: Executor, tags: readonly CacheTag[], nowIso: string) {
-  const result = await tx.execute({
-    sql: "SELECT value_json FROM site_settings WHERE key = ? LIMIT 1",
-    args: [PENDING_TAGS_KEY],
-  });
-  const raw = result.rows[0]?.["value_json"];
-  const pending: unknown = typeof raw === "string" ? JSON.parse(raw) : [];
-  const valid = Array.isArray(pending)
-    ? pending.filter((tag): tag is CacheTag => typeof tag === "string" && isCacheTag(tag))
-    : [];
-  const merged = [...new Set([...valid, ...tags])];
-  if (merged.length > MAX_PENDING_TAGS) {
-    // Dropping either old or new invalidations would leave stale public content.
-    throw new Error("Takedown cache invalidation queue is full");
-  }
-  await tx.execute({
-    sql: `INSERT INTO site_settings (key, value_json, updated_at)
-          VALUES (?, ?, ?)
-          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    args: [PENDING_TAGS_KEY, JSON.stringify(merged), nowIso],
-  });
-}
-
 export async function takeDownWork(
   client: LibsqlClient,
   params: TakeDownWorkParams,
@@ -271,7 +253,7 @@ export async function takeDownWork(
       includeEventsIndex: true,
       includeSalon: true,
     });
-    await persistTakedownTags(tx, tags, nowIso);
+    const merge = await mergePendingTagsInTransaction(tx, tags, now);
     return {
       ok: true as const,
       workId: current.id,
@@ -285,8 +267,18 @@ export async function takeDownWork(
         askboxItems: askboxItems.rowsAffected,
       },
       cacheTags: tags,
+      cacheSnapshot: merge.snapshot,
     };
   });
-  if (outcome.ok) await revalidateWorkTags(outcome.cacheTags);
+  if (outcome.ok) {
+    const result = await revalidateWorkTags(outcome.cacheTags);
+    if (result.revalidated.length > 0) {
+      try {
+        await confirmPendingTags(client, result.revalidated, outcome.cacheSnapshot, now);
+      } catch {
+        // The queue keeps the tags for the next drain.
+      }
+    }
+  }
   return outcome;
 }

@@ -305,7 +305,10 @@ describe("seedLocalDatabase", () => {
       workSlug: String(work["slug"]),
     }).css;
     expect(compiled).toContain(".work-skin-canvas");
-    expect(compiled).toContain("作者手记");
+    // D48/D54: artist notes never ride along in the compiled artifact; the
+    // opt-in raw source drawer keeps them for the author.
+    expect(compiled).not.toContain("作者手记");
+    expect(String(work["raw_custom_css"])).toContain("作者手记");
     expect(compiled).not.toMatch(/position\s*:\s*fixed/i);
     expect(compiled).toBe(String(work["compiled_scoped_css"]));
   });

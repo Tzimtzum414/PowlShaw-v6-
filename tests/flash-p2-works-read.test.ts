@@ -499,12 +499,80 @@ describe("P2 works read — loadWorkReadingView", () => {
       slug: "read-css-no-share",
       authorId: owner.authorId,
       rawCustomCss: rawCss,
+      compiledScopedCss:
+        ".work-skin-canvas .ws-hero{color:red;--note:aa/* NO_SHARE_COMPILED_MARKER */bb}",
       typographyConfigJson: "{}",
     });
     const noShare = requireView(
       await loadView(client, "read-css-no-share", { id: owner.userId, status: "active" }),
     );
     expect(noShare.rawCustomCssSource).toBeNull();
+    expect(noShare.compiledScopedCss).not.toContain("NO_SHARE_COMPILED_MARKER");
+    expect(noShare.compiledScopedCss).not.toContain("/*");
+  });
+
+  it("strips leaked author notes from legacy compiled CSS for every visitor audience", async () => {
+    const client = handle.client;
+    const owner = await seedMember(client);
+    const other = await seedMember(client);
+    const rawCss = "/* ARTIST_NOTE_LEAK_MARKER_RAW */ .hero{color:red}";
+    const leakedCompiled =
+      "/* ARTIST_NOTE_LEAK_MARKER_LEGACY 旧产物手记 */ " +
+      ".work-skin-canvas .ws-hero{color:red;/* ARTIST_NOTE_LEAK_MARKER_INLINE */background:blue}";
+    await seedSignedWork(client, {
+      slug: "read-css-legacy",
+      authorId: owner.authorId,
+      rawCustomCss: rawCss,
+      compiledScopedCss: leakedCompiled,
+      typographyConfigJson: JSON.stringify({ shareCustomCssSource: true }),
+    });
+
+    const audiences: (WorksViewer | null)[] = [null, { id: other.userId, status: "active" }];
+    for (const viewer of audiences) {
+      const view = requireView(await loadView(client, "read-css-legacy", viewer));
+      expect(view.compiledScopedCss).not.toContain("ARTIST_NOTE_LEAK_MARKER");
+      expect(view.compiledScopedCss).toContain(".work-skin-canvas .ws-hero");
+      expect(view.compiledScopedCss).toContain("color:red");
+      expect(view.compiledScopedCss).toContain("background:blue");
+      expect(view.rawCustomCssSource).toBeNull();
+    }
+
+    const authorView = requireView(
+      await loadView(client, "read-css-legacy", { id: owner.userId, status: "active" }),
+    );
+    expect(authorView.compiledScopedCss).not.toContain("ARTIST_NOTE_LEAK_MARKER");
+    expect(authorView.rawCustomCssSource).toBe(rawCss);
+  });
+
+  it("never leaks author notes from compiled CSS on an unrevealed work", async () => {
+    const client = handle.client;
+    const owner = await seedMember(client);
+    await seedSignedWork(client, {
+      slug: "read-css-blind",
+      authorId: owner.authorId,
+      revealed: 0,
+      rawCustomCss: "/* ARTIST_NOTE_LEAK_MARKER_RAW */ .hero{color:red}",
+      compiledScopedCss:
+        "/* ARTIST_NOTE_LEAK_MARKER_BLIND */ .work-skin-canvas .ws-hero{color:red}",
+      typographyConfigJson: JSON.stringify({ shareCustomCssSource: true }),
+    });
+
+    const guest = requireView(await loadView(client, "read-css-blind"));
+    expect(guest.compiledScopedCss).not.toContain("ARTIST_NOTE_LEAK_MARKER");
+    expect(guest.compiledScopedCss).toContain(".work-skin-canvas .ws-hero{color:red}");
+    expect(guest.rawCustomCssSource).toBeNull();
+  });
+
+  it("fails closed to empty compiled CSS when a legacy row cannot be parsed", async () => {
+    const client = handle.client;
+    await seedSignedWork(client, {
+      slug: "read-css-broken",
+      compiledScopedCss:
+        "/* ARTIST_NOTE_LEAK_MARKER_BROKEN */ .work-skin-canvas .ws-hero{color:red",
+    });
+
+    const view = requireView(await loadView(client, "read-css-broken"));
+    expect(view.compiledScopedCss).toBe("");
   });
 
   it("maps attachments to public filenames only and falls back to default typography", async () => {

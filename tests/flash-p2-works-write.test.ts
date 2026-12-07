@@ -1089,6 +1089,24 @@ describe("write routes", () => {
     expect(await readSiteSetting(handle.client, "clock.excluded_work_ids")).toEqual([workId]);
   });
 
+  it("returns a private 503 and rolls back when the durable queue is full", async () => {
+    const admin = await seedOwner("admin");
+    const workId = await seedWork(handle.client, { slug: "route-takedown" });
+    const headers = await coffeeHeaders(admin.userId);
+    const bulk = Array.from({ length: 2_000 }, (_, index) => `work:bulk-${index}`);
+    await seedSiteSetting(handle.client, "cache.pending_tags", bulk);
+
+    const response = await takeDownRoute(
+      jsonRequest(`${BASE}/api/admin/works/route-takedown/take-down`, {}, { headers }),
+      routeContext({ slug: "route-takedown" }),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("private");
+    expect(await response.json()).toMatchObject({ error: "pending_tags_capacity" });
+    expect((await workRow(workId))["visibility"]).not.toBe("members_only");
+    expect(await readSiteSetting(handle.client, "cache.pending_tags")).toEqual(bulk);
+  });
+
   it("rejects a ULID slug on the take-down route", async () => {
     const admin = await seedOwner("admin");
     const headers = await coffeeHeaders(admin.userId);

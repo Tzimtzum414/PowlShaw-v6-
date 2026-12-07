@@ -9,6 +9,7 @@ import {
 } from "../../../../../../server/auth/session-store";
 import { privateJsonHeaders } from "../../../../../../server/http/private-response";
 import { getDatabase } from "../../../../../../server/db";
+import { schedulePendingTagDrain } from "../../../../../../server/cache/drain";
 import { publishWork } from "../../../../../../server/works/publish";
 
 function respond(
@@ -85,6 +86,7 @@ export async function POST(
       sessionExpiresAt,
     );
   }
+  schedulePendingTagDrain();
   return respond(
     {
       ok: true,

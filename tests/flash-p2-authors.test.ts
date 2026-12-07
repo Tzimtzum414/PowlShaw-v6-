@@ -783,12 +783,10 @@ describe("pen-name claims · approval and rejection", () => {
     expect(result.authorSlug).toBe("decision-author");
     expect(result.affectedUserIds).toEqual([claimant, loser]);
     expect(result.cacheTags).toEqual(
-      expect.arrayContaining([
-        "author:decision-author",
-        "author:winner-sibling",
-        "author:reviewer-profile",
-      ]),
+      expect.arrayContaining(["author:decision-author", "author:winner-sibling"]),
     );
+    // The reviewer's own pen name is not part of the claimant's public group.
+    expect(result.cacheTags).not.toContain("author:reviewer-profile");
     expect(result.cacheTags).not.toContain("author:winner-isolated");
 
     const authorRow = await db.client.execute({
@@ -973,6 +971,16 @@ describe("claim routes", () => {
     const admin = await seedUser(db.client, { username: "root", role: "admin" });
     const claimant = await seedUser(db.client, { username: "admin-claimant" });
     const author = await seedAuthor(db.client, { slug: "admin-route-author" });
+    await seedAuthor(db.client, {
+      slug: "admin-claimant-sibling",
+      claimedByUserId: claimant,
+      linkVisibility: "public_grouped",
+    });
+    await seedAuthor(db.client, {
+      slug: "admin-reviewer-profile",
+      claimedByUserId: admin,
+      linkVisibility: "public_grouped",
+    });
     const claim = await seedClaim(db.client, { userId: claimant, authorId: author });
     vi.mocked(getDatabase).mockResolvedValue(db);
 
@@ -1000,6 +1008,15 @@ describe("claim routes", () => {
       { params: Promise.resolve({ id: claim }) },
     );
     expect(approved.status).toBe(200);
-    expect(await approved.json()).toMatchObject({ authorSlug: "admin-route-author" });
+    const approvedBody = (await approved.json()) as {
+      authorSlug: string;
+      cacheTags: string[];
+    };
+    expect(approvedBody.authorSlug).toBe("admin-route-author");
+    expect(approvedBody.cacheTags).toEqual(
+      expect.arrayContaining(["author:admin-route-author", "author:admin-claimant-sibling"]),
+    );
+    // The reviewer's own public profile is not part of the claimant's group.
+    expect(approvedBody.cacheTags).not.toContain("author:admin-reviewer-profile");
   });
 });

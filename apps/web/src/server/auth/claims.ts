@@ -9,8 +9,9 @@
  */
 import { randomUUID } from "node:crypto";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
-import { submitPenNameClaimInputSchema, type AuthorRow } from "@powlshaw/contracts";
+import { submitPenNameClaimInputSchema, type AuthorRow, type CacheTag } from "@powlshaw/contracts";
 import { withWriteTransaction } from "./identity";
+import { mergePendingTagsInTransaction, type PendingTagsSnapshot } from "../cache/pending-tags.ts";
 import { enforceNamedAction } from "./rate-limit";
 
 type RowRecord = Record<string, unknown>;
@@ -54,7 +55,9 @@ export interface SubmitPenNameClaimSuccess {
 export interface ClaimDecisionSuccess {
   authorSlug: string;
   affectedUserIds: string[];
-  cacheTags: string[];
+  cacheTags: CacheTag[];
+  /** Generation snapshot committed with the ownership change, for confirmation. */
+  cacheSnapshot: PendingTagsSnapshot | null;
 }
 
 export interface OwnPenNameClaim {
@@ -357,23 +360,28 @@ export async function approvePenNameClaim(
       if (!affectedUserIds.includes(otherUserId)) affectedUserIds.push(otherUserId);
     }
 
+    // 03 §4 R2/R3: only the claiming account's own public_grouped profiles are
+    // aggregated partners. The reviewer's unrelated pen names must not leak into
+    // this tag set (otherwise an unrelated profile gets flushed on every claim).
     const related = await tx.execute({
       sql: `SELECT slug FROM authors
-             WHERE claimed_by_user_id IN (?, ?)
+             WHERE claimed_by_user_id = ?
                AND link_visibility = 'public_grouped'`,
-      args: [input.reviewerId, claim.userId],
+      args: [claim.userId],
     });
-    const cacheTags = new Set<string>([`author:${claim.authorSlug}`]);
+    const cacheTags = new Set<CacheTag>([`author:${claim.authorSlug}`]);
     for (const row of related.rows) {
       const slug = readString(row as RowRecord, "slug");
       if (slug.length > 0) cacheTags.add(`author:${slug}`);
     }
 
+    const merge = await mergePendingTagsInTransaction(tx, [...cacheTags], input.now);
     return {
       ok: true,
       authorSlug: claim.authorSlug,
       affectedUserIds,
       cacheTags: [...cacheTags],
+      cacheSnapshot: merge.snapshot,
     };
   });
 }
@@ -408,6 +416,7 @@ export async function rejectPenNameClaim(
       authorSlug: claim.authorSlug,
       affectedUserIds: [claim.userId],
       cacheTags: [],
+      cacheSnapshot: null,
     };
   });
 }

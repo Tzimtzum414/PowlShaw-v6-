@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "../apps/web/node_modules/fflate/esm/index.mjs";
 import {
   countWorkskinWords,
+  sanitizeCompiledCss,
   sanitizeWorkDocument,
   sanitizeWorkHtml,
   scopeWorkskinCss,
@@ -195,6 +196,121 @@ describe("P2 作品皮肤沙盒 · 禁止的选择器逃逸", () => {
     );
     expect(result.css).not.toContain("@font-face");
     expect(result.css).toContain("@supports");
+  });
+});
+
+describe("P2 作品皮肤沙盒 · 嵌套选择器拒绝", () => {
+  it("顶层 & 嵌套规则被整条剥离并告警", () => {
+    const result = compile("& .child{color:blue}");
+    expect(result.css).toBe("");
+    expect(result.css).not.toContain("&");
+    expect(hasCode(result.warnings, "css_selector_escape")).toBe(true);
+  });
+
+  it("条件容器内的 & 嵌套同样被拒绝且不泄漏 &", () => {
+    const result = compile("@supports (display:grid){& .child{color:blue}}");
+    expect(result.css).not.toContain("&");
+    expect(hasCode(result.warnings, "css_selector_escape")).toBe(true);
+  });
+
+  it("规则内条件容器中的 & 嵌套被拒绝", () => {
+    const result = compile(".wrap{@supports (display:grid){& .child{color:blue}}}");
+    expect(result.css).not.toContain("&");
+    expect(hasCode(result.warnings, "css_selector_escape")).toBe(true);
+  });
+
+  it("伪类内部的 & 嵌套同样被拒绝", () => {
+    const result = compile(":is(& .child){color:blue}");
+    expect(result.css).not.toContain("&");
+    expect(hasCode(result.warnings, "css_selector_escape")).toBe(true);
+  });
+
+  it("同级普通规则保留，只剥离含 & 的规则", () => {
+    const result = compile(".hero{color:red}& .child{color:blue}.card{color:green}");
+    expect(result.css).toContain(".work-skin-canvas .ws-hero{color:red}");
+    expect(result.css).toContain(".work-skin-canvas .ws-card{color:green}");
+    expect(result.css).not.toContain("&");
+    expect(hasCode(result.warnings, "css_selector_escape")).toBe(true);
+  });
+});
+
+describe("P2 作品皮肤沙盒 · 作者注释剥离", () => {
+  it("编译产物剥离行间、声明值与 at-rule 边界的作者注释", () => {
+    const result = compile(
+      "/* ARTIST_NOTE_LEAK_MARKER_STANDALONE 作者私密手记 */\n" +
+        ".hero{color:red;/* ARTIST_NOTE_LEAK_MARKER_DECL */background:blue;" +
+        "width:calc(1px /* ARTIST_NOTE_LEAK_MARKER_VALUE */ + 2px)}",
+    );
+    expect(result.css).not.toContain("ARTIST_NOTE_LEAK_MARKER");
+    expect(result.css).not.toContain("/*");
+    expect(result.css).toContain(".work-skin-canvas .ws-hero{color:red;background:blue");
+  });
+
+  it("keyframes 周围的注释被剥离且关键帧样式保留", () => {
+    const result = compile(
+      "@keyframes fade /* ARTIST_NOTE_LEAK_MARKER_AT */ {from/* ARTIST_NOTE_LEAK_MARKER_FRAME */{opacity:0}to{opacity:1}}",
+    );
+    expect(result.css).not.toContain("ARTIST_NOTE_LEAK_MARKER");
+    expect(result.css).toContain("@keyframes ws-w1-fade");
+    expect(result.css).toContain("from{opacity:0}");
+    expect(result.css).toContain("to{opacity:1}");
+  });
+
+  it("剥离嵌入选择器/声明值/自定义属性/at-rule 参数/keyframes 名内部的注释", () => {
+    const result = compile(
+      ".he/* ARTIST_NOTE_TOKEN_SELECTOR */ro{color:r/* ARTIST_NOTE_TOKEN_VALUE */ed;" +
+        "--note:aa/* ARTIST_NOTE_TOKEN_CUSTOM */bb}" +
+        "@supports (display:g/* ARTIST_NOTE_TOKEN_PARAMS */rid){.card{color:blue}}" +
+        "@keyframes fa/* ARTIST_NOTE_TOKEN_NAME */de{f/* ARTIST_NOTE_TOKEN_FRAME */rom{opacity:0}to{opacity:1}}",
+    );
+    expect(result.css).not.toContain("ARTIST_NOTE_TOKEN");
+    expect(result.css).not.toContain("/*");
+    expect(result.css).toContain("@supports");
+    expect(result.css).toContain("to{opacity:1}");
+  });
+
+  it("keyframes 帧规则中的 & 被剥离并告警", () => {
+    const result = compile("@keyframes fade{&{opacity:0}to{opacity:1}}");
+    expect(result.css).not.toContain("&");
+    expect(result.css).toContain("to{opacity:1}");
+    expect(hasCode(result.warnings, "css_selector_escape")).toBe(true);
+  });
+
+  it("content 字符串中的注释样式文本不被误删", () => {
+    const result = compile('.hero{content:"/* ARTIST_NOTE_LITERAL 这是正文内容 */"}');
+    expect(result.css).toContain('content:"/* ARTIST_NOTE_LITERAL 这是正文内容 */"');
+  });
+});
+
+describe("P2 作品皮肤沙盒 · 历史编译产物注释清洗", () => {
+  it("sanitizeCompiledCss 剥离旧产物中的作者注释并保留合法规则", () => {
+    const cleaned = sanitizeCompiledCss(
+      "/* ARTIST_NOTE_LEAK_MARKER_LEGACY */ .work-skin-canvas .ws-hero{color:red;/* ARTIST_NOTE_LEAK_MARKER_INLINE */background:blue}",
+    );
+    expect(cleaned).not.toContain("ARTIST_NOTE_LEAK_MARKER");
+    expect(cleaned).toContain(".work-skin-canvas .ws-hero");
+    expect(cleaned).toContain("color:red");
+    expect(cleaned).toContain("background:blue");
+  });
+
+  it("sanitizeCompiledCss 剥离 token 内部的作者注释", () => {
+    const cleaned = sanitizeCompiledCss(
+      ".work-skin-canvas .ws-hero{--note:aa/* ARTIST_NOTE_TOKEN_LEGACY */bb;color:r/* ARTIST_NOTE_TOKEN_LEGACY */ed}",
+    );
+    expect(cleaned).not.toContain("ARTIST_NOTE_TOKEN_LEGACY");
+    expect(cleaned).not.toContain("/*");
+    expect(cleaned).toContain(".work-skin-canvas .ws-hero");
+  });
+
+  it("sanitizeCompiledCss 不误删 content 字符串中的注释文本", () => {
+    const cleaned = sanitizeCompiledCss('.work-skin-canvas .ws-hero{content:"/* 不是注释 */"}');
+    expect(cleaned).toContain('content:"/* 不是注释 */"');
+  });
+
+  it("sanitizeCompiledCss 在解析失败时 fail-closed 返回空串", () => {
+    expect(sanitizeCompiledCss("/* ARTIST_NOTE_LEAK_MARKER unterminated")).toBe("");
+    expect(sanitizeCompiledCss(".work-skin-canvas .ws-hero{color:red")).toBe("");
+    expect(sanitizeCompiledCss(".a{color:red}}")).toBe("");
   });
 });
 
