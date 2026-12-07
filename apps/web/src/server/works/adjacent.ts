@@ -369,7 +369,13 @@ async function loadAudienceWorks(
 
 async function loadRandomWorkHref(client: LibsqlClient, work: WorkRow): Promise<string | null> {
   const result = await client.execute({
-    sql: "SELECT id, slug FROM works WHERE visibility = 'published' AND id <> ?",
+    sql: `SELECT w.id, w.slug
+            FROM works w
+           WHERE w.visibility = 'published' AND w.id <> ?
+             AND EXISTS (SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id)
+             AND NOT EXISTS (
+               SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.is_revealed <> 1
+             )`,
     args: [work.id],
   });
   const pool = result.rows

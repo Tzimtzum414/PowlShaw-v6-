@@ -1,23 +1,21 @@
-# Core：P1-V6 Sol 封板
+# Core：P2 Sol 防御回归通过，终审未封板
 
-- 分支 `feat/core`；返修基线 `c6dee89`，已验收代码 `e670daf281946885b8faa1b7228cdfdd16c9e532`。封板及交接见包含本页的提交；未推送、未部署。
-- 锁定红队基线 `b444aa25125bcddad8a123a3d4e41e08b76d1d57`：用例与夹具零差异，**32/32** 通过。`pnpm verify`：**24 文件 / 384 例**，5 个迁移、50 表、FTS5 正常、0 外键违规、完整性通过，Windows 无临时目录清理警告。`pnpm build` 无警告通过。
-- [连接工厂](../../packages/db/src/client.ts#L47-L60)区分本地 SQLite 与远程 Turso：本地保留原有配置顺序；远程不发送 Turso 拒绝的 WAL、`synchronous`、`busy_timeout`、`temp_store`，仍启用外键并严格读回 `1`，否则初始化失败。[独立回归](../../tests/p1-db-client.test.ts)覆盖两种远程 URL、外键失败及真实本地 SQLite WAL；没有改动锁定用例。
+- `feat/core`（Core 工作树）；Flash 基线 `34f90ea`。本页所在提交是本地返工交接，不是封板；未合并、未推送、未部署。请先由 `ds4.1flash` 按[返工单](./sol-rework-ticket.md)修正，再交 Sol 执行 `ff-review` 与 `ff-update`。
+- [独立 P2 用例](../../tests/sol-redteam/p2.redteam.test.ts)初锁 `6b2cb9c`；只修正并发夹具的类型兼容性，未改断言，以 `3a65c45c00765ee25db7864e0f18b7beb401e33d` 重新锁定。两次在未修业务基线上均为 13 通过、3 失败；点修后 16/16 通过，相对兼容锁定提交无测试或夹具差异。
+- `pnpm verify` 通过：33 个文件、840 条测试；临时库应用 5 个迁移，50 表、FTS5 正常、0 FK 违规、完整性正常。`pnpm build` 通过（Turbopack 16.4.6）。本地门禁不替代 13 平面端到端验收；不以此放行合并或部署。
 
-## 隔离云验收（不是生产放行）
+## Core 接口指针（不构成 UI 放行）
 
-| 项目 | 证据 |
+| 用途 | 接口 |
 | --- | --- |
-| Turso | 本轮只读核对隔离库：迁移账本含 `0000`–`0004`，按 V6 表名清单逐一核对 **50/50**（含 FTS5），没有缺表。`libsql://` 和 `https://` 均初始化成功，数据库、外键与分词健康项均 `ok`，`foreign_key_check` 均返回 0 违规。未在云端注入违规写入；故障回滚、原 V5 子引用保全及重跑证据来自[本地锁定回归](../../tests/sol-redteam/p1.redteam.test.ts#L169-L238)。 |
-| R2 私有媒体 | 操作者报告隔离 staging 签名 PUT `200`，搬运至 media 后，签名 GET 全量 `200`、`4096 B`、SHA-256 一致、`Accept-Ranges: bytes`；`bytes=100-599` 返回 `206`、`500 B`、`Content-Range: bytes 100-599/4096`。两种最终响应均为 `Cache-Control: private, no-store`。 |
-| 两日灾备 | 操作者报告日键 `20261207` 发布加密归档、CAS 与 Ed25519 分离签名；`20261208` 从空工作目录复用同一 CAS，零重复上传。以 backups 只读凭据拉取，由标准 `age` 配合[恢复脚本](../../apps/web/scripts/restore-verify.ts)恢复到空库、空媒体目录：50 表，0 FK，`mediaVerified: 1`，`ftsAvailable: true`。 |
-| 清理门闩 | 操作者报告隔离环境默认禁用；错误日键返回 `manifest_missing`、错误公钥返回 `manifest_signature_invalid`，均拒删。仅在隔离环境显式置 `CLEANUP_ENABLED=1` 后通过签名及备份校验（`ok: true`）。 |
+| 阅读和预览 | [loadWorkReadingView](../../apps/web/src/server/works/reading.ts#L431-L434) / [loadWorkPreview](../../apps/web/src/server/works/preview.ts#L47-L51)，按稳定 slug 返回 DTO 或 `null`；`GET /api/works/[slug]/preview`。阅读 CSS 边界待返工。 |
+| 私有阅读状态 | [loadPrivateWorkViewerState](../../apps/web/src/server/works/viewer-state.ts#L117-L145)，`GET /api/private/work-state/[slug]`，私有、不缓存；气泡数组目前为空。公开页不得把此结果或会话混入缓存。 |
+| 公开笔名与认领 | [loadAuthorProfile](../../apps/web/src/server/auth/author-profile.ts#L218-L221) 以 slug 读取公开 DTO；`GET /api/private/author-ownership/[slug]` 仅按需查私有所有权，`GET/POST /api/desk/claims`、`POST /api/admin/claims/[id]`。认领缓存失效仍待返工。 |
+| 编辑、发布与撤回 | [saveWorkDraft](../../apps/web/src/server/works/drafts.ts#L199)、[publishWork](../../apps/web/src/server/works/publish.ts#L698-L701)；`POST /api/desk/works/[id]/{draft,publish,withdraw}`。D22 管理路径 `POST /api/admin/works/[slug]/take-down`，待返工完结才可放行。 |
+| 标记及评论 | `POST /api/works/[slug]/{mark,comments}`、`DELETE /api/works/[slug]/comments/[commentId]`；提交身份与私有状态必须经服务端鉴权。 |
+| 会话与管理 | `POST /api/auth/{login,register,logout,change-password,reset-password}`；`POST /api/admin/invites`、`POST /api/admin/users/[id]/{status,reset-code}`。 |
 
-**生产 `CLEANUP_ENABLED` 保持未启用。** 本轮未访问生产、未执行生产迁移或清理。定时[备份工作流](../../.github/workflows/disaster-backup.yml)不触发清理；仅配置 `CLEANUP_SECRET` 不会启用[清理入口](../../apps/web/src/app/api/internal/cleanup-expired/route.ts)。
+## 数据状态
 
-## UI 联调指针
-
-- 数据库：[50 表分域导出](../../packages/db/src/schema/index.ts)及[迁移](../../packages/db/src/migrate.ts)仅供服务端。只读核对本地 [local.db](../../.local-data/local.db)：50 表（含 FTS5）、0 FK 违规、1 行 `works`、0 行 `media_assets`；不是云演练数据。P1 不交付 UI 专用 `queries/actions` 签名；UI 不直接读库或跑迁移。
-- 媒体：`GET /api/media/prologue/audio`、`GET /api/media/works/[workRef]/[file]`（`workRef` 为稳定 slug）、`GET /api/private/media/books/[bookId]/[file]`（按章节索引和阅读进度授权）、`GET /api/private/media/drawer/[userId]/[file]`。D73 `/api/media/lore` 及子路由返回 `404`，无 handler。
-- 编务：`POST /api/desk/uploads/presign`、`POST /api/desk/uploads/commit`、`GET /api/desk/uploads/[jobId]`。`reading_book` 只接受 EPUB，`targetEntityId` 为 `reading_books.id`；历史整本原包已标记退役，不会自动拆章，需重传。
-- 运维：`GET /api/health`、`POST /api/internal/cleanup-expired`、`POST /api/internal/revalidate`、`GET|PUT /api/internal/local-r2/[bucket]/[...key]`，均非 UI 业务入口。
+- [Schema](../../packages/db/src/schema/index.ts)与[迁移入口](../../packages/db/src/migrate.ts)无本轮改动；P2 消费身份、笔名认领、作品/章节/署名/修订、标记和评论表，UI 不直接读库。D73 不接休眠表，也不建 `/api/media/lore/*`。
+- 本轮只读查看 Core [local.db](../../.local-data/local.db)：4096 字节、0 表，`works` 与 `media_assets` 不存在；未迁移或播种。门禁的 50 表来自独立临时库。P1 隔离云验收保存在 Git 历史 `34f90ea:docs/handoff/state-core.md`，不是本轮 P2 证据；未接触生产。

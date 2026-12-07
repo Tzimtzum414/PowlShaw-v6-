@@ -191,9 +191,17 @@ const rewriteSelector = (
   warn: (code: string, message: string) => void,
 ): string | null => {
   let blocked = false;
+  let alreadyScoped = false;
   let processor: ReturnType<typeof selectorParser>;
   try {
     processor = selectorParser((root) => {
+      const [first, relation] = root.first?.nodes ?? [];
+      // Accept a pre-scoped selector only when it starts by going *inside* the canvas.
+      alreadyScoped =
+        first?.type === "class" &&
+        first.value === WORKSKIN_SCOPE_CLASS &&
+        relation?.type === "combinator" &&
+        ["", ">"].includes(relation.value.trim());
       root.walkPseudos((pseudo) => {
         const name = pseudo.value.replace(/^:+/, "").toLowerCase();
         if (name === "root") {
@@ -248,12 +256,6 @@ const rewriteSelector = (
     const output = processor.processSync(selector);
     if (blocked) return null;
     const scopeSelector = `.${WORKSKIN_SCOPE_CLASS}`;
-    // Only a *descendant* starting with the canvas class is already scoped.
-    // `.work-skin-canvas.work-skin-canvas`, `.work-skin-canvas:hover` and
-    // `:is(.work-skin-canvas)` all target the canvas itself (system UI), so they
-    // must be prefixed and thereby neutralised.
-    const alreadyScoped =
-      output.startsWith(scopeSelector) && /^[\s>+~]/.test(output.slice(scopeSelector.length));
     return alreadyScoped ? output : `${scopeSelector} ${output}`;
   } catch {
     return null;
@@ -492,14 +494,28 @@ const processRules = (
   warnings: CssSandboxWarningDto[],
 ): void => {
   root.walkRules((rule) => {
+    const position = nodePosition(rule);
     let ancestor = rule.parent;
     while (ancestor) {
+      if (ancestor.type === "rule") {
+        // Native nesting requires resolving against the parent selector before
+        // validating scope. Keep the validated parent, but drop the nested rule.
+        warnings.push(
+          makeWarning(
+            "css_selector_escape",
+            "stripped",
+            "作品样式暂不支持嵌套选择器",
+            position.line,
+            position.column,
+          ),
+        );
+        rule.remove();
+        return;
+      }
       if (ancestor.type === "atrule" && ancestor.name.toLowerCase() === "keyframes") return;
-      if (ancestor.type === "rule") return;
       if (ancestor.type === "root") break;
       ancestor = ancestor.parent;
     }
-    const position = nodePosition(rule);
     const rewritten: string[] = [];
     for (const selector of rule.selectors) {
       const next = rewriteSelector(selector, options.workSlug, (code, message) => {

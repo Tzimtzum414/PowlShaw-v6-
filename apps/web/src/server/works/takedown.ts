@@ -4,16 +4,17 @@
  * One write transaction downgrades every surface that can leak a taken-down
  * work: the work and its chapters, search documents that reference it, salon
  * quote snippets, guest-visible askbox Q&A, plus the literary-clock exclusion
- * list in `site_settings`. Cache invalidation happens after commit so a failed
- * cache write can never roll back the safety-critical takedown.
+ * list in `site_settings`. Cache invalidation intent commits with the visibility
+ * changes. Only after commit does Next expire the corresponding cache tags.
  *
  * The operation is idempotent: the work id is appended to
  * `clock.excluded_work_ids` only when absent, so a second call leaves the list
  * unchanged while still re-asserting the members-only visibility.
  */
-import { type CacheTag } from "@powlshaw/contracts";
+import { isCacheTag, type CacheTag } from "@powlshaw/contracts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
+import { MAX_PENDING_TAGS, PENDING_TAGS_KEY } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
   readNumber,
@@ -23,12 +24,7 @@ import {
   type WorksWriteFailure,
 } from "./drafts.ts";
 import { isUlidLike } from "./ids.ts";
-import {
-  buildWorkWriteTags,
-  queueWorkWriteTags,
-  revalidateWorkTags,
-  type WorkWriteCacheEvent,
-} from "./write-cache.ts";
+import { buildWorkWriteTags, revalidateWorkTags, type WorkWriteCacheEvent } from "./write-cache.ts";
 
 const CLOCK_EXCLUDED_KEY = "clock.excluded_work_ids";
 const CLOCK_EXCLUDED_MAX = 200;
@@ -183,6 +179,30 @@ async function appendClockExclusion(
   });
 }
 
+// Use the existing write transaction instead of the best-effort post-commit queue.
+async function persistTakedownTags(tx: Executor, tags: readonly CacheTag[], nowIso: string) {
+  const result = await tx.execute({
+    sql: "SELECT value_json FROM site_settings WHERE key = ? LIMIT 1",
+    args: [PENDING_TAGS_KEY],
+  });
+  const raw = result.rows[0]?.["value_json"];
+  const pending: unknown = typeof raw === "string" ? JSON.parse(raw) : [];
+  const valid = Array.isArray(pending)
+    ? pending.filter((tag): tag is CacheTag => typeof tag === "string" && isCacheTag(tag))
+    : [];
+  const merged = [...new Set([...valid, ...tags])];
+  if (merged.length > MAX_PENDING_TAGS) {
+    // Dropping either old or new invalidations would leave stale public content.
+    throw new Error("Takedown cache invalidation queue is full");
+  }
+  await tx.execute({
+    sql: `INSERT INTO site_settings (key, value_json, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [PENDING_TAGS_KEY, JSON.stringify(merged), nowIso],
+  });
+}
+
 export async function takeDownWork(
   client: LibsqlClient,
   params: TakeDownWorkParams,
@@ -190,22 +210,8 @@ export async function takeDownWork(
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
   if (isUlidLike(params.workSlug)) return worksWriteFailure("invalid_input", 400);
-  if (!(await isAdmin(client, params.actorId))) return worksWriteFailure("forbidden", 403);
-
-  const initial = await loadWorkBySlug(client, params.workSlug);
-  if (initial === null) return worksWriteFailure("not_found", 404);
-  const authorSlugs = await client
-    .execute({
-      sql: `SELECT a.slug
-              FROM work_authors wa
-              JOIN authors a ON a.id = wa.author_id
-             WHERE wa.work_id = ?
-             ORDER BY wa.sort_order ASC, wa.id ASC`,
-      args: [initial.id],
-    })
-    .then((result) => result.rows.map((row) => readString(row["slug"])));
-
   const outcome = await withWriteTransaction(client, async (tx) => {
+    if (!(await isAdmin(tx, params.actorId))) return worksWriteFailure("forbidden", 403);
     const current = await loadWorkBySlug(tx, params.workSlug);
     if (current === null) return worksWriteFailure("not_found", 404);
 
@@ -253,6 +259,19 @@ export async function takeDownWork(
     await appendClockExclusion(tx, params.actorId, current.id, nowIso);
 
     const events = await loadEvents(tx, current.id);
+    const authors = await tx.execute({
+      sql: `SELECT a.slug FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+             WHERE wa.work_id = ? ORDER BY wa.sort_order ASC, wa.id ASC`,
+      args: [current.id],
+    });
+    const tags = buildWorkWriteTags({
+      workSlug: current.slug,
+      authorSlugs: authors.rows.map((row) => readString(row["slug"])),
+      events,
+      includeEventsIndex: true,
+      includeSalon: true,
+    });
+    await persistTakedownTags(tx, tags, nowIso);
     return {
       ok: true as const,
       workId: current.id,
@@ -265,37 +284,9 @@ export async function takeDownWork(
         salonPosts: salonPosts.rowsAffected,
         askboxItems: askboxItems.rowsAffected,
       },
-      events,
+      cacheTags: tags,
     };
   });
-  if (!outcome.ok) return outcome;
-
-  const tags = buildWorkWriteTags({
-    workSlug: outcome.workSlug,
-    authorSlugs,
-    events: outcome.events,
-    includeEventsIndex: true,
-    includeSalon: true,
-  });
-  const queued = await queueWorkWriteTags(
-    client,
-    {
-      workSlug: outcome.workSlug,
-      authorSlugs,
-      events: outcome.events,
-      includeEventsIndex: true,
-      includeSalon: true,
-    },
-    now,
-  );
-  await revalidateWorkTags(queued.length > 0 ? queued : tags);
-  return {
-    ok: true,
-    workId: outcome.workId,
-    workSlug: outcome.workSlug,
-    version: outcome.version,
-    excluded: true,
-    affected: outcome.affected,
-    cacheTags: queued.length > 0 ? queued : tags,
-  };
+  if (outcome.ok) await revalidateWorkTags(outcome.cacheTags);
+  return outcome;
 }
