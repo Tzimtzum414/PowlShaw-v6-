@@ -13,18 +13,13 @@ import { createElement } from "react";
 
 import { ImageResponse } from "next/og";
 
+import { fontGlyphCoverage } from "./og-font-coverage.ts";
 import { OG_HEIGHT, OG_WIDTH, type OgModel } from "./og.ts";
 
 export const OG_FONT_FAMILY = "PowlshawOgDisplay";
 
 const FONT_ENV = "POWLSHAW_OG_FONT_PATH";
-const FONT_RELATIVE_PATH = ["public", "fonts", "og-display-subset.ttf"] as const;
-const FONT_CANDIDATES = [
-  `${"apps/web"}/${FONT_RELATIVE_PATH.join("/")}`,
-  FONT_RELATIVE_PATH.join("/"),
-] as const;
-
-/** Keeps satori (and the PNG encoder) away from astral/unsupported glyphs. */
+/** Legacy BMP-only text filter. The renderer uses the actual font cmap instead. */
 export function stripUnsupportedGlyphs(text: string): string {
   let result = "";
   for (const char of text) {
@@ -54,9 +49,11 @@ export function loadDisplayFont(): Buffer | null {
   const candidates: string[] = [];
   const fromEnv = process.env[FONT_ENV];
   if (typeof fromEnv === "string" && fromEnv.length > 0) candidates.push(fromEnv);
-  for (const relative of FONT_CANDIDATES) {
-    candidates.push(join(process.cwd(), relative));
-  }
+  // Literal paths let Turbopack trace the font without scanning the whole tree.
+  candidates.push(
+    join(process.cwd(), "public/fonts/og-display-subset.ttf"),
+    join(process.cwd(), "apps/web/public/fonts/og-display-subset.ttf"),
+  );
   for (const candidate of candidates) {
     const buffer = readFont(candidate);
     if (buffer !== null) {
@@ -72,7 +69,7 @@ export function resetOgFontCacheForTests(): void {
   fontCache = undefined;
 }
 
-function seal(fontFamily: string): ReturnType<typeof createElement> {
+function seal(text: string, fontFamily: string): ReturnType<typeof createElement> {
   return createElement(
     "div",
     {
@@ -92,7 +89,7 @@ function seal(fontFamily: string): ReturnType<typeof createElement> {
         fontFamily,
       },
     },
-    "破",
+    text,
   );
 }
 
@@ -203,7 +200,7 @@ function sheet(model: OgModel, fontFamily: string): ReturnType<typeof createElem
       createElement("span", { style: { marginLeft: 16, fontFamily } }, model.eyebrowCjk),
     ),
     body(model, fontFamily),
-    seal(fontFamily),
+    seal(model.sealText, fontFamily),
   );
 }
 
@@ -226,30 +223,40 @@ async function toPng(
   return new Uint8Array(await response.arrayBuffer());
 }
 
-/**
- * Renders `model` to PNG bytes. Any satori failure (rare CJK, missing font) is
- * retried once with the title reduced to BMP characters, then with the generic
- * sheet. Callers catch the final failure and send `OG_FALLBACK_PNG`.
- */
+// Format controls and variation selectors are not standalone glyphs. Avoid
+// requesting emoji/IVS variants from the renderer's external fallback loader.
+const NON_RENDERING_CODE_POINT = /[\p{Cc}\p{Cf}\p{Cs}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+
+/** Keep covered rare characters and replace unsupported ones before ImageResponse. */
 export async function renderOgPng(model: OgModel, fontData: Buffer | null): Promise<Uint8Array> {
   const font = fontData ?? loadDisplayFont();
-  if (font === null) {
-    return renderGenericSheet(model.background, model.ink);
-  }
-  try {
-    return await toPng(sheet(model, OG_FONT_FAMILY), font);
-  } catch {
-    const retried = {
-      ...model,
-      title: model.title === null ? null : stripUnsupportedGlyphs(model.title),
-      subtitle: model.subtitle === null ? null : stripUnsupportedGlyphs(model.subtitle),
-      quotes: false,
-    };
-    try {
-      return await toPng(sheet(retried, OG_FONT_FAMILY), font);
-    } catch {
-      return renderGenericSheet(model.background, model.ink);
+  const hasGlyph = font === null ? null : fontGlyphCoverage(font);
+  if (font === null || hasGlyph === null) return renderGenericSheet(model.background, model.ink);
+
+  const replacement = ["□", "�", "?"].find((char) => hasGlyph(char.codePointAt(0)!)) ?? "";
+  const prepareText = (text: string): string => {
+    let result = "";
+    for (const char of text.normalize("NFC")) {
+      if (NON_RENDERING_CODE_POINT.test(char)) continue;
+      result += hasGlyph(char.codePointAt(0)!) ? char : replacement;
     }
+    return result;
+  };
+  const renderableModel: OgModel = {
+    ...model,
+    eyebrowLatin: prepareText(model.eyebrowLatin),
+    eyebrowCjk: prepareText(model.eyebrowCjk),
+    title: model.title === null ? null : prepareText(model.title) || null,
+    subtitle: model.subtitle === null ? null : prepareText(model.subtitle) || null,
+    footerLeft: prepareText(model.footerLeft),
+    footerRight: prepareText(model.footerRight),
+    sealText: prepareText(model.sealText),
+    quotes: model.quotes && hasGlyph(0x201c) && hasGlyph(0x201d),
+  };
+  try {
+    return await toPng(sheet(renderableModel, OG_FONT_FAMILY), font);
+  } catch {
+    return renderGenericSheet(model.background, model.ink);
   }
 }
 

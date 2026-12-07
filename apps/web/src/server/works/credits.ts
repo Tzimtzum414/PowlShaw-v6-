@@ -2,6 +2,12 @@ import type { AuthorRow, WorkAuthorRow } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
 
+/** Pair with a revealed-credit predicate; the outer works alias must be `w`. */
+export const ALL_WORK_CREDITS_REVEALED_SQL = `NOT EXISTS (
+  SELECT 1 FROM work_authors pending_credit
+   WHERE pending_credit.work_id = w.id AND pending_credit.is_revealed <> 1
+)`;
+
 export interface WorkCredit {
   readonly credit: WorkAuthorRow;
   readonly author: AuthorRow;

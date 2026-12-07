@@ -12,7 +12,7 @@ import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { getDatabase } from "../db/index.ts";
 import { resolveSiteOrigin } from "./sitemap.ts";
 import { plainText, readNullableString, readString, toWorkRow } from "../works/adjacent.ts";
-import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
+import { ALL_WORK_CREDITS_REVEALED_SQL, loadWorkCreditsByWorkIds } from "../works/credits.ts";
 
 export const FEED_ITEM_LIMIT = 30;
 export const FEED_EXCERPT_CHARS = 120;
@@ -252,6 +252,7 @@ export async function loadAuthorFeed(
             JOIN work_authors wa ON wa.work_id = w.id
            WHERE wa.author_id = ?
              AND wa.is_revealed = 1
+             AND ${ALL_WORK_CREDITS_REVEALED_SQL}
              AND w.visibility = 'published'
            ORDER BY (w.initial_published_at IS NULL) ASC,
                     w.initial_published_at DESC,

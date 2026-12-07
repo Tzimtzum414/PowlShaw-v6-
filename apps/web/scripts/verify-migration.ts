@@ -5,10 +5,10 @@
  * Usage (repository root):
  *   node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts [--bundle <dir>] [--json]
  *
- * The script is read-only and safe to run against a production Turso replica:
- * it compares the bundle manifest against the database, checks every P3
- * acceptance invariant, and exits non-zero with a machine-readable report when
- * any check fails. It never repairs or deletes rows.
+ * Run against a fresh, isolated P3 works import and its media store. This checks
+ * import-time invariants, so later edits, publication changes or extra rows may
+ * invalidate the report. The script never repairs or deletes rows and exits
+ * non-zero when a check fails.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
@@ -310,7 +310,12 @@ async function scanPiiInDatabase(client: LibsqlClient): Promise<Check> {
     },
     {
       name: "salon_posts",
-      sql: "SELECT COALESCE(title, '') || ' ' || body_markdown || ' ' || body_html AS body FROM salon_posts",
+      sql: `SELECT display_name || ' ' || COALESCE(title, '') || ' ' || body_markdown || ' ' || body_html AS body
+              FROM salon_posts`,
+    },
+    {
+      name: "events",
+      sql: "SELECT title || ' ' || manifesto_markdown AS body FROM events",
     },
   ];
   const hits: string[] = [];
@@ -435,15 +440,15 @@ async function checkDormantTables(client: LibsqlClient): Promise<Check> {
   const tables = [
     "lore_universes",
     "lore_entries",
-    "lore_entry_revisions",
-    "lore_entry_links",
+    "lore_revisions",
+    "work_lore_links",
     "event_participations",
     "rule_snapshots",
     "event_match_groups",
     "event_match_votes",
   ] as const;
   const counts: string[] = [];
-  const absent: string[] = [];
+  let ok = true;
   for (const table of tables) {
     const exists = await countWhere(
       client,
@@ -451,20 +456,15 @@ async function checkDormantTables(client: LibsqlClient): Promise<Check> {
       [table],
     );
     if (exists === 0) {
-      absent.push(table);
+      ok = false;
+      counts.push(`${table}=missing`);
       continue;
     }
     const count = await countWhere(client, `SELECT COUNT(*) AS count FROM ${table}`);
-    if (count !== 0) counts.push(`${table}=${count}`);
+    if (count !== 0) ok = false;
+    counts.push(`${table}=${count}`);
   }
-  return {
-    name: "dormant_tables_untouched",
-    ok: counts.length === 0,
-    detail:
-      counts.length === 0
-        ? `D73 tables are empty (absent: ${absent.length === 0 ? "none" : absent.join(", ")})`
-        : counts.join(", "),
-  };
+  return { name: "dormant_tables_untouched", ok, detail: counts.join(", ") };
 }
 
 export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrationResult> {

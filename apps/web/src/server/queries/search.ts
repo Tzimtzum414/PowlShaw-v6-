@@ -32,6 +32,7 @@ import {
   sentenceBigramTokens,
   splitSentences,
 } from "../../lib/server/search-segmenter.ts";
+import { ALL_WORK_CREDITS_REVEALED_SQL } from "../works/credits.ts";
 
 export const SEARCH_HITS_PER_GROUP = 8;
 
@@ -364,7 +365,8 @@ async function searchWorksGroup(
                  (SELECT group_concat(a.display_name, '、')
                     FROM work_authors wa
                     JOIN authors a ON a.id = wa.author_id
-                   WHERE wa.work_id = w.id AND wa.is_revealed = 1) AS byline
+                   WHERE wa.work_id = w.id AND wa.is_revealed = 1
+                      AND ${ALL_WORK_CREDITS_REVEALED_SQL}) AS byline
             FROM ${DOCUMENT_SOURCE}
             LEFT JOIN work_chapters wc
               ON sd.doc_type = 'work_chapter' AND wc.id = sd.entity_id
@@ -423,6 +425,7 @@ async function searchAuthorsGroup(
                     WHERE wa.author_id = a.id
                       AND wa.is_revealed = 1
                       AND w.visibility = 'published'
+                      AND ${ALL_WORK_CREDITS_REVEALED_SQL}
                  )
            ORDER BY a.display_name COLLATE NOCASE ASC, a.slug ASC
            LIMIT ?`,
@@ -463,6 +466,10 @@ async function searchReviewsGroup(
              AND (e.review_deadline_at IS NULL OR e.review_deadline_at > ?))
        )`;
   const baseArgs: SqlArg[] = staff ? [] : [nowIso];
+  const workScope =
+    actor === null ? "w.visibility = 'published'" : "w.visibility IN ('published', 'members_only')";
+  // The submission owns the relation. A stale public index cannot authorize a
+  // reviewed work or associate the excerpt with a different work.
   const rows = await runDocumentGroup(
     client,
     raw,
@@ -471,13 +478,18 @@ async function searchReviewsGroup(
     (match) => ({
       sql: `SELECT sd.entity_id, sd.plain_excerpt_text, sd.is_spoiler_zone,
                  r.judge_display_name, e.slug AS event_slug,
-                 w.slug AS work_slug, w.title AS work_title
+                 w.title AS work_title
             FROM ${DOCUMENT_SOURCE}
             JOIN reviews r ON r.id = sd.entity_id AND r.deleted_at IS NULL
             JOIN events e ON e.id = r.event_id
-            LEFT JOIN works w ON w.id = sd.related_work_id
+            LEFT JOIN event_submissions es ON es.id = r.submission_id AND es.event_id = r.event_id
+            LEFT JOIN works w ON w.id = es.work_id
            WHERE sd.doc_type = 'review'
              AND ${documentVisibilityClause(actor)}
+             AND (
+               (r.submission_id IS NULL AND sd.related_work_id IS NULL)
+               OR (${workScope} AND (sd.related_work_id IS NULL OR sd.related_work_id = w.id))
+             )
              AND ${blindClause}
              AND ${match.sql}
            ORDER BY r.created_at DESC, r.id ASC

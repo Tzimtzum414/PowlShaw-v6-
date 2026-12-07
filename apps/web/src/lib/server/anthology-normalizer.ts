@@ -12,8 +12,8 @@
  *   120 个码点确定性切分，防止打印分页溢出；
  * - `stage_script` / `pdf_spread` / `parallel_columns` 等版式统一收敛为 `classic_book`
  *   流式正文；`long_gallery` 为纯文字合订本，直接丢弃插图与图注外壳；
- * - 署名只做「已揭面 / 未揭面」二值判定：`bylineRevealed === false` 一律输出
- *   `佚名`，本模块不接触、也无法拼出用户账号名或评议人身份。
+ * - 未揭面时丢弃姓名，只接受从一致署名行投影、格式有效的阶段码；无效值回落
+ *   `佚名`，本模块不接触用户账号名或评议人身份。
  */
 
 import type { AnthologyExportWorkDto } from "@powlshaw/contracts";
@@ -60,6 +60,8 @@ export interface NormalizeAnthologyWorkInput {
   readonly initialPublishedAt: string | null;
   readonly visibility: string;
   readonly bylineRevealed: boolean;
+  /** 来自服务端一致署名行，而非建书篮或正文提供的自由文本。 */
+  readonly stageAliasCode?: string | null;
 }
 
 /** 合订本排版流：诗笺归一化或经典书页流。 */
@@ -107,7 +109,7 @@ export function normalizeAnthologyWork(input: NormalizeAnthologyWorkInput): Anth
   return {
     slug: input.slug,
     title: typeof input.title === "string" ? input.title.trim() : "",
-    bylineText: resolveBylineText(input.bylineText, input.bylineRevealed),
+    bylineText: resolveBylineText(input),
     normalizedHorizontalHtml: html,
     sidenotes: [],
     wordCount: normalizeWordCount(input.wordCount),
@@ -115,10 +117,17 @@ export function normalizeAnthologyWork(input: NormalizeAnthologyWorkInput): Anth
   };
 }
 
-/** 未揭面时绝不放行传入的名字/账号/阶段码，只留「佚名」。 */
-function resolveBylineText(bylineText: string, bylineRevealed: boolean): string {
-  if (bylineRevealed !== true) return ANTHOLOGY_ANONYMOUS_BYLINE;
-  const text = typeof bylineText === "string" ? bylineText.trim() : "";
+// A stage label and its four-character random suffix, e.g. #W26-7K3M or #R1-G1-7K3M.
+const STAGE_ALIAS_PATTERN = /^#[A-Z][A-Z0-9]{0,7}(?:-[A-Z][A-Z0-9]{0,7}){0,2}-[A-Z0-9]{4}$/u;
+
+function resolveBylineText(input: NormalizeAnthologyWorkInput): string {
+  if (input.bylineRevealed !== true) {
+    const code = input.stageAliasCode;
+    return typeof code === "string" && STAGE_ALIAS_PATTERN.test(code)
+      ? code
+      : ANTHOLOGY_ANONYMOUS_BYLINE;
+  }
+  const text = typeof input.bylineText === "string" ? input.bylineText.trim() : "";
   return text.length > 0 ? text : ANTHOLOGY_ANONYMOUS_BYLINE;
 }
 

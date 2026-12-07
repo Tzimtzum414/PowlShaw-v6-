@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
 
 import { getDatabase } from "../../../server/db";
 import { resolveActor } from "../../../server/auth/session";
-import { privateJson } from "../../../server/http/private-response";
+import { PRIVATE_VARY, privateJson } from "../../../server/http/private-response";
 import { searchMyBubbles, searchPublicGroups } from "../../../server/queries/search";
 import { parseSearchFilter } from "../../../server/queries/search-directory";
 
@@ -38,6 +38,7 @@ export async function GET(request: Request): Promise<Response> {
 
   if (actor !== null) return privateJson(body);
   return NextResponse.json(body, {
-    headers: { "Cache-Control": SEARCH_CACHE_CONTROL_PUBLIC },
+    // This URL also serves a private member response. Partition the public variant by cookie.
+    headers: { "Cache-Control": SEARCH_CACHE_CONTROL_PUBLIC, Vary: PRIVATE_VARY },
   });
 }

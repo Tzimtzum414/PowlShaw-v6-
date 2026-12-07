@@ -5,9 +5,8 @@
  * - 仅 `works.visibility = 'published'` 进入合订本，草稿 / 待审 / 封存 / 会员稿
  *   与不存在的 slug 一并进入 `skippedSlugs`（按请求顺序）；
  * - 去重保序、上限 50 篇，超出部分同样记入 `skippedSlugs`；
- * - 署名只读 `authors.display_name`：全部 credit `is_revealed = 1` 才显示真名，
- *   任一未揭面 / 无 credit 一律「佚名」，查询不 JOIN `users`，从数据源上杜绝
- *   账号名与评议人身份进入合订本；
+ * - 全部 credit 揭面才显示笔名；全员隐名且阶段码一致时仅印阶段码，其余用
+ *   「佚名」。查询不 JOIN `users`，从数据源上隔离账号名与评议人身份；
  * - 内容归一化全部委托 `lib/server/anthology-normalizer.ts`（纯函数）。
  */
 
@@ -41,10 +40,11 @@ interface CreditRow {
   readonly display_name: string;
 }
 
-/** 归一化后的署名与是否揭面。 */
+/** 公开署名与服务端阶段码单独传递，防止把笔名当作阶段码。 */
 export interface AnthologyCreditResolution {
   readonly bylineText: string;
   readonly revealed: boolean;
+  readonly stageAliasCode?: string | null;
 }
 
 const readString = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -74,14 +74,19 @@ export function normalizeAnthologySlugs(slugs: readonly string[]): string[] {
   return result;
 }
 
-/**
- * credit → 合订本署名。未揭面（含隔离马甲与阶段码）一律「佚名」，
- * 已揭面按 `sort_order` 用「、」连接。绝不返回账号名。
- */
+/** 已揭面按 `sort_order` 用「、」连接；未揭面只交付作品级一致的阶段码。 */
 export function resolveAnthologyCredit(credits: readonly CreditRow[]): AnthologyCreditResolution {
   if (credits.length === 0) return { bylineText: ANTHOLOGY_ANONYMOUS_BYLINE, revealed: false };
-  if (credits.some((credit) => readInteger(credit.is_revealed) !== 1)) {
-    return { bylineText: ANTHOLOGY_ANONYMOUS_BYLINE, revealed: false };
+  if (credits.some((credit) => credit.is_revealed !== 1)) {
+    const code = credits[0]?.stage_alias_code ?? null;
+    const consistent = credits.every(
+      (credit) => credit.is_revealed === 0 && credit.stage_alias_code === code,
+    );
+    return {
+      bylineText: ANTHOLOGY_ANONYMOUS_BYLINE,
+      revealed: false,
+      stageAliasCode: consistent ? code : null,
+    };
   }
   const ordered = [...credits].sort((left, right) => left.sort_order - right.sort_order);
   const names = ordered
@@ -164,7 +169,7 @@ export async function loadAnthologyBundle(
     const creditResult = await client.execute({
       sql: `SELECT wa.work_id AS work_id, wa.sort_order AS sort_order,
                    wa.stage_alias_code AS stage_alias_code, wa.is_revealed AS is_revealed,
-                   a.display_name AS display_name
+                   CASE WHEN wa.is_revealed = 1 THEN a.display_name ELSE '' END AS display_name
               FROM work_authors wa
               JOIN authors a ON a.id = wa.author_id
              WHERE wa.work_id IN (${creditPlaceholders})
@@ -204,6 +209,7 @@ export async function loadAnthologyBundle(
       initialPublishedAt: readNullableString(work.initial_published_at),
       visibility: "published",
       bylineRevealed: credit.revealed,
+      stageAliasCode: credit.stageAliasCode ?? null,
     });
     works.push({
       ...normalized,
