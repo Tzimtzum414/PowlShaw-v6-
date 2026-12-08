@@ -1,23 +1,41 @@
-# Core：P1-V6 Sol 封板
+# Core：P2 定向收束，未封板
 
-- 分支 `feat/core`；返修基线 `c6dee89`，已验收代码 `e670daf281946885b8faa1b7228cdfdd16c9e532`。封板及交接见包含本页的提交；未推送、未部署。
-- 锁定红队基线 `b444aa25125bcddad8a123a3d4e41e08b76d1d57`：用例与夹具零差异，**32/32** 通过。`pnpm verify`：**24 文件 / 384 例**，5 个迁移、50 表、FTS5 正常、0 外键违规、完整性通过，Windows 无临时目录清理警告。`pnpm build` 无警告通过。
-- [连接工厂](../../packages/db/src/client.ts#L47-L60)区分本地 SQLite 与远程 Turso：本地保留原有配置顺序；远程不发送 Turso 拒绝的 WAL、`synchronous`、`busy_timeout`、`temp_store`，仍启用外键并严格读回 `1`，否则初始化失败。[独立回归](../../tests/p1-db-client.test.ts)覆盖两种远程 URL、外键失败及真实本地 SQLite WAL；没有改动锁定用例。
+- `feat/core`：本轮从 `c87b492` 开始。前次 P2 返修 `9434f49c2e80bdd134fac8f722420492e73a0897`、D22 `f2e2a8ef9c3213236c45a1c5adbea6028484c632`、D75 `86d3ba1255d413f5e0c1613d792c1aa58e13c788` 均保留。
+- 独立锁 `64cae750510dafe565c12155fe963f0ae3296f69`：[16 条本地防御回归](../../tests/sol-redteam/p2.defensive.test.ts)修前 12 过／4 红，修后全绿；新锁及 [历史 P2 用例](../../tests/sol-redteam/p2.redteam.test.ts)／夹具相对各自锁（历史 `3a65c45c00765ee25db7864e0f18b7beb401e33d`）均零差异。并行的 P3 锁 `e97b40e` 仅新增 P3 用例／夹具。
+- P2 点修留在工作树：限制严格隔离合署在未全揭面时进入主页；D22 把已转成员可见的作品评议移出公开评议专栏并登记受影响的评议者／阅读者笔名标签；卷内邻篇拒绝非标准 slug。接口签名、表、冻结契约与 UI 不变。
+- P2 定向 144／144；按 P2 锁时的清单运行 46 文件／1,124 例全过。最新同快照双门禁通过（`HEAD e97b40e` 加两阶段本地改动，源码／测试指纹前后均为 `b43edf46a62e0a975679aa281cd752fc1abde63b`）：`pnpm verify` 47 文件／1,136 例，5 迁移／50 表／FTS5 正常／0 FK 违规；`pnpm build` Next 16.4.6／Turbopack＋CSP 退出 0，无构建警告。并行 P3 修改期间的失败不再是该快照的阻塞项。
+- `ff-review` 规格／架构：三处点修及两套 P2 锁不越界；保留纯 `public_grouped` 合署的既有匿名卡片。合署主页热缓存与 RSS 等公开投影仍需统一验收。
+- `ff-review` 状态／安全／可靠性：本轮 Core diff 未确认 P0；两项 P1 未闭环：D22 高扇出可能使待失效队列超限并整体回滚；普通写路径的可见性变更未统一失效评议者／读者主页。
+- 双门禁绿不等于可封板。实际 UI、共享缓存确认及 13 平面真实消费者未联验；继续依 [P2 返工单](./sol-rework-ticket.md) 分流。未提交封板，也未合并、推送或部署。
 
-## 隔离云验收（不是生产放行）
+## Core 接口指针
 
-| 项目 | 证据 |
+| 用途 | 接口与边界 |
 | --- | --- |
-| Turso | 本轮只读核对隔离库：迁移账本含 `0000`–`0004`，按 V6 表名清单逐一核对 **50/50**（含 FTS5），没有缺表。`libsql://` 和 `https://` 均初始化成功，数据库、外键与分词健康项均 `ok`，`foreign_key_check` 均返回 0 违规。未在云端注入违规写入；故障回滚、原 V5 子引用保全及重跑证据来自[本地锁定回归](../../tests/sol-redteam/p1.redteam.test.ts#L169-L238)。 |
-| R2 私有媒体 | 操作者报告隔离 staging 签名 PUT `200`，搬运至 media 后，签名 GET 全量 `200`、`4096 B`、SHA-256 一致、`Accept-Ranges: bytes`；`bytes=100-599` 返回 `206`、`500 B`、`Content-Range: bytes 100-599/4096`。两种最终响应均为 `Cache-Control: private, no-store`。 |
-| 两日灾备 | 操作者报告日键 `20261207` 发布加密归档、CAS 与 Ed25519 分离签名；`20261208` 从空工作目录复用同一 CAS，零重复上传。以 backups 只读凭据拉取，由标准 `age` 配合[恢复脚本](../../apps/web/scripts/restore-verify.ts)恢复到空库、空媒体目录：50 表，0 FK，`mediaVerified: 1`，`ftsAvailable: true`。 |
-| 清理门闩 | 操作者报告隔离环境默认禁用；错误日键返回 `manifest_missing`、错误公钥返回 `manifest_signature_invalid`，均拒删。仅在隔离环境显式置 `CLEANUP_ENABLED=1` 后通过签名及备份校验（`ok: true`）。 |
+| 阅读、邻篇与预览 | [loadWorkReadingView](../../apps/web/src/server/works/reading.ts#L432)、[卷内邻篇候选](../../apps/web/src/server/works/adjacent.ts#L344-L359)、[loadWorkPreview](../../apps/web/src/server/works/preview.ts#L47)、`GET /api/works/[slug]/preview`：按稳定 slug 与权限取视图。盲审邻篇保留摘要排序，预览不下发源码。[D75 装帧读闸](../../apps/web/src/lib/server/workskin-sandbox.ts#L1065)拒绝不合规产物，不改变原始 CSS 分享门控。 |
+| 阅读器私有状态 | [loadPrivateWorkViewerState](../../apps/web/src/server/works/viewer-state.ts#L117)、`GET /api/private/work-state/[slug]`：私有、不缓存；气泡数组目前为空。不得混入共享缓存。 |
+| 笔名与认领 | [loadAuthorProfile](../../apps/web/src/server/auth/author-profile.ts#L218)、`GET /api/private/author-ownership/[slug]`、`GET/POST /api/desk/claims`、`POST /api/admin/claims/[id]`：公开 DTO 与所有权分离，实际作者页缓存失效待联验。 |
+| 编辑／发布／撤回 | [saveWorkDraft](../../apps/web/src/server/works/drafts.ts#L199)、[publishWork](../../apps/web/src/server/works/publish.ts#L700)、[withdrawWork](../../apps/web/src/server/works/withdraw.ts#L157)、`POST /api/desk/works/[id]/{draft,publish,withdraw}`：发布／撤回同事务登记缓存标签；容量或持久化失败回滚并返回私有 `503`。 |
+| 下架与停用 | [takeDownWork](../../apps/web/src/server/works/takedown.ts#L81)、[updateUserStatus](../../apps/web/src/server/auth/identity.ts#L434)共用[事务内受众收窄](../../apps/web/src/server/works/audience-restriction.ts#L61)；`POST /api/admin/works/[slug]/take-down`、`POST /api/admin/users/[id]/status`。分章、检索、讨论室引用、提问箱和时钟一并收拢；停用时仅实际变更作品可见性的行递增 `version`。 |
+| 标记与评论 | `POST /api/works/[slug]/{mark,comments}`、`DELETE /api/works/[slug]/comments/[commentId]`，身份与权限按服务端验库。 |
+| 会话与管理 | `POST /api/auth/{login,register,logout,change-password,reset-password}`、`POST /api/admin/invites`、`POST /api/admin/users/[id]/reset-code`。 |
 
-**生产 `CLEANUP_ENABLED` 保持未启用。** 本轮未访问生产、未执行生产迁移或清理。定时[备份工作流](../../.github/workflows/disaster-backup.yml)不触发清理；仅配置 `CLEANUP_SECRET` 不会启用[清理入口](../../apps/web/src/app/api/internal/cleanup-expired/route.ts)。
+## 数据与集成状态
 
-## UI 联调指针
+- [身份／笔名表](../../packages/db/src/schema/identity.ts#L5-L116)、[作品／分章／署名／修订表](../../packages/db/src/schema/works.ts#L9-L151)及[迁移入口](../../packages/db/src/migrate.ts)无本轮变更；D73 休眠表与 Lore 路由未接入。UI 走上表服务或路由，不直接读库。
+- Core 本地数据库未打开、迁移或播种；门禁数据来自隔离临时库。未验证生产旧产物、共享缓存确认、云上调度及 Turso／Fluid Compute 多实例；未验证 UI 画布与 D22 首字节／13 平面真实消费者。不要以本地构建代替发布验收。
 
-- 数据库：[50 表分域导出](../../packages/db/src/schema/index.ts)及[迁移](../../packages/db/src/migrate.ts)仅供服务端。只读核对本地 [local.db](../../.local-data/local.db)：50 表（含 FTS5）、0 FK 违规、1 行 `works`、0 行 `media_assets`；不是云演练数据。P1 不交付 UI 专用 `queries/actions` 签名；UI 不直接读库或跑迁移。
-- 媒体：`GET /api/media/prologue/audio`、`GET /api/media/works/[workRef]/[file]`（`workRef` 为稳定 slug）、`GET /api/private/media/books/[bookId]/[file]`（按章节索引和阅读进度授权）、`GET /api/private/media/drawer/[userId]/[file]`。D73 `/api/media/lore` 及子路由返回 `404`，无 handler。
-- 编务：`POST /api/desk/uploads/presign`、`POST /api/desk/uploads/commit`、`GET /api/desk/uploads/[jobId]`。`reading_book` 只接受 EPUB，`targetEntityId` 为 `reading_books.id`；历史整本原包已标记退役，不会自动拆章，需重传。
-- 运维：`GET /api/health`、`POST /api/internal/cleanup-expired`、`POST /api/internal/revalidate`、`GET|PUT /api/internal/local-r2/[bucket]/[...key]`，均非 UI 业务入口。
+## P3：Core 本地靶点验收
+
+- `feat/core`：`e97b40e4f526b96c6c2f8f70bb931deb3cdc6f47` 单独锁定 [12 条防回归用例](../../tests/sol-redteam/p3.redteam.test.ts)及其[合成夹具](../../tests/fixtures/sol-redteam-p3.json)，锁后差异为空。实现验收 `9449809da1cf9969c0af218c5b8ab0d44f7930db`；[合署投影回归](../../tests/p3-public-projections.test.ts)另列，不改锁。P2 并行改动未纳入 P3 提交。
+- 隔离迁移：同一 works bundle 导入两次，第二次零新增；685 作品、693 作者、24 媒体、800 文学钟条目。[核验器](../../apps/web/scripts/verify-migration.ts) 13/13，通过扫描的高危 QQ／手机／邮箱残留为 0，低危遮盖 82 项；D73 八张表均存在且为 0 行。本批逐条复核了 685 个作品索引与 FTS 行配对、800 个随包时钟引用均指向已发布作品。WXR 未提供，未迁移；未动共享数据库及媒体目录。
+- Core 消费点：[作者排除与目录](../../apps/web/src/server/queries/search-directory.ts)、[搜索 6+1](../../apps/web/src/app/api/search/route.ts)、[空房间池](../../apps/web/src/server/queries/wander.ts)、[OG](../../apps/web/src/app/api/og/route.ts)、[合订本](../../apps/web/src/server/queries/anthology.ts)、[RSS](../../apps/web/src/server/seo/feed.ts)及 [Sitemap](../../apps/web/src/server/seo/sitemap.ts)。已限制索引滞后时的评议可见性、部分揭面时的搜索署名与个人 RSS、合订本未揭面署名；私有 OG 等同通用无缓存封面，公开 OG 缺字用本地字体中的替代字形，不请求远端字库。
+- 双视角 `ff-review` 已完成；工作树双门禁：`pnpm verify` 48 文件／1,137 用例通过（包含并行 P2），5 个迁移、50 张表、FTS5／完整性通过、0 个 FK 违规；`pnpm build` 的 Turbopack／CSP 通过，OG 字体进入部署文件追踪。
+- 复跑：`POWLSHAW_DB_URL` 指向已迁移的独立临时库，`POWLSHAW_LOCAL_STORAGE_DIR` 指向临时媒体目录，不设置 Turso／R2 远端变量。执行两次 `node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --phase=works --bundle=.local-data/migration-bundle-v2 --json`，再用 `node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle=.local-data/migration-bundle-v2 --json` 复核。
+- 不等于发布验收：`/wander` 本阶段只验收公开且已揭面作品摘句；评议金句及公开许可共读片段等待 P4／P5 来源与授权接入。OG `?v` 消费及旧 CDN 缓存撤销须联验；本地 `no-store` 只证实源站响应，不代表缓存中的旧公开产物已失效。核验器的通用 manifest 完整性仍待增强；P2 未结项保留原[返工单](sol-rework-ticket.md)。
+
+## P2 返工单 Core 清零（2026-12-08）
+
+- 按[返工单](sol-rework-ticket.md)第 1、3、4、5、7、8、9、10、11、12 条完成 Core 修复；用户明确要求不动 UI，第 2、6 条及第 7 条 UI 壳层保持原状。
+- 新增 `apps/web/src/server/events/reveal.ts`（揭面事务重查作品可见性）、`cache.pending_tags_settled` 崩溃重放（外部 `revalidate` 在写事务外执行）与 `cache.pending_tags_bulk` 高扇出持久溢出（按 500 标签分块；队列满时先原子移出既有笔名标签，若仍无位则整批停入 sidecar，提升时优先非笔名标签）；`loadAuthorProfile` 额外按未过滤的作品 slug 登记 `work:` 依赖，D22 的读者／评议者笔名标签在超过上限时转入 `cache.pending_tags_bulk` 分批排空；发布路由对任何既有作品编辑强制 `expectedVersion`。
+- 本地门禁：`pnpm verify` 49 文件 / 1,144 用例通过，`pnpm build` 通过；`tests/sol-redteam/**`、冻结契约、迁移、UI 未改。未验证真实 Turso／Fluid 多实例、云缓存平台回执、workflow secrets、生产旧 CSS 盘点与 UI 真消费者——不构成发布封板。

@@ -1,0 +1,311 @@
+/**
+ * RSS 2.0 feeds (`T3.6`, `09 §3 R3`).
+ *
+ * Pure renderer + pure DB loaders so tests can drive both without HTTP. Feed
+ * payloads may only contain published works / public salon posts / revealed
+ * authors; member-only, sealed and anonymous aliases are never serialized.
+ */
+import { toPublicWorkBylinesDto, type WorkRow } from "@powlshaw/contracts";
+import { cacheLife, cacheTag } from "next/cache";
+
+import type { LibsqlClient } from "../../../../../packages/db/src/client";
+import { getDatabase } from "../db/index.ts";
+import { resolveSiteOrigin } from "./sitemap.ts";
+import { plainText, readNullableString, readString, toWorkRow } from "../works/adjacent.ts";
+import { ALL_WORK_CREDITS_REVEALED_SQL, loadWorkCreditsByWorkIds } from "../works/credits.ts";
+
+export const FEED_ITEM_LIMIT = 30;
+export const FEED_EXCERPT_CHARS = 120;
+export const RSS_CACHE_CONTROL = "public, s-maxage=600, stale-while-revalidate=3600";
+export const RSS_CONTENT_TYPE = "application/rss+xml; charset=utf-8";
+
+const ANONYMOUS_AUTHOR_LABEL = "匿名";
+
+export interface FeedItemInput {
+  readonly title: string;
+  readonly link: string;
+  readonly description: string;
+  readonly pubDate: Date | string | null;
+  readonly authorLabel?: string | null;
+  readonly guid?: string;
+}
+
+export interface FeedDocumentInput {
+  readonly title: string;
+  readonly description: string;
+  readonly siteUrl: string;
+  readonly selfPath: string;
+  readonly items: readonly FeedItemInput[];
+  readonly lastBuildDate?: Date;
+}
+
+/** `&` must be replaced first, otherwise the later entities get double-escaped. */
+export function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function stripTrailingSlash(url: string): string {
+  return url.endsWith("/") ? url.slice(0, -1) : url;
+}
+
+export function absoluteUrl(siteUrl: string, path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = stripTrailingSlash(siteUrl);
+  return path.startsWith("/") ? `${base}${path}` : `${base}/${path}`;
+}
+
+function toRfc822(value: Date | string | null): string | null {
+  if (value === null) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toUTCString();
+}
+
+function truncate(value: string, max: number): string {
+  const chars = Array.from(value);
+  return chars.length <= max ? value : chars.slice(0, max).join("");
+}
+
+function itemXml(item: FeedItemInput, siteUrl: string): string {
+  const link = absoluteUrl(siteUrl, item.link);
+  const pubDate = toRfc822(item.pubDate);
+  const lines = [
+    "    <item>",
+    `      <title>${escapeXml(item.title)}</title>`,
+    `      <link>${escapeXml(link)}</link>`,
+    `      <guid isPermaLink="true">${escapeXml(item.guid ?? link)}</guid>`,
+  ];
+  if (pubDate !== null) lines.push(`      <pubDate>${escapeXml(pubDate)}</pubDate>`);
+  const authorLabel = item.authorLabel?.trim() ?? "";
+  if (authorLabel.length > 0)
+    lines.push(`      <dc:creator>${escapeXml(authorLabel)}</dc:creator>`);
+  lines.push(`      <description>${escapeXml(truncate(item.description, 500))}</description>`);
+  lines.push("    </item>");
+  return lines.join("\n");
+}
+
+/** Deterministic RSS 2.0 document with `atom:link rel="self"` and no CDATA. */
+export function renderRssFeed(input: FeedDocumentInput): string {
+  const siteUrl = stripTrailingSlash(input.siteUrl);
+  const selfUrl = absoluteUrl(siteUrl, input.selfPath);
+  const lastBuildDate = (input.lastBuildDate ?? new Date()).toUTCString();
+  const items = input.items.map((item) => itemXml(item, siteUrl)).join("\n");
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">',
+    "  <channel>",
+    `    <title>${escapeXml(input.title)}</title>`,
+    `    <link>${escapeXml(`${siteUrl}/`)}</link>`,
+    `    <description>${escapeXml(input.description)}</description>`,
+    "    <language>zh-CN</language>",
+    `    <lastBuildDate>${escapeXml(lastBuildDate)}</lastBuildDate>`,
+    `    <atom:link href="${escapeXml(selfUrl)}" rel="self" type="application/rss+xml"/>`,
+    items,
+    "  </channel>",
+    "</rss>",
+    "",
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+export function rssResponse(xml: string, status = 200): Response {
+  return new Response(xml, {
+    status,
+    headers: {
+      "Content-Type": RSS_CONTENT_TYPE,
+      "Cache-Control": RSS_CACHE_CONTROL,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function workDescription(work: WorkRow): string {
+  const hook = work.subtitle_hook.trim();
+  if (hook.length > 0) return hook;
+  return truncate(plainText(work.content_html).trim(), FEED_EXCERPT_CHARS);
+}
+
+/**
+ * Public projections share one byline decision (`toPublicWorkBylinesDto`):
+ * a work with an unresolved/anonymous-but-unlabelable credit is not serialized
+ * anywhere, while a resolved anonymous byline is labelled `匿名`.
+ */
+async function itemsForWorks(
+  client: LibsqlClient,
+  works: readonly WorkRow[],
+): Promise<FeedItemInput[]> {
+  const creditsByWork = await loadWorkCreditsByWorkIds(
+    client,
+    works.map((work) => work.id),
+  );
+  const items: FeedItemInput[] = [];
+  for (const work of works) {
+    const credits = creditsByWork.get(work.id) ?? [];
+    const bylines = credits.length === 0 ? null : toPublicWorkBylinesDto(work, credits);
+    if (bylines === null) continue;
+    items.push({
+      title: work.title,
+      link: `/works/${work.slug}`,
+      description: workDescription(work),
+      pubDate: work.initial_published_at ?? work.content_updated_at,
+      authorLabel:
+        bylines.kind === "anonymous"
+          ? ANONYMOUS_AUTHOR_LABEL
+          : bylines.authors.map((author) => author.displayName).join("、"),
+    });
+  }
+  return items;
+}
+
+async function loadPublishedWorks(
+  client: LibsqlClient,
+  limit = FEED_ITEM_LIMIT,
+): Promise<WorkRow[]> {
+  const result = await client.execute({
+    sql: `SELECT w.*
+            FROM works w
+           WHERE w.visibility = 'published'
+           ORDER BY (w.initial_published_at IS NULL) ASC,
+                    w.initial_published_at DESC,
+                    w.created_at DESC,
+                    w.id ASC
+           LIMIT ?`,
+    args: [limit],
+  });
+  return result.rows.map((row) => toWorkRow(row as Record<string, unknown>));
+}
+
+export async function loadWorksFeed(client: LibsqlClient, siteUrl: string): Promise<string> {
+  const works = await loadPublishedWorks(client);
+  return renderRssFeed({
+    title: "破晓 · 新作",
+    description: "破晓 PowlShaw 最新公开作品",
+    siteUrl,
+    selfPath: "/feed.xml",
+    items: await itemsForWorks(client, works),
+  });
+}
+
+interface SalonFeedRow {
+  readonly id: string;
+  readonly title: string | null;
+  readonly body_html: string;
+  readonly display_name: string | null;
+  readonly channel: string;
+  readonly created_at: string;
+}
+
+export async function loadSalonFeed(client: LibsqlClient, siteUrl: string): Promise<string> {
+  const result = await client.execute({
+    sql: `SELECT id, title, body_html, display_name, channel, created_at
+            FROM salon_posts
+           WHERE visibility = 'public' AND deleted_at IS NULL
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`,
+    args: [FEED_ITEM_LIMIT],
+  });
+  const rows: SalonFeedRow[] = result.rows.map((row) => {
+    const record = row as Record<string, unknown>;
+    return {
+      id: readString(record, "id"),
+      title: readNullableString(record, "title"),
+      body_html: readString(record, "body_html"),
+      display_name: readNullableString(record, "display_name"),
+      channel: readString(record, "channel"),
+      created_at: readString(record, "created_at"),
+    };
+  });
+  const items: FeedItemInput[] = rows.map((row) => {
+    const excerpt = truncate(plainText(row.body_html).trim(), FEED_EXCERPT_CHARS);
+    const title = row.title?.trim() || truncate(excerpt, 40) || "沙龙随笔";
+    const section = row.channel === "threads" ? "threads" : "notes";
+    return {
+      title,
+      link: `/salon/${section}/${row.id}`,
+      description: excerpt,
+      pubDate: row.created_at,
+      authorLabel: row.display_name,
+    };
+  });
+  return renderRssFeed({
+    title: "破晓 · 沙龙",
+    description: "破晓 PowlShaw 公开沙龙动态",
+    siteUrl,
+    selfPath: "/salon/feed.xml",
+    items,
+  });
+}
+
+/** `null` means the author does not exist (route returns 404). */
+export async function loadAuthorFeed(
+  client: LibsqlClient,
+  siteUrl: string,
+  slug: string,
+): Promise<string | null> {
+  const authorResult = await client.execute({
+    sql: "SELECT id, slug, display_name FROM authors WHERE slug = ? LIMIT 1",
+    args: [slug],
+  });
+  const authorRow = authorResult.rows[0] as Record<string, unknown> | undefined;
+  if (!authorRow) return null;
+  const authorId = readString(authorRow, "id");
+  const displayName = readString(authorRow, "display_name");
+  const worksResult = await client.execute({
+    sql: `SELECT w.*
+            FROM works w
+            JOIN work_authors wa ON wa.work_id = w.id
+           WHERE wa.author_id = ?
+             AND wa.is_revealed = 1
+             AND ${ALL_WORK_CREDITS_REVEALED_SQL}
+             AND w.visibility = 'published'
+           ORDER BY (w.initial_published_at IS NULL) ASC,
+                    w.initial_published_at DESC,
+                    w.slug ASC
+           LIMIT ?`,
+    args: [authorId, FEED_ITEM_LIMIT],
+  });
+  const works = worksResult.rows.map((row) => toWorkRow(row as Record<string, unknown>));
+  return renderRssFeed({
+    title: `${displayName} · 破晓`,
+    description: `${displayName} 在破晓 PowlShaw 的公开作品`,
+    siteUrl,
+    selfPath: `/authors/${slug}/feed.xml`,
+    items: await itemsForWorks(client, works),
+  });
+}
+
+/**
+ * RSS payloads are tagged `feed` (09 §3 R3) so publishing a work, editing a
+ * salon thread or claiming a pen name invalidates every feed at once.
+ * All three loaders only read public rows, so `'use cache'` is safe.
+ */
+const FEED_CACHE_LIFE = { stale: 300, revalidate: 600, expire: 3600 } as const;
+
+export async function getWorksFeedCached(): Promise<string> {
+  "use cache";
+  cacheTag("feed");
+  cacheLife(FEED_CACHE_LIFE);
+  const handle = await getDatabase();
+  return loadWorksFeed(handle.client, resolveSiteOrigin());
+}
+
+export async function getSalonFeedCached(): Promise<string> {
+  "use cache";
+  cacheTag("feed");
+  cacheLife(FEED_CACHE_LIFE);
+  const handle = await getDatabase();
+  return loadSalonFeed(handle.client, resolveSiteOrigin());
+}
+
+export async function getAuthorFeedCached(slug: string): Promise<string | null> {
+  "use cache";
+  cacheTag("feed");
+  cacheLife(FEED_CACHE_LIFE);
+  const handle = await getDatabase();
+  return loadAuthorFeed(handle.client, resolveSiteOrigin(), slug);
+}

@@ -576,12 +576,13 @@ describe("Phase 0c · Root layout, CSP scripts, robots.ts, and sitemap.ts baseli
     expect(sitemapShell.trim().split("\n").length).toBeLessThanOrEqual(10);
 
     const entries = await getSitemapEntries();
-    expect(entries.map((e) => new URL(e.url).pathname)).toEqual([
-      "/",
-      "/home",
-      "/about",
-      "/powlshaw",
-      "/events",
-    ]);
+    const paths = entries.map((entry) => new URL(entry.url).pathname);
+    // P3 appends opt-in public works (`/works/<slug>`) and authors
+    // (`/authors/<slug>`) after the frozen static set (D05); everything else
+    // stays out of the sitemap.
+    expect(paths.slice(0, 5)).toEqual(["/", "/home", "/about", "/powlshaw", "/events"]);
+    for (const path of paths.slice(5)) {
+      expect(path).toMatch(/^\/(?:works|authors)\/[a-z0-9-]+$/);
+    }
   });
 });
