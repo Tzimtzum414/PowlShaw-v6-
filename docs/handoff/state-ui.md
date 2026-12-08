@@ -1,4 +1,4 @@
-Status: approved (2026-12-07)
+Status: approved (2026-12-08)
 
 # PowlShaw（破晓）UI 工作树阶段状态指针（`powlshaw-ui` · `feat/ui`）
 
@@ -10,7 +10,7 @@ Status: approved (2026-12-07)
 ## 1. 当前工作树与分支状态
 
 - **工作树**：`e:\Tzimtzum\powlshaw-ui`（分支 `feat/ui`）
-- **基线同步**：已将 `feat/ui` 无冲突变基至 `feat/core`（`f0ae086`，P2 后端本地复核基线；`main` 仍停留在 `v6.0.0-p1` `f891fcf`，未改动 `main` 及任何后端文件），直连全部真实 P2 `/api/*` 与 `@/server/*` 接口开发，零 Mock。
+- **基线同步**：已将 `feat/ui` 零冲突变基至 `feat/core`（`01b9f62`，P3 后端靶点验收基线；`main` 仍停留在 `v6.0.0-p1` `f891fcf`，未改动 `main` 或 `powlshaw-core` 工作树未提交文件），直连全部真实 P2/P3 `/api/*` 与 `@/server/{queries,actions}/*` 接口开发，零 Mock。
 - **前置已保留重资产与拍板项**：
   - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
   - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；天体采用「绛绯晚霞」昼 `#9E262B` / 夜 `#C4545A`；页脚奥付精简为墨鸟朱月 + 版权声明；`/home` 编目板块采用顺纸微沉 `--bg-panel` + 顺纸墨阶 `--bg-panel-hover` + 上下 `10%` 细线）；
@@ -89,10 +89,52 @@ Status: approved (2026-12-07)
 
 ---
 
-## 4. 下一阶段入口（P3）
+## 4. 阶段完成清单（续）
 
-- **开工前必做**：待主控完成 P2 合流（`feat/core` & `feat/ui` → `main`，打 `v6.0.0-p2`）与 P3 Core 合流后，在 `e:\Tzimtzum\powlshaw-ui` 执行 `git rebase main`。
-- **P3 施工范围**：`09-home-archive-discovery.md` 门廊 `/`、季刊首页 `/home`、空房间 `/wander`（明信片 PNG / `.canvas` / `#room=` 分享）、统一检索 `/search` 与 `⌘K/Ctrl K`、`/about` 及后台文案/公告管理台。
+### 【P3】门廊 `/`、季刊首页 `/home`、空房间 `/wander`、全站检索 `/search`、合订本底座、管理台与字体/页脚焕新 — **DONE**
+
+1. **字体体系焕新与原语升级（主创亲审拍板）**：
+   - **朱雀仿宋替代霞鹜文楷**：引入官方开源 SIL OFL 1.1 `ZhuqueFangsong-Regular.ttf`（v0.212，TrionesType），升级 `apps/web/scripts/build-fonts.mjs`、`apps/web/assets/CREDITS.md`、`tokens.css` 与 `empty-room-export.ts` / `WorkReadingClient.tsx` / `WorkStudioEditor.tsx`，生成自托管 WOFF2 分片与同源锐利明朝 `PS-CJK-Punct-Fangsong`（保留完整 `GSUB/GPOS` `halt/vhal/chws/kern`），彻底清除霞鹜文楷；
+   - **封面巨数与增强动效**：`EditionNumeral.tsx` 改用 `Georgia / Newsreader` `font-normal (400)` 且上限压回 `9rem`；`ArictiaButton` 强化左向右朱砂墨晕扫掠 + 极细内双框 + `✥` 轻旋 `90°` 动效，新增 `.ps-spine-action` 书脊刻线次钮；`PaperSchemePopover` 及移动端抽屉素纸切换器取消纸名文字改为纯纸页图样；
+   - **零重复双层页脚 `Colophon.tsx`（参考 `gilatod.art`）**：取消 `line1`/`line3`，上层不对称双栏（左：`破晓写作组 · EST. 2017` + 墨鸟朱月圆印 + 版权声明；右：`联系方式` → `E-mail：DZxyaoism@outlook.com` + `QQ群：621635432`），下层底条（`© 2017–2026 「破晓 · PowlShaw」` + 4 枚无框 `1.35px` 单色图标：邮箱 / 关于破晓 / RSS / 返扉页）；
+   - **全站主创对齐文案与动态覆写消费**：`apps/web/src/config/site-copy.ts` 新增 `PROLOGUE_CURATED_EPIGRAPH_POOL`（100% 对齐《抽取库.txt》12 句）、`CALVINO_CLOCK_FALLBACK_LINES`（卡尔维诺《如果在冬夜，一个旅人》10 句）与 `P3_UI_COPY`，全站「风物轻签 → 标签」、「建书篮 → 订书机」，新增 `apps/web/src/lib/ui/site-copy-server.ts`（`'use cache'` + `cacheTag('site-copy')`）使 `/desk/admin/copy` 覆写实时生效；修复 `PaperDialog` `m-auto` 居中与 `PaperButton` 图标方括号间距。
+2. **Tier-B `flash` 子代理交付（主脑全量审阅 diff 与实机验收通过）**：
+   - `/desk/admin/copy`（`app/(editorial)/desk/admin/copy/page.tsx` + `AdminCopyClient.tsx`）：全站 `CopyOverrideKey` 覆写编辑、门廊 12 句短句库管理（自动归一引号前缀 + 双墨阶实时预览）与门廊隐藏音轨配置（V6 终审纯文字白立方无铜版池）；
+   - `/desk/admin/bulletins`（`app/(editorial)/desk/admin/bulletins/{page.tsx,actions.ts}` + `AdminBulletinsClient.tsx`）：首页公告手风琴 CRUD（对接 `saveBulletinAction` / `deleteBulletinAction`）与 `《关于破晓》` 页面正文自由编辑（管理员验库读写 `site_settings['about.charter_md']` 并失效 `about` 标签）；
+   - `AdminConsoleClient.tsx`：顶栏接入两处新管理台直达入口。
+3. **Tier-A 主脑精雕**：
+   - **门廊 `/`**（`app/(prologue)/page.tsx` + `PrologueInteractiveEpigraph.tsx`）：直连 `getPrologueCachedData()`，值比对识别未自定义库回退 `PROLOGUE_CURATED_EPIGRAPH_POOL`（解决 `'use cache'` 反序列化数组引用不等问题），CSS 渲染浅墨 `“哦，对了，”` + 主墨后半句，`PROLOGUE_EPIGRAPH_INIT_SCRIPT` 首帧前同步切句 + `useSyncExternalStore` 接管 `240ms` 淡入切句，`GateFrameButton` 双门触发 `<ViewTransition>` 飞鸟归位，角落羽毛隐藏音轨《白鸟过河滩》（`0.28` 音量 / `800ms` 渐入淡出）；
+   - **季刊首页 `/home`**（`app/(editorial)/home/page.tsx` + `HomeEditorialExperience.tsx` + `HomeEditionNumeral.tsx` + `LiteraryClockWidget.tsx`）：保留锁死 3D 倒悬东京塔 + `L2` 刺线不遮字骨架与 `H-02` 槽位、可自由拟定眉题（现默认 `破晓·PawlkMon Going`）、桌面 `>= 1024px` 条件 `<ViewTransition>`（禁嵌挂起 Suspense、`w-fit`、`RouteHeadingFocus`）、三行动钮（`阅读当期作品` / `评议区` / `提问箱`）、无标签纯留白实时文学时钟（`GET /api/literary-clock` + 卡尔维诺 10 句仅留时间兜底）、真实历史库近期新作（`暂无` 空态）、**方案 B「十年合轴编年表」（2026→2017）**与原生 `<details>` 公告手风琴（`暂无` 空态）；
+   - **空房间 `/wander`**（`app/(editorial)/wander/page.tsx` + `EmptyRoomClient.tsx`）：素铅银灰 4:3 纯文字白立方、眉题「一间不属于自己的房间」去导语、空房完全留白、顶栏顺序 `抽取 → 布置房间 → 打乱房间` + 轻量池子过滤（`全站随机 / 作品摘句 / 评议金句`）+ 无字图标手写纸片/微点阵开关、满 24 枚即时提示、四轴标本栏（底材/字阶/墨色纯图标无文字 + `横排/竖排/复位/固定/连线/移出`，`< 1024px` 底部抽屉）、桌面边角拖拽旋转微柄 + 空白框选多移 + 键盘 `Tab`/方向键微移/`Delete`/`Esc`、底部「碎纸袋」（`拼贴`/`溯源`）、`await document.fonts.ready` + `layoutVerticalCjkText` 2x PNG 明信片导出 + `serializeEmptyRoomJsonCanvas` `.canvas` 导出 + `<= 2000` 字符 `#room=` 分享链接往返复原；
+   - **全站检索 `/search`、`⌘K/Ctrl K` 弹窗与「订书机」合订本底座**（`SearchModal.tsx`、`EditorialHeader.tsx`、`SearchDirectoryClient.tsx`、`search/{page.tsx,actions.ts}`、`book-anthology-epub.ts`、`saddle-stitch-pdf.ts`、`bindery/print/page.tsx`、`BinderyPrintClient.tsx`、`print-a5.css`）：跨平台 `⌘K`/`Ctrl K` 实时检索弹窗、AO3 包含/排除多维筛选（`标签` / 赛道 / 届次 / 作者 / 字数 / 排序 / 目录与编年双视图）、免登录 `订书机` 底部坞（空态隐藏、避让安全区）与纯前端 EPUB 3.0（并发锁死 3）/ A5 印刷排版层 / A4 双面骑马钉 PDF 重排；
+   - **`/about` 与 `404`/`403` 异常页**：`/about` 自由改写默认留空（`'use cache'` + `cacheTag('about')`）；`404` 定稿 `从陡壁悬崖上探出身躯`（`进入空房间 · 返回首页`），`403` 定稿 `门不能从这一侧打开`（`受邀成员登录 · 返回首页`）。
+4. **`sol-rework-ticket.md` 涉 UI 放行项定向修复**：
+   - `#2`（P0 `.work-skin-canvas` containment）：已于 P2 落地，本轮复核保留；
+   - `#6`（P0 系统装帧/Heimu 级联隔离与键盘揭示）：`globals.css` 顶层声明 `@layer workskin;` 且 `WorkReadingClient.tsx` 将作者装帧 CSS 包入 `@layer workskin { ... }`（低于未分层系统样式），同时为正文 `.ps-block-heimu` 自动补齐 `tabIndex="0"`、`role="button"`、`aria-pressed` 与 `Enter`/`Space` 键盘揭示；
+   - `#7`（D75 公共源码抽屉）：UI 已无条件凭 `rawCustomCssSource !== null` 渲染，待 Core 提交工作树内 `reading.ts` 修复后即可在访客态联验；
+   - `#8`（更新请求 `expectedVersion`）：已复核 `WorkStudioEditor.tsx` 既有作品发布与草稿保存全路径均携带 `expectedVersion` / `baseVersion`；
+   - `#9/#10/#11/#12`（UI 缓存标签依赖）：`apps/web/src/app/(book)/works/_loader.ts` 为公开作品页补挂 `CACHE_TAGS.salon()`，`apps/web/src/app/(editorial)/authors/[slug]/page.tsx` 动态绑定页面引用作品的 `CACHE_TAGS.work(slug)`（上限 120 条，严格守 Next 16 单次 128 上限）。
+
+### P3 真机验收、门禁结论与跨端备忘
+
+- **真实十年历史库（`migration-bundle-v2` 685 作品 / 693 作者 / 10 届活动 / 685 FTS5 行）实机四视口验收**：
+  - 内置 `browser` 子代理（核对 `BROWSER_HOST_FACTS` 与真实截屏）+ Edge Playwright 几何矩阵：`390×844` / `1024×768` / `1280×800 ([A+ 21px])` / `1440×900` 全路由 **`noOverflow = true`、`smallZh = 0`、`CLS = 0`（`<= 0.01`）**，4 素纸 × 昼/夜 `8/8` 色值精确匹配；
+  - 实测通过：门廊《抽取库》12 句双墨阶切句、纯图样素纸切换、`/home` 十年合轴编年表与实时公告手风琴保存生效、`/wander` 抽取→拼贴→竖排无裁切→2x PNG 导出→`#room=`（`760` 字符）重载 1:1 复原、`/search` 685 篇筛选与「订书机」、`/desk/admin/copy` 与 `/desk/admin/bulletins` 读写、`/about` 留白与 `404` 异常页。
+- **自动化门禁**：
+  - `node apps/web/scripts/verify-tokens-contrast.mjs` — **`0` 违例**（`520` 对比度断言 + `238` 文件静态扫描 + `5` 色区；豁免服务端浅底 OG 静态图生成文件 `src/server/seo/og*.ts` 的 `#9E3E37` 印章色）；
+  - `pnpm format:check` / `pnpm lint` (`--max-warnings 0`) / `pnpm typecheck` / `pnpm db:fk-check` — **全部 0 报错通过**；
+  - `pnpm test` — **`47 / 48` 文件、`1,133 / 1,137` 用例通过**（唯一 4 条红灯为 `tests/sol-redteam/p2.defensive.test.ts`，对应 `powlshaw-core` 工作树内尚未提交的 3 个后端点修文件，属 UI 写权禁区）；
+  - `pnpm build` — **Next.js 16.4.6（Turbopack + `cacheComponents: true` + 57 条路由）+ `phase0-csp.mjs` SHA-256 白名单，退出码 `0` 通过**。
+- **跨端 Core 缺陷与契约备忘（未越界触碰后端写权禁区，请 Core 跟进）**：
+  1. **`import-bundle.ts` vs `search.ts` 公开检索 `visibility_scope` 不一致（实机联调发现）**：`apps/web/scripts/import-bundle.ts` 向 `search_documents` 写入 `visibility_scope = 'published'`，而 `apps/web/src/server/queries/search.ts` 查询条件过滤 `visibility_scope = 'public'`，导致 685 篇迁移作品在 `GET /api/search` 均返回 `0` 命中（`publicScopeCount = 0`）。请 Core 在 `powlshaw-core` 统一两边枚举值后重导本地库。
+  2. **`powlshaw-core` 未提交 P2 点修**：`author-profile.ts`、`adjacent.ts`、`audience-restriction.ts`、`reading.ts`（含 D75 公共源码抽屉放开）仍在 `powlshaw-core` 工作树未提交；待 Core 提交合流后，`feat/ui` 变基即可让 `p2.defensive.test.ts` 4 条用例一并转绿。
+
+---
+
+## 5. 下一阶段入口（P4）
+
+- **开工前必做**：待 Core 修复上述 `visibility_scope` 不一致并合流 P2/P3/P4 后端至 `main` 后，在 `e:\Tzimtzum\powlshaw-ui` 执行 `git rebase main`。
+- **P4 施工范围**：`05-events.md` & `06-reviews-askbox.md` 正赛 `/powlshaw*` 与活动 `/events*` `CycleWheel` ⇄ `EditionStrip` 连卷、独立 `/reviews` 2D 悬链红丝展卷与书评读本 + 自由署名写评、和纸提问箱与 `/desk/curator` 编务台。
 - **复现验证命令**：
   ```powershell
   node apps/web/scripts/verify-tokens-contrast.mjs
