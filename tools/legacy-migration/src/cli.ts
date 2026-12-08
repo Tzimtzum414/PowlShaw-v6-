@@ -150,6 +150,7 @@ async function main(): Promise<number> {
           workAuthors: stats.workAuthors,
           submissions: stats.submissions,
           comments: stats.comments,
+          reviews: stats.reviews,
           salonPosts: stats.salonPosts,
           redirects: stats.redirects,
           media: stats.media,

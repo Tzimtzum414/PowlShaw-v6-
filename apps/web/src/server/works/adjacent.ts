@@ -5,17 +5,9 @@
  * ## Blind-review ordering rule (D48 / D71 / D75)
  *
  * An event is in its *blind phase* when the audience must not learn anything
- * that correlates with submission time. Two independent signals are enough:
- *
- * 1. `events.status === "review"` — judging is in progress and the stage aliases
- *    are still the only public identity, even when the row still says
- *    `blind_release_mode = 'immediate'`.
- * 2. `events.blind_release_mode === "at_deadline"` while the event is still in
- *    `prep` / `writing` and the reveal point (`events.review_deadline_at`) has
- *    not passed. A null deadline means "reveal only when the curator flips the
- *    status", so the whole window stays blind.
- *
- * `talk` / `archived` events are post-reveal, so they are never blind.
+ * that correlates with submission time: during review, during an explicitly
+ * stage-anonymous event before talk, or during a legacy at-deadline blind
+ * window. A stage-anonymous event stays blind until the actual reveal.
  *
  * During the blind phase the adjacent works of the same event volume are
  * ordered by `SHA256(event_id + ":" + work_id)` ascending (ties by `work_id`).
@@ -43,6 +35,7 @@ import {
 
 import type { SessionActor } from "../auth/session.ts";
 import type { LibsqlClient } from "../db/index.ts";
+import { readEventVisibility } from "../events/visibility.ts";
 import { loadWorkCreditsByWorkIds } from "./credits.ts";
 import { isPublicWorkSlug } from "./ids.ts";
 
@@ -310,12 +303,21 @@ function loadPrimaryEvent(client: LibsqlClient, workId: string): Promise<EventRo
  * The blind-phase predicate documented at the top of this file. `nowIso` is an
  * explicit parameter so callers/tests can pin the reveal point.
  */
-export function isBlindEvent(event: EventRow, nowIso: string): boolean {
-  if (event.status === "review") return true;
-  if (event.blind_release_mode !== "at_deadline") return false;
-  if (event.status !== "prep" && event.status !== "writing") return false;
-  if (event.review_deadline_at === null) return true;
-  return nowIso < event.review_deadline_at;
+export function isBlindEvent(
+  event: Pick<
+    EventRow,
+    "status" | "blind_release_mode" | "review_deadline_at" | "capabilities_config_json"
+  >,
+  nowIso: string,
+): boolean {
+  if (event.status === "talk" || event.status === "archived") return false;
+  return (
+    event.status === "review" ||
+    readEventVisibility(event.capabilities_config_json).visibilityMode === "stage_anonymous" ||
+    (event.blind_release_mode === "at_deadline" &&
+      (event.review_deadline_at === null ||
+        Date.parse(nowIso) < Date.parse(event.review_deadline_at)))
+  );
 }
 
 /** `SHA256(event_id + ":" + work_id)` — the only permitted blind-phase key. */
@@ -350,7 +352,7 @@ async function loadEventWorks(
     sql: `SELECT w.*
             FROM event_submissions es
             JOIN works w ON w.id = es.work_id
-           WHERE es.event_id = ?`,
+           WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'`,
     args: [eventId],
   });
   return result.rows

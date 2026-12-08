@@ -90,7 +90,11 @@ export interface BundleWork {
   readonly subtitleHook: string;
   /** 相对 bundle 根目录的 HTML 文件路径（`html/<workId>.html`）。 */
   readonly contentHtmlPath: string;
-  /** 正文纯文本（PDF 等无法渲染正文的稿件的 FTS 来源）。 */
+  /**
+   * 正文纯文本（PDF 等无法渲染正文的稿件的 FTS 来源）。
+   * 注意：运行时兼容真实历史 manifest —— 早期 p3-migration bundle 不含该字段，
+   * importer 以 `typeof plainText === "string"` 守卫并回退到清洗后的 content_html。
+   */
   readonly plainText: string;
   readonly wordCount: number;
   readonly layoutPreset: LayoutPreset;
@@ -143,6 +147,23 @@ export interface BundleSalonPost {
   readonly visibility: "public";
   readonly createdAt: string;
   readonly publishedAt: string | null;
+}
+
+export interface BundleReview {
+  readonly id: string;
+  readonly legacySourceId: string;
+  readonly eventId: string;
+  readonly trackId: string;
+  readonly submissionId: string | null;
+  readonly judgeDisplayName: string;
+  readonly bodyMarkdown: string;
+  readonly passVote: "pass" | "fail" | "abstain" | null;
+  readonly isLongReview: 0 | 1;
+  readonly importDedupHash: string;
+  /** 历史评议一律保持 NULL：禁止把任何旧站账号绑定到评议行。 */
+  readonly reviewerUserId: null;
+  readonly publishedDateLabel: string | null;
+  readonly secondsCount: number;
 }
 
 export interface BundleRedirect {
@@ -200,6 +221,11 @@ export interface BundleManifest {
   readonly works: readonly BundleWork[];
   readonly workAuthors: readonly BundleWorkAuthor[];
   readonly submissions: readonly BundleSubmission[];
+  /**
+   * 历史评议行（`--phase=reviews` 导入）。旧版 P3 bundle 不含该字段，
+   * importer 以 `manifest.reviews ?? []` 兼容；新 bundle 一律写出数组。
+   */
+  readonly reviews?: readonly BundleReview[];
   readonly comments: readonly BundleComment[];
   readonly salonPosts: readonly BundleSalonPost[];
   readonly redirects: readonly BundleRedirect[];
@@ -210,7 +236,7 @@ export interface BundleManifest {
 }
 
 export interface ImportPhaseResult {
-  readonly phase: "works";
+  readonly phase: "works" | "reviews";
   readonly inserted: Readonly<Record<string, number>>;
   readonly skipped: Readonly<Record<string, number>>;
 }

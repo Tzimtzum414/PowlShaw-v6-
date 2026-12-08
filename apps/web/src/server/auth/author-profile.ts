@@ -25,6 +25,8 @@ import {
   type WorkRow,
 } from "@powlshaw/contracts";
 
+import { VISIBLE_TO_ASKBOX_RECIPIENT } from "../askbox/queries.ts";
+
 type RowRecord = Record<string, unknown>;
 type Executor = Pick<LibsqlClient, "execute">;
 
@@ -544,10 +546,10 @@ export async function loadAuthorProfile(
                  w.visibility AS work_visibility
             FROM askbox_items i
             LEFT JOIN works w ON w.id = i.target_work_id
-           WHERE i.target_author_id = ?
+           WHERE ${VISIBLE_TO_ASKBOX_RECIPIENT}
              AND i.status = 'answered_public'
            ORDER BY COALESCE(i.answered_at, i.created_at) DESC, i.id DESC`,
-    args: [author.id],
+    args: [author.id, author.id, author.id],
   });
   const askboxWorkIds: string[] = [];
   for (const row of askboxRows.rows) {
@@ -576,10 +578,10 @@ export async function loadAuthorProfile(
 
   const askboxDeps = await client.execute({
     sql: `SELECT DISTINCT w.slug AS slug
-            FROM askbox_items item
-            JOIN works w ON w.id = item.target_work_id
-           WHERE item.target_author_id = ?`,
-    args: [author.id],
+            FROM askbox_items i
+             JOIN works w ON w.id = i.target_work_id
+            WHERE ${VISIBLE_TO_ASKBOX_RECIPIENT}`,
+    args: [author.id, author.id, author.id],
   });
 
   await registerProfileWorkTags([

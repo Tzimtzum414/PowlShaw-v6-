@@ -16,6 +16,25 @@ import type { LibsqlClient } from "../../../../../packages/db/src/client";
 
 type Executor = Pick<LibsqlClient, "execute">;
 
+/** Caller checks the writing cutoff; releasing a seal never reveals credits. */
+export async function releaseEventSealsInTransaction(
+  tx: Executor,
+  eventId: string,
+  nowIso: string,
+): Promise<string[]> {
+  const released = await tx.execute({
+    sql: `UPDATE works
+             SET visibility = 'published', version = version + 1, needs_search_reindex = 1,
+                 initial_published_at = COALESCE(initial_published_at, ?)
+           WHERE visibility = 'submitted_sealed'
+             AND id IN (SELECT work_id FROM event_submissions
+                         WHERE event_id = ? AND advancement_status <> 'withdrawn')
+           RETURNING slug`,
+    args: [nowIso, eventId],
+  });
+  return released.rows.map((row) => String(row["slug"]));
+}
+
 export interface RevealWorkResult {
   readonly ok: true;
   readonly workId: string;
@@ -35,72 +54,60 @@ export interface RevealWorkFailure {
 
 export type RevealWorkOutcome = RevealWorkResult | RevealWorkFailure;
 
-export async function revealWorkCreditsInTransaction(
-  tx: Executor,
-  workId: string,
-  options: { readonly eventId?: string } = {},
-): Promise<RevealWorkOutcome> {
-  const workResult = await tx.execute({
-    sql: "SELECT id, slug, visibility FROM works WHERE id = ? LIMIT 1",
-    args: [workId],
-  });
-  const work = workResult.rows[0];
-  if (work === undefined) return { ok: false, code: "not_found" };
-  const slug = String(work["slug"]);
-  const published = work["visibility"] === "published";
-  if (!published) return { ok: false, code: "not_public" };
+const ONE_PUBLIC_WORK = "SELECT id FROM works WHERE id = ? AND visibility = 'published'";
+const PUBLIC_EVENT_WORKS = `SELECT w.id FROM event_submissions es JOIN works w ON w.id = es.work_id
+                             WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'
+                               AND w.visibility = 'published'`;
 
-  if (options.eventId !== undefined) {
-    const submission = await tx.execute({
-      sql: "SELECT 1 AS present FROM event_submissions WHERE event_id = ? AND work_id = ? LIMIT 1",
-      args: [options.eventId, workId],
-    });
-    if (submission.rows.length === 0) return { ok: false, code: "not_submitted" };
+async function revealPublishedScope(
+  tx: Executor,
+  workScope: typeof ONE_PUBLIC_WORK | typeof PUBLIC_EVENT_WORKS,
+  scopeRef: string,
+  eventId: string | null,
+): Promise<{
+  revealedWorks: number;
+  creditsRevealed: number;
+  askboxItemsPublished: number;
+  cacheTags: CacheTag[];
+}> {
+  const works = await tx.execute({
+    sql: `UPDATE works SET needs_search_reindex = 1 WHERE id IN (${workScope}) RETURNING slug`,
+    args: [scopeRef],
+  });
+  if (works.rows.length === 0) {
+    return { revealedWorks: 0, creditsRevealed: 0, askboxItemsPublished: 0, cacheTags: [] };
   }
 
   const credits = await tx.execute({
-    sql: "UPDATE work_authors SET is_revealed = 1 WHERE work_id = ? AND is_revealed <> 1",
-    args: [workId],
+    sql: `UPDATE work_authors SET is_revealed = 1
+           WHERE is_revealed <> 1 AND work_id IN (${workScope})`,
+    args: [scopeRef],
   });
-
-  if (published) {
-    await tx.execute({
-      sql: "UPDATE works SET needs_search_reindex = 1 WHERE id = ? AND needs_search_reindex <> 1",
-      args: [workId],
-    });
-  }
-
   const authors = await tx.execute({
-    sql: `SELECT a.slug FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-           WHERE wa.work_id = ? ORDER BY a.slug ASC`,
-    args: [workId],
+    sql: `WITH scope AS (${workScope})
+          SELECT a.slug FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+           WHERE wa.work_id IN (SELECT id FROM scope)
+          UNION
+          SELECT a.slug FROM askbox_items i JOIN authors a ON a.id = i.target_author_id
+           WHERE i.target_work_id IN (SELECT id FROM scope) AND i.status = 'answered_held'
+             AND (? IS NULL OR i.target_event_id = ?)`,
+    args: [scopeRef, eventId, eventId],
   });
-  const askTargets = await tx.execute({
-    sql: `SELECT DISTINCT target_author.slug AS slug
-            FROM askbox_items item
-            JOIN authors target_author ON target_author.id = item.target_author_id
-           WHERE item.target_work_id = ? AND item.status = 'answered_held'`,
-    args: [workId],
+  // Revealing one event must not publish held answers from another event in
+  // which the same work appears. Public reads also recheck work visibility.
+  const askbox = await tx.execute({
+    sql: `UPDATE askbox_items SET status = 'answered_public'
+           WHERE status = 'answered_held' AND target_work_id IN (${workScope})
+             AND (? IS NULL OR target_event_id = ?)`,
+    args: [scopeRef, eventId, eventId],
   });
-  // Answers only become public when the work is public at reveal time. The
-  // read-side DTO gate checks `works.visibility` again, so a stale
-  // `answered_public` row can never leak after a later take-down.
-  const askbox = published
-    ? await tx.execute({
-        sql: `UPDATE askbox_items SET status = 'answered_public'
-               WHERE status = 'answered_held' AND target_work_id = ?`,
-        args: [workId],
-      })
-    : { rowsAffected: 0 };
   const events = await tx.execute({
-    sql: `SELECT e.slug AS slug, e.id AS id
-            FROM event_submissions submission
-            JOIN events e ON e.id = submission.event_id
-           WHERE submission.work_id = ?`,
-    args: [workId],
+    sql: `SELECT DISTINCT e.slug, e.id
+            FROM event_submissions es JOIN events e ON e.id = es.event_id
+           WHERE es.work_id IN (${workScope})`,
+    args: [scopeRef],
   });
   const cacheTags = new Set<CacheTag>([
-    CACHE_TAGS.work(slug),
     CACHE_TAGS.feed(),
     CACHE_TAGS.searchFacets(),
     CACHE_TAGS.wander(),
@@ -108,36 +115,58 @@ export async function revealWorkCreditsInTransaction(
     CACHE_TAGS.reviewsIndex(),
     CACHE_TAGS.eventsIndex(),
   ]);
-  for (const row of askTargets.rows) {
-    const authorSlug = row["slug"];
-    if (typeof authorSlug === "string" && authorSlug.length > 0) {
-      cacheTags.add(CACHE_TAGS.author(authorSlug));
-    }
-  }
+  for (const row of works.rows) cacheTags.add(CACHE_TAGS.work(String(row["slug"])));
+  for (const row of authors.rows) cacheTags.add(CACHE_TAGS.author(String(row["slug"])));
   for (const row of events.rows) {
-    const eventSlug = row["slug"];
-    const eventId = row["id"];
-    if (typeof eventSlug === "string" && eventSlug.length > 0) {
-      cacheTags.add(CACHE_TAGS.event(eventSlug));
-    }
-    if (typeof eventId === "string" && eventId.length > 0) {
-      cacheTags.add(CACHE_TAGS.reviews(eventId));
-    }
+    cacheTags.add(CACHE_TAGS.event(String(row["slug"])));
+    cacheTags.add(CACHE_TAGS.reviews(String(row["id"])));
   }
-  for (const row of authors.rows) {
-    const authorSlug = row["slug"];
-    if (typeof authorSlug === "string" && authorSlug.length > 0) {
-      cacheTags.add(CACHE_TAGS.author(authorSlug));
-    }
-  }
-
   return {
-    ok: true,
-    workId,
-    workSlug: slug,
-    published,
+    revealedWorks: works.rows.length,
     creditsRevealed: credits.rowsAffected,
     askboxItemsPublished: askbox.rowsAffected,
     cacheTags: [...cacheTags],
+  };
+}
+
+/** Fixed number of SQL statements regardless of the number of submissions. */
+export async function revealEventCreditsInTransaction(
+  tx: Executor,
+  eventId: string,
+): Promise<{ revealedWorks: number; cacheTags: CacheTag[] }> {
+  return revealPublishedScope(tx, PUBLIC_EVENT_WORKS, eventId, eventId);
+}
+
+export async function revealWorkCreditsInTransaction(
+  tx: Executor,
+  workId: string,
+  options: { readonly eventId?: string } = {},
+): Promise<RevealWorkOutcome> {
+  const workResult = await tx.execute({
+    sql: "SELECT slug, visibility FROM works WHERE id = ? LIMIT 1",
+    args: [workId],
+  });
+  const work = workResult.rows[0];
+  if (work === undefined) return { ok: false, code: "not_found" };
+  if (work["visibility"] !== "published") return { ok: false, code: "not_public" };
+
+  if (options.eventId !== undefined) {
+    const submission = await tx.execute({
+      sql: `SELECT 1 FROM event_submissions
+             WHERE event_id = ? AND work_id = ? AND advancement_status <> 'withdrawn' LIMIT 1`,
+      args: [options.eventId, workId],
+    });
+    if (submission.rows.length === 0) return { ok: false, code: "not_submitted" };
+  }
+
+  const revealed = await revealPublishedScope(tx, ONE_PUBLIC_WORK, workId, options.eventId ?? null);
+  return {
+    ok: true,
+    workId,
+    workSlug: String(work["slug"]),
+    published: true,
+    creditsRevealed: revealed.creditsRevealed,
+    askboxItemsPublished: revealed.askboxItemsPublished,
+    cacheTags: revealed.cacheTags,
   };
 }

@@ -20,6 +20,7 @@ import type {
   BundleManifest,
   VerifyMigrationResult,
 } from "../../../tools/legacy-migration/src/types.ts";
+import { countWords } from "../../../tools/legacy-migration/src/text.ts";
 
 export interface VerifyDeps {
   readonly client: LibsqlClient;
@@ -80,6 +81,11 @@ async function checkManifestRows(client: LibsqlClient, manifest: BundleManifest)
       table: "media_assets",
       ids: manifest.media.map((row) => row.id),
       includeStatus: "active",
+    },
+    {
+      name: "reviews",
+      table: "reviews",
+      ids: (manifest.reviews ?? []).map((row) => row.id),
     },
   ];
   const missing: string[] = [];
@@ -397,6 +403,74 @@ async function checkLiteraryClock(client: LibsqlClient, manifest: BundleManifest
   };
 }
 
+async function checkReviewInvariants(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const reviews = manifest.reviews ?? [];
+  if (reviews.length === 0) {
+    return {
+      name: "reviews_free_alias_invariants",
+      ok: true,
+      detail: "bundle has no review rows (works-only bundle)",
+    };
+  }
+  const violations: string[] = [];
+  const identityViolations = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM reviews WHERE reviewer_user_id IS NOT NULL OR judge_id IS NOT NULL",
+  );
+  if (identityViolations > 0) violations.push(`bound_identity:${identityViolations}`);
+  const emptyNames = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM reviews WHERE judge_display_name = ''",
+  );
+  if (emptyNames > 0) violations.push(`empty_judge_display_name:${emptyNames}`);
+  const emptyBodies = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM reviews WHERE body_html = ''",
+  );
+  if (emptyBodies > 0) violations.push(`empty_body_html:${emptyBodies}`);
+  const dedupDuplicates = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count FROM (
+       SELECT import_dedup_hash FROM reviews
+        WHERE import_dedup_hash IS NOT NULL
+        GROUP BY import_dedup_hash HAVING COUNT(*) > 1
+     )`,
+  );
+  if (dedupDuplicates > 0) violations.push(`duplicate_dedup_hash:${dedupDuplicates}`);
+
+  let longMismatch = 0;
+  for (let index = 0; index < reviews.length; index += 300) {
+    const slice = reviews.slice(index, index + 300);
+    const placeholders = slice.map(() => "?").join(", ");
+    const rows = await client.execute({
+      sql: `SELECT body_markdown, is_long_review FROM reviews WHERE id IN (${placeholders})`,
+      args: slice.map((row) => row.id),
+    });
+    for (const row of rows.rows) {
+      const expected = countWords(String(row.body_markdown ?? "")) >= 240 ? 1 : 0;
+      if (Number(row.is_long_review) !== expected) longMismatch += 1;
+    }
+  }
+  if (longMismatch > 0) violations.push(`is_long_review_mismatch:${longMismatch}`);
+
+  const imported = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM reviews WHERE import_dedup_hash IS NOT NULL",
+  );
+  if (imported < reviews.length) violations.push(`imported:${imported}/${reviews.length}`);
+  return {
+    name: "reviews_free_alias_invariants",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${imported} legacy reviews imported; reviewer_user_id/judge_id NULL; long-review threshold exact`
+        : violations.join(", "),
+  };
+}
+
 async function checkBundlePiiReport(manifest: BundleManifest): Promise<Check> {
   return {
     name: "bundle_pii_report_zero",
@@ -426,18 +500,62 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
   const documents = await countWhere(client, "SELECT COUNT(*) AS count FROM search_documents");
   const fts = await countWhere(client, "SELECT COUNT(*) AS count FROM search_documents_fts");
   const works = await countWhere(client, "SELECT COUNT(*) AS count FROM works");
+  // Every imported work must own one indexed document whose rowid is shared with a tokenful
+  // FTS row. An operator may narrow a work to members_only after import, so coverage is
+  // public documents plus legitimately restricted ones — never "every work must be public".
+  // Both counts JOIN works so an orphan document cannot mask a missing work document.
+  const canonical = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       JOIN works w ON w.id = sd.entity_id
+      WHERE sd.doc_type = 'work' AND sd.visibility_scope = 'public'
+        AND sd.related_work_id IS NULL AND sd.is_spoiler_zone = 0`,
+  );
+  const operatorRestricted = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       JOIN works w ON w.id = sd.entity_id
+      WHERE sd.doc_type = 'work' AND sd.visibility_scope = 'members_only'
+        AND sd.related_work_id IS NULL AND sd.is_spoiler_zone = 0`,
+  );
+  const alignedFts = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       JOIN works w ON w.id = sd.entity_id
+       JOIN search_documents_fts f ON f.rowid = sd.rowid
+      WHERE sd.doc_type = 'work' AND sd.visibility_scope IN ('public', 'members_only')
+        AND sd.related_work_id IS NULL AND sd.is_spoiler_zone = 0
+        AND (length(f.title_seg_tokens) > 0 OR length(f.body_seg_tokens) > 0)`,
+  );
+  const orphanWorkDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       LEFT JOIN works w ON w.id = sd.entity_id
+      WHERE sd.doc_type = 'work' AND w.id IS NULL`,
+  );
   const invalidScope = await countWhere(
     client,
     "SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'work' AND visibility_scope = 'published'",
   );
+  const indexed = canonical + operatorRestricted;
   const ok =
-    documents >= works && fts >= works && works >= manifest.works.length && invalidScope === 0;
+    indexed === works &&
+    alignedFts === indexed &&
+    documents >= indexed &&
+    fts >= indexed &&
+    works >= manifest.works.length &&
+    orphanWorkDocs === 0 &&
+    invalidScope === 0;
   return {
     name: "search_index_complete",
     ok,
     detail: ok
-      ? `${documents} documents / ${fts} fts rows for ${works} works`
-      : `documents=${documents} fts=${fts} works=${works} expected>=${manifest.works.length} invalid_scope=${invalidScope}`,
+      ? `${indexed} indexed work documents (${canonical} public / ${operatorRestricted} operator-restricted) / ${alignedFts} aligned fts rows for ${works} works`
+      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope}`,
   };
 }
 
@@ -482,6 +600,7 @@ export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrat
   checks.push(await checkAuthorshipInvariants(deps.client, manifest));
   checks.push(await checkTenthEditionTrack(deps.client, manifest));
   checks.push(await checkWordFrequencySkipped(deps.client, manifest));
+  checks.push(await checkReviewInvariants(deps.client, manifest));
   checks.push(await checkMedia(deps, manifest));
   checks.push(await scanPiiInDatabase(deps.client));
   checks.push(await checkLiteraryClock(deps.client, manifest));

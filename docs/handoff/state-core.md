@@ -39,3 +39,11 @@
 - 按[返工单](sol-rework-ticket.md)第 1、3、4、5、7、8、9、10、11、12 条完成 Core 修复；用户明确要求不动 UI，第 2、6 条及第 7 条 UI 壳层保持原状。
 - 新增 `apps/web/src/server/events/reveal.ts`（揭面事务重查作品可见性）、`cache.pending_tags_settled` 崩溃重放（外部 `revalidate` 在写事务外执行）与 `cache.pending_tags_bulk` 高扇出持久溢出（按 500 标签分块；队列满时先原子移出既有笔名标签，若仍无位则整批停入 sidecar，提升时优先非笔名标签）；`loadAuthorProfile` 额外按未过滤的作品 slug 登记 `work:` 依赖，D22 的读者／评议者笔名标签在超过上限时转入 `cache.pending_tags_bulk` 分批排空；发布路由对任何既有作品编辑强制 `expectedVersion`。
 - 本地门禁：`pnpm verify` 49 文件 / 1,144 用例通过，`pnpm build` 通过；`tests/sol-redteam/**`、冻结契约、迁移、UI 未改。未验证真实 Turso／Fluid 多实例、云缓存平台回执、workflow secrets、生产旧 CSS 盘点与 UI 真消费者——不构成发布封板。
+
+## P4：Core 本地封板
+
+- `feat/core` 实现提交 `64197912fcc61ba37e63b468e1ca557dea63f9d2`。此前 `6ce7fbe6261d9234efeb8d82537e6f37b3f9a671` 独立锁定 [18 条本地防御回归](../../tests/sol-redteam/p4.redteam.test.ts)与[合成夹具](../../tests/fixtures/sol-redteam-p4.json)：修前 9 过／9 失败，修后 18/18；锁定目录及夹具相对测试提交零差异。D73 八张休眠表零写入，无新表、迁移或路由。
+- 活动：[`advanceEvent`](../../apps/web/src/server/events/state.ts#L214) 在事务内做托管／利益冲突校验、封存释放与批量揭面；事务提交后分批写回 FTS，由 [`GET /api/internal/cron/events-tick`](../../apps/web/src/app/api/internal/cron/events-tick/route.ts#L34) 兜底。[`publishWork`](../../apps/web/src/server/works/publish.ts#L756) 保持封存／首次发布后的 slug 与首投时间不变，逾期进入真实外场赛道；[`getEventVolumeView`](../../apps/web/src/server/events/queries.ts#L219) 供赛事卷消费。
+- 评议／问答：[`getReviewEventView`](../../apps/web/src/server/reviews/queries.ts#L364) 与 [`upsertReview`](../../apps/web/src/server/reviews/write.ts#L258) 保留自由署名隔离及防自投／重复票；[ExcelJS 桥](../../apps/web/src/lib/server/xlsx-bridge.ts#L190) 提供阅览版及编务互导，编务入口仍须校验 staff。[`getAskboxInbox`](../../apps/web/src/server/askbox/queries.ts#L77)、[`listAskboxPublicItems`](../../apps/web/src/server/askbox/queries.ts#L123) 与 [`answerAskboxItem`](../../apps/web/src/server/askbox/write.ts#L360) 按收件署名实时过滤，RSS 与主页复用可见性规则。
+- 双门禁跑在与实现提交一致的隔离源码树 `306b068242adc0e1dd616ce173f68296452db4ac`：`pnpm verify` 56 文件／1,274 例，5 个迁移／50 张表／FTS5 正常／0 FK 违规；`pnpm build` Next 16.4.6／Turbopack／静态预渲染／CSP 通过。根 [Vitest 配置](../../vitest.config.ts) 仅增加经授权的 Next 测试解析别名，不改锁定用例或生产依赖。
+- `ff-review`：无可用子代理运行路由，按清单分「规格／架构」和「状态／安全／可靠性」两轮人工复核。共享本地库未接触；门禁使用独立已迁移的临时库。未合并、推送或部署；UI 消费集成、云 Cron 和 Turso／Fluid 多实例未联验。
