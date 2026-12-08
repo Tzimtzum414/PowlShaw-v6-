@@ -28,6 +28,18 @@ function minimalDocxTitled(title: string, body: string): Uint8Array {
   });
 }
 
+function minimalDocxBody(body: string): Uint8Array {
+  const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>${body}</w:t></w:r></w:p>
+<w:sectPr/></w:body></w:document>`;
+  return buildZipFixture({
+    "[Content_Types].xml":
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    "word/document.xml": document,
+  });
+}
+
 function minimalDocxWithInlineImage(title: string): Uint8Array {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -452,6 +464,107 @@ describe("bundle deduplication and review identity", () => {
     ]);
   });
 
+  it("reports same-event exact bodies with different titles without deleting them", async () => {
+    const body = "白日梦与白蚁的同一份完整正文，跨标题只报告不自动删除。".repeat(40);
+    await put(
+      "4.第四届破晓/2021冬活/《白日梦》-《白蚁是一种雨季》.docx",
+      minimalDocxTitled("白日梦——白蚁是一种雨季", body),
+    );
+    await put(
+      "4.第四届破晓/2021冬活/2021冬活.zip",
+      zipSync({ "《白日梦》.docx": minimalDocxTitled("白日梦", body) }),
+    );
+
+    const result = await build("same-event-content-report");
+    const works = result.manifest.works.filter((work) => work.title.includes("白日梦"));
+    expect(works).toHaveLength(2);
+    expect(result.manifest.versionSelections).toHaveLength(0);
+    expect(result.manifest.contentHashSelections).toEqual([
+      expect.objectContaining({ reason: "duplicate_content_hash" }),
+    ]);
+  });
+
+  it("merges a high-similarity original and final manuscript into the non-archive final", async () => {
+    const common = "回车键共同开头，原稿与终稿共享这一大段正文。".repeat(120);
+    await put(
+      "4.第四届破晓/2021冬活/《回车键》-《回车键》.docx",
+      minimalDocxTitled("回车键", `${common}终稿补写了修订后的结尾。`),
+    );
+    await put(
+      "4.第四届破晓/2021冬活/2021冬活原稿.zip",
+      zipSync({
+        "冬活原稿/《回车键》.docx": minimalDocxTitled("回车键", `${common}原稿在这里结束。`),
+      }),
+    );
+
+    const result = await build("enter-key-version-selection");
+    const works = result.manifest.works.filter((work) => work.title.startsWith("回车键"));
+    expect(works).toHaveLength(1);
+    expect(works[0]?.title).toBe("回车键");
+    expect(works[0]?.legacySourceId).toBe("4.第四届破晓/2021冬活/《回车键》-《回车键》.docx");
+    expect(result.manifest.versionSelections).toEqual([
+      expect.objectContaining({ reason: "older_version" }),
+    ]);
+  });
+
+  it("keeps low-similarity original and final manuscripts as distinct works", async () => {
+    await put(
+      "4.第四届破晓/2021冬活/原稿/低相似版本.docx",
+      minimalDocxTitled("低相似版本", "这是原稿的独立故事，讲述海边灯塔与守望者。".repeat(30)),
+    );
+    await put(
+      "4.第四届破晓/2021冬活/终稿/低相似版本.docx",
+      minimalDocxTitled("低相似版本", "这是终稿的完全不同的故事，讲述沙漠列车与旅人。".repeat(30)),
+    );
+
+    const result = await build("low-similarity-versions");
+    expect(
+      result.manifest.works.filter((work) => work.title.startsWith("低相似版本")),
+    ).toHaveLength(2);
+    expect(result.manifest.versionSelections).toHaveLength(0);
+  });
+
+  it("keeps cross-edition 回车键 versions when their bodies differ", async () => {
+    await put(
+      "4.第四届破晓/2020夏活/回车键.docx",
+      minimalDocxTitled("回车键", "2020 夏活的原稿正文，内容与 2021 冬活终稿不同。".repeat(30)),
+    );
+    await put(
+      "4.第四届破晓/2021冬活/《回车键》-《回车键》.docx",
+      minimalDocxTitled("回车键", "2021 冬活的终稿正文，已经大幅修订并扩写。".repeat(60)),
+    );
+
+    const result = await build("cross-edition-enter-key", false, true);
+    expect(result.manifest.works.filter((work) => work.title === "回车键")).toHaveLength(2);
+  });
+
+  it("does not strip a body line that only shares a short title prefix", async () => {
+    await put(
+      "4.第四届破晓/甲/雪.docx",
+      minimalDocxBody("雪落在海上\n相同的后续正文，用于验证短标题不会误剥首行。".repeat(20)),
+    );
+    await put(
+      "4.第四届破晓/乙/雪.docx",
+      minimalDocxBody("雪原上\n相同的后续正文，用于验证短标题不会误剥首行。".repeat(20)),
+    );
+
+    const result = await build("short-title-body-hash");
+    expect(result.manifest.works.filter((work) => work.title.startsWith("雪"))).toHaveLength(2);
+    expect(result.manifest.versionSelections).toHaveLength(0);
+  });
+
+  it("merges same-event exact bodies even when track classification differs", async () => {
+    const body = "同一届同一份精确正文，不应因赛道归类不同而重复导入。".repeat(30);
+    await put("6.第六届破晓/第六届破晓第一轮科幻组/同正文.docx", minimalDocxTitled("同正文", body));
+    await put("6.第六届破晓/第六届破晓第一轮奇幻组/同正文.docx", minimalDocxTitled("同正文", body));
+
+    const result = await build("same-event-cross-track-dedup");
+    expect(result.manifest.works.filter((work) => work.title === "同正文")).toHaveLength(1);
+    expect(result.manifest.versionSelections).toEqual([
+      expect.objectContaining({ reason: "duplicate_content_hash" }),
+    ]);
+  });
+
   it("maps activity works and reviews to explicit special events", async () => {
     await put(
       "4.第四届破晓/2020夏活/活动映射测试.docx",
@@ -553,7 +666,13 @@ describe("bundle deduplication and review identity", () => {
       ]),
     ];
     for (let index = 1; index <= 10; index += 1) {
-      await put(`2.第二届破晓/泛化匿名作品${index}.docx`, minimalDocx(`泛化匿名作品${index}`));
+      await put(
+        `2.第二届破晓/泛化匿名作品${index}.docx`,
+        minimalDocxTitled(
+          `泛化匿名作品${index}`,
+          `第${index}份泛化匿名作品的独立正文内容，用于避免精确正文去重干扰匿名槽测试。`.repeat(20),
+        ),
+      );
     }
     await put("2.第二届破晓/泛化匿名评议.xlsx", await buildXlsxFixture(rows, "匿名评议"));
 

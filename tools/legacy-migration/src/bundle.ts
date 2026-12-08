@@ -241,14 +241,46 @@ function isDuplicateMarker(sourceId: string): boolean {
   return /duplicate|副本|复制件|重复稿件|dup/iu.test(sourceId);
 }
 
+function isArchiveMember(sourceId: string): boolean {
+  return /\.(?:rar|zip)::/iu.test(sourceId);
+}
+
+function sourceVersionRank(sourceId: string): number {
+  const kind = sourceVersionKind(sourceId);
+  if (kind === "rewrite" || hasFinalMarker(sourceId)) return 2;
+  if (kind === "original") return 0;
+  return 1;
+}
+
 function hasExplicitVersionEvidence(sourceId: string): boolean {
   const fileName = sourceFileName(sourceId);
   return (
     isDuplicateMarker(fileName) ||
     hasFinalMarker(sourceId) ||
+    sourceVersionKind(sourceId) !== "" ||
     versionNumberOf(fileName) > 0 ||
-    /改写|重写|修订|修正|(?:ver|v)\s*\d/iu.test(fileName)
+    /改写|重写|修订|修正|原稿|原文|(?:ver|v)\s*\d/iu.test(fileName) ||
+    /(?:^|\/)(?:原稿|原文)(?:\/|$)/u.test(sourceId)
   );
+}
+
+function bodyTextForContentHash(text: string, title: string): string {
+  const trimmed = text.trim();
+  const firstLine = trimmed.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+  if (firstLine.length === 0 || firstLine.length > 120) return trimmed;
+  const firstKey = normalizeTitle(firstLine);
+  const titleKey = normalizeTitle(title);
+  const shorter = Math.min(firstKey.length, titleKey.length);
+  const longer = Math.max(firstKey.length, titleKey.length);
+  const compatiblePrefix = titleKey.startsWith(firstKey) || firstKey.startsWith(titleKey);
+  if (
+    firstKey.length > 0 &&
+    titleKey.length > 0 &&
+    (firstKey === titleKey || (compatiblePrefix && shorter >= 3 && shorter / longer >= 0.25))
+  ) {
+    return trimmed.slice(firstLine.length).trim();
+  }
+  return trimmed;
 }
 
 function contentSimilarity(leftText: string, rightText: string): number {
@@ -287,6 +319,12 @@ function compareWorkVersions(
   const leftFinal = hasFinalMarker(left.legacySourceId);
   const rightFinal = hasFinalMarker(right.legacySourceId);
   if (leftFinal !== rightFinal) return leftFinal ? -1 : 1;
+  const leftVersionRank = sourceVersionRank(left.legacySourceId);
+  const rightVersionRank = sourceVersionRank(right.legacySourceId);
+  if (leftVersionRank !== rightVersionRank) return rightVersionRank - leftVersionRank;
+  const leftArchive = isArchiveMember(left.legacySourceId);
+  const rightArchive = isArchiveMember(right.legacySourceId);
+  if (leftArchive !== rightArchive) return leftArchive ? 1 : -1;
   const leftVersion = versionNumberOf(left.legacySourceId);
   const rightVersion = versionNumberOf(right.legacySourceId);
   if (leftVersion !== rightVersion) return rightVersion - leftVersion;
@@ -314,6 +352,9 @@ function duplicateRejectionReason(
     return "duplicate_title_marker";
   }
   if (hasFinalMarker(canonical.legacySourceId) !== hasFinalMarker(rejected.legacySourceId)) {
+    return "older_version";
+  }
+  if (sourceVersionRank(canonical.legacySourceId) !== sourceVersionRank(rejected.legacySourceId)) {
     return "older_version";
   }
   if (versionNumberOf(canonical.legacySourceId) !== versionNumberOf(rejected.legacySourceId)) {
@@ -345,7 +386,12 @@ function sourceContextCompatible(left: BundleWork, right: BundleWork): boolean {
   const leftVersion = sourceVersionKind(left.legacySourceId);
   const rightVersion = sourceVersionKind(right.legacySourceId);
   if (leftVersion === rightVersion) return true;
-  return hasFinalMarker(left.legacySourceId) || hasFinalMarker(right.legacySourceId);
+  return (
+    hasFinalMarker(left.legacySourceId) ||
+    hasFinalMarker(right.legacySourceId) ||
+    hasExplicitVersionEvidence(left.legacySourceId) ||
+    hasExplicitVersionEvidence(right.legacySourceId)
+  );
 }
 
 function sourceDisambiguationLabel(sourceId: string): string {
@@ -685,10 +731,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       candidate.sourceId,
     );
     const title = titleRedaction.text.slice(0, 120);
-    const bodyText =
-      title.length > 0 && document.text.startsWith(title)
-        ? document.text.slice(title.length).trim()
-        : document.text;
+    const bodyText = bodyTextForContentHash(document.text, title);
     const contentHash = bodyText.length > 0 ? sha256Hex(bodyText) : candidate.bytesHash;
     const subtitleHook = redactPii(override?.subtitleHook ?? "", candidate.sourceId).text.slice(
       0,
@@ -1109,6 +1152,98 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
           ? "same_title_distinct_content"
           : "same_title_distinct_context",
       });
+    }
+  }
+
+  const sameEventContentGroups = new Map<string, BundleWork[]>();
+  for (const work of works) {
+    if (work.eventId === null) continue;
+    const contentHash = workVersionMetadata.get(work.legacySourceId)?.contentHash ?? "";
+    if (contentHash.length === 0) continue;
+    const key = `${work.eventId}\u0000${contentHash}`;
+    const bucket = sameEventContentGroups.get(key) ?? [];
+    bucket.push(work);
+    sameEventContentGroups.set(key, bucket);
+  }
+  for (const group of sameEventContentGroups.values()) {
+    if (group.length < 2) continue;
+    const byTitle = new Map<string, BundleWork[]>();
+    for (const work of group) {
+      const normalizedTitle = normalizeTitle(originalTitleByWorkId.get(work.id) ?? work.title);
+      const key = normalizedTitle.length > 0 ? `title:${normalizedTitle}` : `source:${work.id}`;
+      const bucket = byTitle.get(key) ?? [];
+      bucket.push(work);
+      byTitle.set(key, bucket);
+    }
+    for (const titleGroup of byTitle.values()) {
+      if (titleGroup.length < 2) continue;
+      const ranked = [...titleGroup].sort((left, right) =>
+        compareWorkVersions(left, right, workVersionMetadata),
+      );
+      const canonical = ranked[0];
+      if (canonical === undefined) continue;
+      const removed = new Set<string>();
+      for (const rejected of ranked.slice(1)) {
+        removed.add(rejected.id);
+        versionSelections.push({
+          sourceId: rejected.legacySourceId,
+          canonicalSourceId: canonical.legacySourceId,
+          eventId: rejected.eventId,
+          normalizedTitle: normalizeTitle(originalTitleByWorkId.get(rejected.id) ?? rejected.title),
+          contentHash: workVersionMetadata.get(rejected.legacySourceId)?.contentHash ?? "",
+          reason: "duplicate_content_hash",
+        });
+        if (inventorySourceIds.has(rejected.legacySourceId)) {
+          markSkipped(rejected.legacySourceId, "duplicate_work");
+        }
+      }
+      removeWorks(removed);
+      if (removed.size > 0) {
+        const canonicalTitle = originalTitleByWorkId.get(canonical.id) ?? canonical.title;
+        const workIndex = works.findIndex((work) => work.id === canonical.id);
+        if (workIndex >= 0 && works[workIndex] !== undefined) {
+          works[workIndex] = { ...works[workIndex]!, title: canonicalTitle };
+        }
+        const textIndex = workTexts.findIndex((work) => work.id === canonical.id);
+        if (textIndex >= 0 && workTexts[textIndex] !== undefined) {
+          workTexts[textIndex] = { ...workTexts[textIndex]!, title: canonicalTitle };
+        }
+        for (let index = titleDisambiguations.length - 1; index >= 0; index -= 1) {
+          if (titleDisambiguations[index]?.sourceId === canonical.legacySourceId) {
+            titleDisambiguations.splice(index, 1);
+          }
+        }
+      }
+    }
+    const remaining = group.filter((work) => works.some((item) => item.id === work.id));
+    if (
+      new Set(
+        remaining.map((work) => normalizeTitle(originalTitleByWorkId.get(work.id) ?? work.title)),
+      ).size < 2
+    ) {
+      continue;
+    }
+    const ranked = [...remaining].sort((left, right) =>
+      compareWorkVersions(left, right, workVersionMetadata),
+    );
+    const canonical = ranked[0];
+    if (canonical === undefined) continue;
+    for (const rejected of ranked.slice(1)) {
+      contentHashSelections.push({
+        sourceId: rejected.legacySourceId,
+        canonicalSourceId: canonical.legacySourceId,
+        eventId: rejected.eventId,
+        normalizedTitle: normalizeTitle(rejected.title),
+        contentHash: workVersionMetadata.get(rejected.legacySourceId)?.contentHash ?? "",
+        reason: "duplicate_content_hash",
+      });
+    }
+  }
+  const remainingSourceIds = new Set(works.map((work) => work.legacySourceId));
+  for (let index = titleDisambiguations.length - 1; index >= 0; index -= 1) {
+    const item = titleDisambiguations[index];
+    if (item !== undefined && !remainingSourceIds.has(item.sourceId)) {
+      titleDisambiguations.splice(index, 1);
     }
   }
 
