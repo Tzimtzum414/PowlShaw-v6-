@@ -4,7 +4,7 @@
  * Run with: node scripts/db-fk-check.mjs [--url <libsql-url>] [--keep] [--print-temp-dir]
  */
 import { createClient, type Client } from "@libsql/client";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -194,6 +194,18 @@ async function removeTempDir(dir: string): Promise<void> {
   }
 }
 
+/**
+ * SQLite creates a database file but not its directory. An explicit local URL
+ * used as a pre-build gate (CI, clean environment) has to be able to point at a
+ * path that does not exist yet, so create the parent first.
+ */
+function ensureLocalFileParent(url: string): void {
+  const raw = url.slice("file:".length);
+  const path = raw.split("?")[0] ?? "";
+  if (path === "" || path.startsWith(":memory:")) return;
+  mkdirSync(dirname(path), { recursive: true });
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const urlIndex = args.indexOf("--url");
@@ -213,6 +225,10 @@ async function main(): Promise<void> {
   } else {
     url = explicitUrl;
   }
+  const isExplicitLocalFileUrl = tempDir === undefined && url.startsWith("file:");
+  if (isExplicitLocalFileUrl) {
+    ensureLocalFileParent(url);
+  }
 
   let checkError: unknown;
   let checkFailed = false;
@@ -220,6 +236,13 @@ async function main(): Promise<void> {
     if (tempDir !== undefined) {
       const files = await applyMigrations(url);
       console.log(`db:fk-check — applied ${files.length} migration file(s)`);
+    } else if (isExplicitLocalFileUrl) {
+      // `pnpm build` prerenders queries over `works`/`salon_posts`; a gate that
+      // runs before it must leave a real schema behind. `migrate()` is ledger
+      // tracked, so pointing at an existing local database is idempotent. Remote
+      // URLs stay check-only: this script never migrates a deployment.
+      const files = await applyMigrations(url);
+      console.log(`db:fk-check — prepared schema at ${url} with ${files.length} migration file(s)`);
     }
     const report = await checkDatabase(url);
     console.log(

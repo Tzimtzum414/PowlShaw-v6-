@@ -7,6 +7,7 @@ import {
   toggleReviewSecond,
   upsertReview,
 } from "../apps/web/src/server/reviews/write.js";
+import { getReviewEventView } from "../apps/web/src/server/reviews/queries.js";
 import {
   createP2Database,
   seedAuthor,
@@ -102,6 +103,13 @@ describe("upsertReview — free signature", () => {
     expect(row.rows[0]?.judge_display_name).toBe("自由署名人");
     expect(String(row.rows[0]?.body_html)).toContain("<p>");
     expect(Number(row.rows[0]?.is_long_review)).toBe(0);
+    // 01 §5.5 — the write path converges the search document in the same transaction.
+    const doc = await f.db.execute({
+      sql: "SELECT doc_type, related_work_id, visibility_scope FROM search_documents WHERE doc_type = 'review' AND entity_id = ?",
+      args: [result.reviewId],
+    });
+    expect(doc.rows).toHaveLength(1);
+    expect(doc.rows[0]?.visibility_scope).toBe("public");
   });
 
   it("escapes raw HTML in the rendered body", async () => {
@@ -592,5 +600,159 @@ describe("createReviewPostscript", () => {
       NOW,
     );
     expect(allowed.ok).toBe(true);
+  });
+});
+
+describe("r2 auth hardening — review write limits and judge sentinel", () => {
+  it("keeps the time-on-task sentinel from granting judge status", async () => {
+    const f = await setup();
+    const result = await upsertReview(f.db, f.actor, input(), NOW, { seconds: 321 });
+    expect(result.ok).toBe(true);
+    const view = await getReviewEventView(f.db, {
+      eventSlug: "p4-review",
+      actorId: f.actor,
+      now: NOW,
+    });
+    expect(view).not.toBeNull();
+    // The reviewer has not submitted this work, so the pre-deadline fold must
+    // still apply: a `review_seconds` FK row must not read as a judge row.
+    const cells = Object.values(view?.matrixRows[0]?.cellsByReviewerKey ?? {});
+    expect(cells).toHaveLength(1);
+    expect(cells[0]?.density).toBe("none");
+  });
+
+  it("keeps a member's second from granting judge status", async () => {
+    const f = await setup();
+    const review = await upsertReview(f.db, f.actor, input(), NOW);
+    expect(review.ok).toBe(true);
+    if (!review.ok) return;
+    const stranger = await seedUser(f.db, { username: "stranger-r2" });
+    const added = await toggleReviewSecond(
+      f.db,
+      stranger,
+      { reviewRef: review.reviewId, action: "add" },
+      NOW,
+    );
+    expect(added.ok).toBe(true);
+    const view = await getReviewEventView(f.db, {
+      eventSlug: "p4-review",
+      actorId: stranger,
+      now: NOW,
+    });
+    const cells = Object.values(view?.matrixRows[0]?.cellsByReviewerKey ?? {});
+    expect(cells[0]?.density).toBe("none");
+  });
+
+  it("still unfolds for an alias-bearing judge", async () => {
+    const f = await setup();
+    const review = await upsertReview(f.db, f.actor, input(), NOW);
+    expect(review.ok).toBe(true);
+    const judgeUser = await seedUser(f.db, { username: "judge-r2" });
+    await f.db.execute({
+      sql: `INSERT INTO event_judges (id, event_id, user_id, judge_persona_alias, created_at)
+            VALUES ('ej-r2', ?, ?, '评委甲', ?)`,
+      args: [f.eventId, judgeUser, NOW.toISOString()],
+    });
+    const view = await getReviewEventView(f.db, {
+      eventSlug: "p4-review",
+      actorId: judgeUser,
+      now: NOW,
+    });
+    const cells = Object.values(view?.matrixRows[0]?.cellsByReviewerKey ?? {});
+    expect(cells[0]?.density).not.toBe("none");
+  });
+
+  async function fillWindow(
+    db: Db,
+    scopeKey: string,
+    actionType: string,
+    limit: number,
+    now: Date,
+  ): Promise<void> {
+    const stamp = now.toISOString();
+    const expires = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+    await db.execute({
+      sql: `INSERT INTO action_rate_limits
+              (scope_key, action_type, hit_count, window_started_at, expires_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [scopeKey, actionType, limit, stamp, expires, stamp],
+    });
+  }
+
+  it("rate-limits review writes with 429 and a retry hint", async () => {
+    const f = await setup();
+    await fillWindow(f.db, `review_write:${f.actor}`, "review_write", 20, NOW);
+    const result = await upsertReview(f.db, f.actor, input(), NOW);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.status).toBe(429);
+    expect(result.code).toBe("rate_limited");
+    expect(result.retryAfterSeconds).toBeGreaterThan(0);
+  });
+
+  it("rate-limits second toggles in their own namespace", async () => {
+    const f = await setup();
+    const review = await upsertReview(f.db, f.actor, input(), NOW);
+    expect(review.ok).toBe(true);
+    if (!review.ok) return;
+    await fillWindow(f.db, `review_second:${f.other}`, "review_second", 60, NOW);
+    const result = await toggleReviewSecond(
+      f.db,
+      f.other,
+      { reviewRef: review.reviewId, action: "add" },
+      NOW,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(429);
+      expect(result.code).toBe("rate_limited");
+    }
+  });
+
+  it("rate-limits postscripts and tags the event, not the review", async () => {
+    const f = await setup();
+    const review = await upsertReview(f.db, f.actor, input(), NOW);
+    expect(review.ok).toBe(true);
+    if (!review.ok) return;
+    expect(review.cacheTags).toContain(`reviews:${f.eventId}`);
+    expect(review.cacheTags).not.toContain(`reviews:${review.reviewId}`);
+
+    await fillWindow(f.db, `postscript_create:${f.other}`, "postscript_create", 20, NOW);
+    const limited = await createReviewPostscript(
+      f.db,
+      f.other,
+      {
+        reviewRef: review.reviewId,
+        authorSlug: "author-p4",
+        asAnonymousWorkAuthor: false,
+        contentText: "作者附言。",
+      },
+      NOW,
+    );
+    expect(limited.ok).toBe(false);
+    if (!limited.ok) expect(limited.status).toBe(429);
+  });
+
+  it("tags a successful postscript with the event cache tag", async () => {
+    const f = await setup();
+    const review = await upsertReview(f.db, f.actor, input(), NOW);
+    expect(review.ok).toBe(true);
+    if (!review.ok) return;
+    const postscript = await createReviewPostscript(
+      f.db,
+      f.other,
+      {
+        reviewRef: review.reviewId,
+        authorSlug: "author-p4",
+        asAnonymousWorkAuthor: false,
+        contentText: "作者附言。",
+      },
+      NOW,
+    );
+    expect(postscript.ok).toBe(true);
+    if (postscript.ok) {
+      expect(postscript.cacheTags).toContain(`reviews:${f.eventId}`);
+      expect(postscript.cacheTags).not.toContain(`reviews:${review.reviewId}`);
+    }
   });
 });

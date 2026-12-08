@@ -30,13 +30,14 @@ export async function DELETE(
   request: Request,
   context: { params: Promise<{ slug: string; commentId: string }> },
 ): Promise<Response> {
-  const { commentId } = await context.params;
+  const { slug, commentId } = await context.params;
   const handle = await getDatabase();
   const { token, actor, sessionExpiresAt } = await authenticateRequest(handle.client, request);
   if (actor === null) return respond({ error: "unauthorized" }, 401, null, null);
 
   const outcome = await deleteWorkComment(handle.client, {
     actor,
+    workSlug: slug,
     commentId,
     now: new Date(),
   });

@@ -20,7 +20,8 @@ export type SkipReason =
   | "unsupported_type"
   | "empty_document"
   | "converted_source"
-  | "duplicate_work";
+  | "duplicate_work"
+  | "non_work";
 
 export interface InventoryEntry {
   /** 相对源根目录的 POSIX 路径。 */
@@ -64,7 +65,7 @@ export interface BundleAuthor {
   readonly legacySourceId: string;
   readonly slug: string;
   readonly displayName: string;
-  readonly isClaimable: false;
+  readonly isClaimable: boolean;
   readonly linkVisibility: "strictly_isolated";
 }
 
@@ -149,12 +150,24 @@ export interface BundleSalonPost {
   readonly publishedAt: string | null;
 }
 
+export interface BundleEventJudge {
+  readonly id: string;
+  readonly eventId: string;
+  /** 历史匿名席位必须携带 `${event_slug}:anon_judge:${slotIndex}` 命名空间。 */
+  readonly legacySourceId: string;
+  readonly judgePersonaAlias: string;
+  /** 原始评议人标签，供审计与稳定槽位复核；不参与公开展示。 */
+  readonly legacyReviewerLabel?: string;
+  readonly sortOrder: number;
+}
+
 export interface BundleReview {
   readonly id: string;
   readonly legacySourceId: string;
   readonly eventId: string;
   readonly trackId: string;
   readonly submissionId: string | null;
+  readonly judgeId: string | null;
   readonly judgeDisplayName: string;
   readonly bodyMarkdown: string;
   readonly passVote: "pass" | "fail" | "abstain" | null;
@@ -164,6 +177,16 @@ export interface BundleReview {
   readonly reviewerUserId: null;
   readonly publishedDateLabel: string | null;
   readonly secondsCount: number;
+}
+
+export interface BundleReviewPostscript {
+  readonly id: string;
+  readonly reviewId: string;
+  readonly legacySourceId: string;
+  readonly displayAlias: string;
+  readonly contentText: string;
+  readonly isWorkAuthor: 0 | 1;
+  readonly createdAt: string;
 }
 
 export interface BundleRedirect {
@@ -211,6 +234,55 @@ export interface PiiReport {
   }[];
 }
 
+export interface BundleDuplicateSelection {
+  readonly sourceId: string;
+  readonly canonicalSourceId: string;
+  readonly eventId: string | null;
+  readonly normalizedTitle: string;
+  readonly contentHash: string;
+  readonly reason:
+    | "duplicate_title_marker"
+    | "less_complete_content"
+    | "less_complete_media"
+    | "older_version"
+    | "duplicate_title"
+    | "duplicate_content_hash";
+}
+
+export interface BundleTitleDisambiguation {
+  readonly sourceId: string;
+  readonly eventId: string | null;
+  readonly originalTitle: string;
+  readonly displayTitle: string;
+  readonly reason: "same_title_distinct_content" | "same_title_distinct_context";
+}
+
+export interface BundleSimilarTitleGroup {
+  readonly similarity: number;
+  readonly works: readonly {
+    readonly sourceId: string;
+    readonly eventId: string | null;
+    readonly title: string;
+  }[];
+}
+
+export interface BundleUnresolvedReview {
+  readonly sourceId: string;
+  readonly sheetName: string;
+  readonly cellKey: string;
+  readonly workTitle: string;
+  readonly reason: "ambiguous_title" | "unmatched_title" | "no_target_review";
+  /** 保留正文摘要与哈希，确保待裁决记录可审计且不丢真内容。 */
+  readonly bodyExcerpt?: string;
+  readonly bodyText?: string;
+  readonly bodySha256?: string;
+  readonly eventId?: string;
+  readonly trackHint?: string | null;
+  readonly candidateCount?: number;
+  readonly candidateTitles?: readonly string[];
+  readonly detail?: string;
+}
+
 export interface BundleManifest {
   readonly version: 1;
   readonly generatedAt: string;
@@ -226,6 +298,18 @@ export interface BundleManifest {
    * importer 以 `manifest.reviews ?? []` 兼容；新 bundle 一律写出数组。
    */
   readonly reviews?: readonly BundleReview[];
+  readonly eventJudges?: readonly BundleEventJudge[];
+  readonly reviewPostscripts?: readonly BundleReviewPostscript[];
+  /** 同届归一标题重复组的确定性择一审计记录。 */
+  readonly versionSelections?: readonly BundleDuplicateSelection[];
+  /** 精确正文哈希跨届去重审计记录。 */
+  readonly contentHashSelections?: readonly BundleDuplicateSelection[];
+  /** 同标题但内容/来源上下文不同的保留作品展示名消歧记录。 */
+  readonly titleDisambiguations?: readonly BundleTitleDisambiguation[];
+  /** 近似标题仅报告，绝不自动删除。 */
+  readonly similarTitleGroups?: readonly BundleSimilarTitleGroup[];
+  /** 无法唯一映射到 submission 的历史评议，保留原文并记录待人工裁决。 */
+  readonly unresolvedReviews?: readonly BundleUnresolvedReview[];
   readonly comments: readonly BundleComment[];
   readonly salonPosts: readonly BundleSalonPost[];
   readonly redirects: readonly BundleRedirect[];

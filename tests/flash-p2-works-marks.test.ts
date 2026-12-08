@@ -930,6 +930,7 @@ describe("comment deletion", () => {
 
     const hard = await deleteWorkComment(db.client, {
       actor,
+      workSlug: "delete-work",
       commentId: leafId,
       now: new Date(P2_NOW),
     });
@@ -947,6 +948,7 @@ describe("comment deletion", () => {
     });
     const soft = await deleteWorkComment(db.client, {
       actor,
+      workSlug: "delete-work",
       commentId: parentId,
       now: new Date(P2_NOW),
     });
@@ -964,6 +966,7 @@ describe("comment deletion", () => {
 
     const again = await deleteWorkComment(db.client, {
       actor,
+      workSlug: "delete-work",
       commentId: parentId,
       now: new Date(isoAt(5_000)),
     });
@@ -986,6 +989,7 @@ describe("comment deletion", () => {
     const denied = expectDeleteFailure(
       await deleteWorkComment(db.client, {
         actor: actorFor(otherUserId, "stranger"),
+        workSlug: "delete-guard",
         commentId,
         now: new Date(P2_NOW),
       }),
@@ -995,6 +999,7 @@ describe("comment deletion", () => {
 
     const moderated = await deleteWorkComment(db.client, {
       actor: actorFor(adminId, "moderator", "admin"),
+      workSlug: "delete-guard",
       commentId,
       now: new Date(P2_NOW),
     });
@@ -1005,12 +1010,31 @@ describe("comment deletion", () => {
     const missing = expectDeleteFailure(
       await deleteWorkComment(db.client, {
         actor: actorFor(adminId, "moderator", "admin"),
+        workSlug: "delete-guard",
         commentId: randomUUID(),
         now: new Date(P2_NOW),
       }),
     );
     expect(missing.status).toBe(404);
     expect(missing.code).toBe("comment_not_found");
+  });
+  it("refuses to delete a comment through another work's slug", async () => {
+    const userId = await seedUser(db.client, { username: "slug-binder" });
+    const workId = await seedWork(db.client, { slug: "slug-owner", visibility: "published" });
+    await seedWork(db.client, { slug: "slug-other", visibility: "published" });
+    const commentId = await seedComment(db.client, { workId, userId, displayName: "绑定" });
+
+    const failure = expectDeleteFailure(
+      await deleteWorkComment(db.client, {
+        actor: actorFor(userId, "slug-binder"),
+        workSlug: "slug-other",
+        commentId,
+        now: new Date(P2_NOW),
+      }),
+    );
+    expect(failure.status).toBe(404);
+    expect(failure.code).toBe("comment_not_found");
+    expect(await countRows(db.client, "comments", "id = ?", [commentId])).toBe(1);
   });
 });
 

@@ -1,9 +1,21 @@
 /** 文本启发式：字数统计、段落语言分类、标题/摘要清理。 */
 import { classifyParagraphLang } from "./pii.js";
 
-export function normalizeWhitespace(input: string): string {
+/**
+ * 清理提取器可能留下的控制字符、私用区与替换字符。
+ * form-feed 是 PDF 的页分隔符，保留为段落分隔而不是直接删除。
+ */
+export function cleanExtractedText(input: string): string {
   return input
     .replace(/\r\n?/gu, "\n")
+    .replace(/\u000C/gu, "\n\n")
+    .replace(/[\u0000-\u0008\u000B\u000E-\u001F\u007F-\u009F]/gu, "")
+    .replace(/[\uE000-\uF8FF]/gu, "")
+    .replace(/\uFFFD/gu, "");
+}
+
+export function normalizeWhitespace(input: string): string {
+  return cleanExtractedText(input)
     .replace(/[\u00a0\u3000]/gu, " ")
     .replace(/[ \t]+/gu, " ")
     .replace(/ *\n */gu, "\n")

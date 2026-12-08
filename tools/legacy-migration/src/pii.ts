@@ -12,9 +12,19 @@ import type { PiiReport } from "./types.js";
 
 export const PII_MASK = "〔已隐去〕";
 
-const QQ_PATTERN = /Q{0,2}[Qq]\s*[:：]?\s*\d{5,12}/g;
+const QQ_LABEL_PATTERN =
+  /(?:qq|企鹅|扣扣)\s*(?:号|号码|账号|帐户|账户|id)?\s*[:：]?\s*\d{5,12}(?!\d)/gi;
+const QQ_BARE_PATTERN = /(?<![\d.])\d{5,12}(?![\d.])/g;
 const PHONE_PATTERN = /(?<!\d)1[3-9]\d{9}(?!\d)/g;
+const PHONE_CONTEXT_PATTERN = /(?:(?:\+|00)?86[-\s]?)?0\d{2,3}[-\s]?\d{7,8}(?!\d)/g;
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const NUMERIC_CONTEXT_PATTERN = /(?<![\d.])\d+(?![\d.])/g;
+
+const QQ_CONTEXT_BEFORE =
+  /(?:qq|企鹅|扣扣|联系方式|联系|加我|私信|账号|帐户|账户)\s*(?:[:：]|是|为|叫做|叫)?\s*$/i;
+const QQ_CONTEXT_AFTER = /^\s*(?:[:：]|是|为|叫做|叫)?\s*(?:qq|企鹅|扣扣|联系方式|联系|加我|私信)/i;
+const PHONE_CONTEXT_BEFORE =
+  /(?:电话|手机|座机|联系方式|联系|tel|phone|mobile)\s*(?:[:：]|是|为|叫做|叫)?\s*$/i;
 
 const CJK_CHAR = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
 const LATIN_CHAR = /[A-Za-z]/u;
@@ -37,12 +47,100 @@ export interface RedactResult {
   readonly counts: PiiScanCounts;
 }
 
-export function countPii(text: string): PiiScanCounts {
-  return {
-    qq: (text.match(QQ_PATTERN) ?? []).length,
-    phone: (text.match(PHONE_PATTERN) ?? []).length,
-    email: (text.match(EMAIL_PATTERN) ?? []).length,
+export type PiiAuditSourceKind =
+  | "work"
+  | "review"
+  | "review_postscript"
+  | "comment"
+  | "salon_post"
+  | "event"
+  | "author"
+  | "collection"
+  | "other";
+
+export interface PiiAuditSource {
+  readonly id: string;
+  readonly kind: PiiAuditSourceKind;
+  readonly text: string;
+}
+
+export interface PiiSourceAudit {
+  readonly id: string;
+  readonly kind: PiiAuditSourceKind;
+  readonly highRiskFindings: number;
+  readonly lowRiskNumericContextFindings: number;
+  readonly informationalAuditFindings: number;
+}
+
+export interface PiiAuditReport extends PiiReport {
+  /** 无联系方式上下文、长度 5–12 的裸数字；仅审计，不作为高危失败。 */
+  readonly lowRiskNumericContextFindings: number;
+  /** 所有未落入高危区间的裸数字，用于说明全源审计噪声规模。 */
+  readonly informationalAuditFindings: number;
+  readonly sources: readonly PiiSourceAudit[];
+}
+
+type HighRiskKind = "qq" | "phone" | "email";
+
+interface HighRiskMatch {
+  readonly kind: HighRiskKind;
+  readonly start: number;
+  readonly end: number;
+  readonly raw: string;
+}
+
+function hasContext(
+  text: string,
+  start: number,
+  end: number,
+  pattern: RegExp,
+  after?: RegExp,
+): boolean {
+  const before = text.slice(Math.max(0, start - 32), start);
+  return pattern.test(before) || (after ? after.test(text.slice(end, end + 32)) : false);
+}
+
+function findHighRiskMatches(text: string): HighRiskMatch[] {
+  const candidates: HighRiskMatch[] = [];
+  const add = (kind: HighRiskKind, match: RegExpMatchArray): void => {
+    const start = match.index ?? 0;
+    candidates.push({ kind, start, end: start + match[0].length, raw: match[0] });
   };
+
+  for (const match of text.matchAll(QQ_LABEL_PATTERN)) add("qq", match);
+  for (const match of text.matchAll(QQ_BARE_PATTERN)) {
+    if (
+      hasContext(
+        text,
+        match.index ?? 0,
+        (match.index ?? 0) + match[0].length,
+        QQ_CONTEXT_BEFORE,
+        QQ_CONTEXT_AFTER,
+      )
+    ) {
+      add("qq", match);
+    }
+  }
+  for (const match of text.matchAll(PHONE_PATTERN)) add("phone", match);
+  for (const match of text.matchAll(PHONE_CONTEXT_PATTERN)) {
+    if (
+      hasContext(text, match.index ?? 0, (match.index ?? 0) + match[0].length, PHONE_CONTEXT_BEFORE)
+    ) {
+      add("phone", match);
+    }
+  }
+  for (const match of text.matchAll(EMAIL_PATTERN)) add("email", match);
+
+  // A labelled QQ/mobile match can overlap its bare numeric candidate. Keep the
+  // longest span so one leak is counted and redacted exactly once.
+  candidates.sort((left, right) => left.start - right.start || right.end - left.end);
+  const accepted: HighRiskMatch[] = [];
+  for (const candidate of candidates) {
+    const previous = accepted.at(-1);
+    if (previous && candidate.start < previous.end) continue;
+    accepted.push(candidate);
+  }
+  return accepted;
 }
 
 function maskDigits(raw: string): string {
@@ -57,26 +155,86 @@ function maskEmail(raw: string): string {
   return `${raw.slice(0, 1)}***${raw.slice(at)}`;
 }
 
+function findingFor(sourceId: string, match: HighRiskMatch): PiiFinding {
+  if (match.kind === "email") {
+    return { sourceId, kind: "email", masked: `email:${maskEmail(match.raw)}` };
+  }
+  return {
+    sourceId,
+    kind: match.kind,
+    masked: `${match.kind}:${maskDigits(match.raw)}`,
+  };
+}
+
+const FINDING_KIND_ORDER: readonly HighRiskKind[] = ["qq", "phone", "email"];
+
+export function countPii(text: string): PiiScanCounts {
+  const matches = findHighRiskMatches(text);
+  return {
+    qq: matches.filter((match) => match.kind === "qq").length,
+    phone: matches.filter((match) => match.kind === "phone").length,
+    email: matches.filter((match) => match.kind === "email").length,
+  };
+}
+
+function isInsideHighRisk(match: RegExpMatchArray, highRisk: readonly HighRiskMatch[]): boolean {
+  const start = match.index ?? 0;
+  const end = start + match[0].length;
+  return highRisk.some((candidate) => start < candidate.end && end > candidate.start);
+}
+
+/** 扫描原始文本，返回不含原文的高危发现与低危数字噪声分层。 */
+export function auditPii(sources: readonly PiiAuditSource[]): PiiAuditReport {
+  const findings: PiiFinding[] = [];
+  const sourceAudits: PiiSourceAudit[] = [];
+  let lowRiskNumericContextFindings = 0;
+  let informationalAuditFindings = 0;
+
+  for (const source of sources) {
+    const highRisk = findHighRiskMatches(source.text);
+    const sourceFindings = FINDING_KIND_ORDER.flatMap((kind) =>
+      highRisk.filter((match) => match.kind === kind).map((match) => findingFor(source.id, match)),
+    );
+    findings.push(...sourceFindings);
+
+    let sourceLowRisk = 0;
+    let sourceInformational = 0;
+    for (const numeric of source.text.matchAll(NUMERIC_CONTEXT_PATTERN)) {
+      if (isInsideHighRisk(numeric, highRisk)) continue;
+      sourceInformational += 1;
+      if (numeric[0].length >= 5 && numeric[0].length <= 12) sourceLowRisk += 1;
+    }
+    lowRiskNumericContextFindings += sourceLowRisk;
+    informationalAuditFindings += sourceInformational;
+    sourceAudits.push({
+      id: source.id,
+      kind: source.kind,
+      highRiskFindings: sourceFindings.length,
+      lowRiskNumericContextFindings: sourceLowRisk,
+      informationalAuditFindings: sourceInformational,
+    });
+  }
+
+  return {
+    highRiskFindings: findings.length,
+    lowRiskMasked: 0,
+    lowRiskNumericContextFindings,
+    informationalAuditFindings,
+    findings,
+    sources: sourceAudits,
+  };
+}
+
 /** 对任意文本做一次高危 PII 替换，返回脱敏文本与审计报告。 */
 export function redactPii(text: string, sourceId: string): RedactResult {
-  const findings: PiiFinding[] = [];
-  let lowRiskMasked = 0;
-
-  let next = text.replace(QQ_PATTERN, (match) => {
-    findings.push({ sourceId, kind: "qq", masked: `qq:${maskDigits(match)}` });
-    lowRiskMasked += 1;
-    return PII_MASK;
-  });
-  next = next.replace(PHONE_PATTERN, (match) => {
-    findings.push({ sourceId, kind: "phone", masked: `phone:${maskDigits(match)}` });
-    lowRiskMasked += 1;
-    return PII_MASK;
-  });
-  next = next.replace(EMAIL_PATTERN, (match) => {
-    findings.push({ sourceId, kind: "email", masked: `email:${maskEmail(match)}` });
-    lowRiskMasked += 1;
-    return PII_MASK;
-  });
+  const matches = findHighRiskMatches(text);
+  const findings = FINDING_KIND_ORDER.flatMap((kind) =>
+    matches.filter((match) => match.kind === kind).map((match) => findingFor(sourceId, match)),
+  );
+  let next = text;
+  for (const match of [...matches].sort((left, right) => right.start - left.start)) {
+    next = `${next.slice(0, match.start)}${PII_MASK}${next.slice(match.end)}`;
+  }
 
   // 脱敏后重新扫描；正常情况下必然为 0，作为回归护栏。
   const residual = countPii(next);
@@ -86,15 +244,19 @@ export function redactPii(text: string, sourceId: string): RedactResult {
     text: next,
     report: {
       highRiskFindings,
-      lowRiskMasked,
+      lowRiskMasked: findings.length,
       findings,
     },
     counts: {
-      qq: findings.filter((f) => f.kind === "qq").length,
-      phone: findings.filter((f) => f.kind === "phone").length,
-      email: findings.filter((f) => f.kind === "email").length,
+      qq: findings.filter((finding) => finding.kind === "qq").length,
+      phone: findings.filter((finding) => finding.kind === "phone").length,
+      email: findings.filter((finding) => finding.kind === "email").length,
     },
   };
+}
+
+export function maskPii(text: string): string {
+  return redactPii(text, "audit").text;
 }
 
 /** 记录一条“已从 OOXML 元数据中丢弃真名”的发现（内容不保留真名）。 */

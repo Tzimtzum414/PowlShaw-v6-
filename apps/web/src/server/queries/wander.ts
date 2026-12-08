@@ -7,7 +7,8 @@
  * derived deterministically from sanitized `content_html`; the draw happens on
  * the client, so the cached pool itself must be random-free and stable.
  */
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
+import { connection } from "next/server";
 
 import {
   toPublicWorkBylinesDto,
@@ -168,9 +169,23 @@ export async function loadWanderFragments(client: LibsqlClient): Promise<WanderP
 }
 
 /** `'wander'` is the registered tag for the Empty Room pool (`01 §4`). */
-export async function getWanderPoolData(): Promise<WanderPageViewDto> {
+async function getWanderPoolDataCached(): Promise<WanderPageViewDto> {
   "use cache";
+  cacheLife("hours");
   cacheTag("wander");
   const handle = await getDatabase();
   return loadWanderFragments(handle.client);
+}
+
+/**
+ * `/wander` must render per request. Its static shell used to be authorized by
+ * build-time script hashes, but ISR regeneration rewrites the inlined Flight
+ * payload (prefetch-hint bits) and any changed fragment text, so no build-time
+ * hash can cover the regenerated HTML (see `docs/handoff/state-core.md`). The
+ * wrapper opts the page out of static generation; the proxy mints a per-request
+ * nonce and the `'wander'` data cache still serves the fragments.
+ */
+export async function getWanderPoolData(): Promise<WanderPageViewDto> {
+  await connection();
+  return getWanderPoolDataCached();
 }

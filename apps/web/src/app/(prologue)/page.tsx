@@ -16,6 +16,8 @@ import {
 import { STATIC_PROLOGUE_AUDIO_PATH } from "@/lib/ui/prologue-audio-manifest.generated";
 import { getPrologueCachedData } from "@/server/queries/prologue";
 
+export const instant = false;
+
 export async function generateMetadata(): Promise<Metadata> {
   const data = await getPrologueCachedData().catch(() => null);
   const title = data

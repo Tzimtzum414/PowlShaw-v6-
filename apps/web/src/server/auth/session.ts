@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
+import { tryDecodeURIComponent } from "../http/percent-decode.ts";
 
 export const SESSION_COOKIE = "ps_session";
 export const LOGGED_IN_COOKIE = "ps_logged_in";
@@ -21,7 +22,7 @@ export function readCookie(header: string | null, name: string): string | null {
   if (!header) return null;
   for (const part of header.split(";")) {
     const [key, ...rest] = part.trim().split("=");
-    if (key === name) return decodeURIComponent(rest.join("="));
+    if (key === name) return tryDecodeURIComponent(rest.join("="));
   }
   return null;
 }

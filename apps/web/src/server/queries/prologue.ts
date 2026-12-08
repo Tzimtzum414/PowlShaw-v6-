@@ -7,7 +7,8 @@
  * scope, so the static shell can render `pool[0]` and let the CSP-pinned
  * bootstrap script swap in another line on the first frame.
  */
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
+import { connection } from "next/server";
 
 import {
   FOUNDED_YEAR,
@@ -92,9 +93,26 @@ export async function loadPrologueData(client: LibsqlClient): Promise<ProloguePa
 }
 
 /** `'prologue'` + `'site-copy'` are the only tags `01 §4` registers for `/`. */
-export async function getPrologueCachedData(): Promise<ProloguePayloadDto> {
+async function getPrologueDataCached(): Promise<ProloguePayloadDto> {
   "use cache";
+  cacheLife("hours");
   cacheTag("prologue", "site-copy");
   const handle = await getDatabase();
   return loadPrologueData(handle.client);
+}
+
+/**
+ * Gate `/` payload for the current request.
+ *
+ * User ruling `A` (2026-12-08): every runtime render of `/` must be individually
+ * nonce-authorized, because Next regenerates a Flight payload with merged prefetch
+ * hints (and fresh content) that no build-time SHA-256 list can cover. `connection()`
+ * opts this route out of the prerendered shell while the inner `'use cache'` keeps
+ * the data cache and its tags, so `revalidateSiteConfigTags(["prologue", "site-copy"])`
+ * still publishes portal edits on the next request. `D66`'s "static shell" is recorded
+ * as an architecture exception in `docs/handoff/state-core.md`.
+ */
+export async function getPrologueCachedData(): Promise<ProloguePayloadDto> {
+  await connection();
+  return getPrologueDataCached();
 }

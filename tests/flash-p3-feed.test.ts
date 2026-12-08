@@ -283,12 +283,16 @@ describe("salon feed", () => {
     });
   }
 
-  it("lists only public, non-deleted posts with channel permalinks", async () => {
+  it("lists only public, non-deleted posts with notes anchors and thread permalinks", async () => {
     await seedSalonFeed();
     const xml = await loadSalonFeed(client, ORIGIN);
     expect(xml).toContain("<title>破晓 · 沙龙</title>");
     expect(occurrences(xml, "<item>")).toBe(2);
-    expect(xml).toContain("/salon/notes/post-note");
+    // `08 §1` has no `/salon/notes/[id]` route: a notes item must land on the
+    // notes-stream anchor (`#note-<postId>`), the same href `/search` hands out,
+    // otherwise every notes entry in the public feed is a 404.
+    expect(xml).toContain("/salon/notes#note-post-note");
+    expect(xml).not.toContain("/salon/notes/post-note");
     expect(xml).toContain("/salon/threads/post-thread");
     expect(xml).not.toContain("post-members");
     expect(xml).not.toContain("post-deleted");

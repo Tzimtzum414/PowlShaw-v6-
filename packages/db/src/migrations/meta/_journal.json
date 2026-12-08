@@ -8,6 +8,34 @@
       "when": 1796226812949,
       "tag": "0000_wandering_human_fly",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796592103000,
+      "tag": "0001_search_documents_fts",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796592104000,
+      "tag": "0002_preserve_fts_sentence_token",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796592105000,
+      "tag": "0003_v6_delta",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796592106000,
+      "tag": "0004_retire_book_originals",
+      "breakpoints": true
     }
   ]
 }

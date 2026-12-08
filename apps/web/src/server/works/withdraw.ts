@@ -14,6 +14,11 @@ import {
 } from "@powlshaw/contracts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
+import { scheduleSearchReindex } from "../events/reveal-drain.ts";
+import {
+  rebuildWorkChapterSearchDocument,
+  rebuildWorkSearchDocument,
+} from "../search/documents.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
   readNumber,
@@ -166,7 +171,7 @@ export async function withdrawWork(
   }
 
   try {
-    return await withWriteTransaction(client, async (tx) => {
+    const outcome = await withWriteTransaction(client, async (tx) => {
       const current = await loadWithdrawTarget(tx, params.workId);
       if (current === null) return worksWriteFailure("not_found", 404);
       if (!(await isWorkOwner(tx, current.id, params.actorId))) {
@@ -209,6 +214,18 @@ export async function withdrawWork(
         sql: "UPDATE work_chapters SET visibility = 'draft', updated_at = ? WHERE work_id = ?",
         args: [now.toISOString(), current.id],
       });
+      // The withdraw flips the parent to draft in this transaction, so the work and
+      // every chapter projection must disappear inside the same transaction rather
+      // than waiting for the cron drain (a stale chapter title would leak content
+      // the withdrawn work no longer exposes).
+      await rebuildWorkSearchDocument(tx, current.id, now.toISOString());
+      const chapters = await tx.execute({
+        sql: "SELECT id FROM work_chapters WHERE work_id = ?",
+        args: [current.id],
+      });
+      for (const chapter of chapters.rows) {
+        await rebuildWorkChapterSearchDocument(tx, String(chapter["id"]), now.toISOString());
+      }
 
       // Read the credited pen names and record the invalidation intent inside
       // the same transaction: a rollback must also discard the cache intent.
@@ -228,6 +245,11 @@ export async function withdrawWork(
         cacheTags: pendingTags.requested,
       };
     });
+    if (outcome.ok) {
+      // A withdraw returns the work to draft: its index row must disappear with it.
+      scheduleSearchReindex(client);
+    }
+    return outcome;
   } catch (error) {
     if (error instanceof PendingTagsCapacityError) {
       return worksWriteFailure("pending_tags_capacity", 503);

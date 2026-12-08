@@ -33,3 +33,8 @@ docs/handoff/**
 playwright-report/
 test-results/
 coverage/
+
+.agent-teams/
+
+# JSON-syntax overrides file (valid YAML 1.2 subset); prettier would re-emit YAML and break JSON.parse
+tools/legacy-migration/overrides.yaml

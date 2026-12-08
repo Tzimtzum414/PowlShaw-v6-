@@ -61,19 +61,44 @@ export function sentenceSegTokens(sentence: string): string {
   return segmentWords(sentence).join(" ");
 }
 
-/** Ordered bigrams for one sentence; never spans a sentence boundary. */
+/** Splits one sentence into runs of adjacent word-like characters. */
+function wordRuns(sentence: string): string[][] {
+  const runs: string[][] = [];
+  let current: string[] = [];
+  for (const char of Array.from(sentence.normalize("NFKC").toLowerCase())) {
+    if (WORD_LIKE.test(char)) {
+      current.push(char);
+      continue;
+    }
+    if (current.length > 0) {
+      runs.push(current);
+      current = [];
+    }
+  }
+  if (current.length > 0) runs.push(current);
+  return runs;
+}
+
+/**
+ * Ordered bigrams for one sentence; never spans a sentence boundary or a
+ * punctuation/space gap. Runs are joined with the same `_s_` token the index
+ * uses between sentences, so `你好，世界` stores `你好 _s_ 世界` and the
+ * pseudo-bigram `好世` can never match.
+ */
 export function sentenceBigramTokens(sentence: string): string {
-  const chars = Array.from(sentence.normalize("NFKC").toLowerCase()).filter((char) =>
-    WORD_LIKE.test(char),
-  );
-  if (chars.length < 2) {
-    return chars.join(" ");
+  const groups: string[] = [];
+  for (const run of wordRuns(sentence)) {
+    if (run.length < 2) {
+      groups.push(run.join(""));
+      continue;
+    }
+    const bigrams: string[] = [];
+    for (let index = 0; index < run.length - 1; index += 1) {
+      bigrams.push(`${run[index]}${run[index + 1]}`);
+    }
+    groups.push(bigrams.join(" "));
   }
-  const bigrams: string[] = [];
-  for (let index = 0; index < chars.length - 1; index += 1) {
-    bigrams.push(`${chars[index]}${chars[index + 1]}`);
-  }
-  return bigrams.join(" ");
+  return groups.join(` ${SENTENCE_SENTINEL} `);
 }
 
 export interface SegmentedColumns {

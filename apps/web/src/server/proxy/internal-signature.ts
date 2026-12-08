@@ -1,7 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const INTERNAL_REWRITE_HEADER = "x-ps-internal-rewrite";
-export const INTERNAL_USER_HEADER = "x-ps-internal-user";
 export const INTERNAL_HEADER_PREFIX = "x-ps-internal-";
 export const INTERNAL_SIGNATURE_WINDOW_SECONDS = 5;
 
@@ -85,68 +84,12 @@ export function verifyInternalRewrite(input: VerifyRewriteInput): boolean {
   return constantTimeEqual(expected, parts[3] ?? "");
 }
 
-export interface InternalUserContext {
-  userId: string;
-  role: string;
-  status: string;
-  sessionId: string;
-  ts: number;
-}
-
-/** Header format: v1.<ts>.<payloadB64>.<hmac(v1.ts.payloadB64)> */
-export function signInternalUser(secret: string, context: InternalUserContext): string {
-  const payload = Buffer.from(JSON.stringify(context), "utf8").toString("base64url");
-  const signed = `v1.${context.ts}.${payload}`;
-  const signature = hmac(secret, signed).toString("base64url");
-  return `${signed}.${signature}`;
-}
-
-export function verifyInternalUser(
-  secret: string,
-  value: string | null | undefined,
-  nowSeconds: number,
-): InternalUserContext | null {
-  if (!value) return null;
-  const parts = value.split(".");
-  if (parts.length !== 4 || parts[0] !== "v1") return null;
-  const ts = Number(parts[1]);
-  if (
-    !Number.isInteger(ts) ||
-    ts <= 0 ||
-    Math.abs(nowSeconds - ts) > INTERNAL_SIGNATURE_WINDOW_SECONDS
-  ) {
-    return null;
-  }
-  const signed = `v1.${parts[1]}.${parts[2]}`;
-  const expected = hmac(secret, signed).toString("base64url");
-  if (!constantTimeEqual(expected, parts[3] ?? "")) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(parts[2] ?? "", "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null) return null;
-  const record = parsed as Record<string, unknown>;
-  if (
-    typeof record["userId"] !== "string" ||
-    typeof record["role"] !== "string" ||
-    typeof record["status"] !== "string" ||
-    typeof record["sessionId"] !== "string" ||
-    typeof record["ts"] !== "number"
-  ) {
-    return null;
-  }
-  if (record["ts"] !== ts) return null;
-  return {
-    userId: record["userId"],
-    role: record["role"],
-    status: record["status"],
-    sessionId: record["sessionId"],
-    ts: record["ts"],
-  };
-}
-
+/**
+ * Proxy-internal headers never reach a render. The signed user header was
+ * removed in V6.1 (no consumer existed, and a cacheable copy could replay one
+ * request's actor into another); the prefix sweep stays as a defence in depth
+ * so an upstream that still sets any `x-ps-internal-*` value is stripped.
+ */
 export function stripInternalHeaders(headers: Headers): void {
   const doomed: string[] = [];
   headers.forEach((_value, key) => {

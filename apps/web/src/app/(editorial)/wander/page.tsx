@@ -3,6 +3,8 @@ import { EmptyRoomClient } from "@/components/wander/EmptyRoomClient";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 import { getWanderPoolData } from "@/server/queries/wander";
 
+export const instant = false;
+
 export async function generateMetadata(): Promise<Metadata> {
   const copy = await getResolvedSiteCopyCached();
   return {

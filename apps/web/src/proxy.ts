@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDatabase } from "../../../packages/db/src/client";
-import { evaluateGate, type ProxyActor, type ProxyDecision } from "./server/proxy/gate";
+import { evaluateGate, type ProxyDecision } from "./server/proxy/gate";
 import {
   isRetiredLabSubpath,
   isRetiredLoreMediaPath,
@@ -8,16 +8,16 @@ import {
 } from "./server/proxy/v6-redirects";
 import {
   INTERNAL_REWRITE_HEADER,
-  INTERNAL_USER_HEADER,
   applyNoindex,
   applyPrivateNoStore,
   clearedSessionCookies,
   readRequestCookie,
-  signInternalRewrite,
-  signInternalUser,
   stripInternalHeaders,
   verifyInternalRewrite,
 } from "./server/proxy/internal-signature";
+import { buildCspPolicy, createCspNonce, shouldApplyHtmlNonceCsp } from "./lib/server/csp";
+import { createForbiddenResponse } from "./server/http/forbidden-response";
+import { requestOriginDecision } from "./server/http/origin";
 
 export const SESSION_COOKIE_NAME = "ps_session";
 
@@ -36,7 +36,11 @@ function applyDecisionHeaders(response: NextResponse, decision: ProxyDecision): 
   if (decision.privateNoStore) applyPrivateNoStore(response.headers);
   if ("noindex" in decision && decision.noindex) applyNoindex(response.headers);
   if (decision.clearCookies) {
-    const secure = process.env.NODE_ENV === "production";
+    // Mirror `secureCookies()`: production never downgrades, and a local
+    // `PS_SECURE_COOKIES=1` keeps the cleared cookie attributes in step with
+    // the issued one.
+    const secure =
+      process.env.NODE_ENV === "production" || process.env["PS_SECURE_COOKIES"] === "1";
     for (const { name, ...options } of clearedSessionCookies(secure)) {
       response.cookies.set(name, "", options);
     }
@@ -44,55 +48,92 @@ function applyDecisionHeaders(response: NextResponse, decision: ProxyDecision): 
   response.headers.set("x-ps-gate", "1");
 }
 
-function signUserHeader(secret: string, actor: ProxyActor, nowSeconds: number): string {
-  return signInternalUser(secret, {
-    userId: actor.id,
-    role: actor.role,
-    status: actor.status,
-    sessionId: actor.sessionId,
-    ts: nowSeconds,
-  });
+const SPECIMEN_WHEEL_EDITION_PATH = /^\/specimen\/wheel\/([^/]+)\/?$/;
+
+/**
+ * `(editorial)/specimen/wheel/[edition]` clamps any edition to 1..10 and the
+ * build only prerenders `/specimen/wheel/1` … `/specimen/wheel/10`. Next 16.4
+ * treats the other editions as on-demand static (dynamicRoutes with a null
+ * fallback), so its internal route cache can replay a body rendered for an
+ * earlier request — with that request's nonce and runtime Flight scripts that
+ * the build-time hash allowlist cannot cover. Rewriting to the canonical
+ * prerendered edition keeps the URL and the gate decision, but the render now
+ * comes from the static shell with a hash-only CSP. This mirrors the page's
+ * own parseInt/clamp so `/specimen/wheel/11`, `/specimen/wheel/01`, `1abc` and
+ * `/specimen/wheel/foo` behave exactly as before.
+ */
+export function canonicalSpecimenWheelPath(pathname: string): string | null {
+  const match = SPECIMEN_WHEEL_EDITION_PATH.exec(pathname);
+  if (!match) return null;
+  let edition: string;
+  try {
+    edition = decodeURIComponent(match[1] ?? "");
+  } catch {
+    return null;
+  }
+  const parsed = Number.parseInt(edition, 10);
+  const clamped = Number.isFinite(parsed) && parsed >= 1 && parsed <= 10 ? parsed : 10;
+  const canonical = "/specimen/wheel/" + clamped;
+  return pathname === canonical ? null : canonical;
 }
 
 function nextWithHeaders(
   request: NextRequest,
   decision: Extract<ProxyDecision, { kind: "pass" }>,
-  secret: string | null,
 ): NextResponse {
   const headers = new Headers(request.headers);
   stripInternalHeaders(headers);
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  if (decision.actor && secret) {
-    headers.set(INTERNAL_USER_HEADER, signUserHeader(secret, decision.actor, nowSeconds));
-  }
-  const response = NextResponse.next({ request: { headers } });
+  const canonicalPath = canonicalSpecimenWheelPath(request.nextUrl.pathname);
+  // Judge the CSP against the route that will actually render. The canonical
+  // edition is a build-time prerendered route, so it must stay hash-only and
+  // must not receive a nonce that its cached shell cannot carry.
+  const effectivePathname = canonicalPath ?? request.nextUrl.pathname;
+  const csp = shouldApplyHtmlNonceCsp({
+    method: request.method,
+    pathname: effectivePathname,
+    search: request.nextUrl.search,
+    headers: request.headers,
+  })
+    ? buildCspPolicy(createCspNonce())
+    : null;
+  // Next only stamps the nonce onto per-request scripts when it finds the
+  // policy on the *request* headers it is about to render.
+  if (csp) headers.set("Content-Security-Policy", csp);
+  const response = canonicalPath
+    ? NextResponse.rewrite(new URL(canonicalPath + request.nextUrl.search, request.url), {
+        request: { headers },
+      })
+    : NextResponse.next({ request: { headers } });
   applyDecisionHeaders(response, decision);
-  return response;
-}
-
-function rewriteWithSignature(
-  request: NextRequest,
-  targetPath: string,
-  status: 403 | 200,
-  decision: ProxyDecision,
-  secret: string | null,
-): NextResponse {
-  const headers = new Headers(request.headers);
-  stripInternalHeaders(headers);
-  if (secret) {
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    headers.set(INTERNAL_REWRITE_HEADER, signInternalRewrite({ secret, targetPath, nowSeconds }));
+  // Same policy on the response so the browser also hashes the static shell and
+  // accepts the nonce-bearing dynamic scripts. This overwrites the frozen
+  // next.config header for navigations.
+  if (csp) {
+    response.headers.set("Content-Security-Policy", csp);
+    // A per-request nonce must never be shared through a cache. Dynamic routes
+    // already render `private, no-store`; pin it here too so a route that later
+    // becomes cacheable cannot leak one request's nonce to another.
+    response.headers.set("Cache-Control", "private, no-store");
+    // Defence in depth: if a route is ever served from an ISR/route cache while
+    // carrying a nonce, the cache-state headers must not advertise it as
+    // shareable. (The poisoned route-cache regression is covered by the tests.)
+    response.headers.delete("x-nextjs-cache");
+    response.headers.delete("x-vercel-cache");
   }
-  const response = NextResponse.rewrite(new URL(targetPath, request.url), {
-    status,
-    request: { headers },
-  });
-  applyDecisionHeaders(response, decision);
   return response;
 }
 
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
+  // CSRF hardening runs before routing and before any gate query: a browser
+  // request that did not originate here must not reach a write handler.
+  const origin = requestOriginDecision(request);
+  if (!origin.allowed) {
+    const response = plain(403, { "x-ps-gate": "1" });
+    applyPrivateNoStore(response.headers);
+    response.headers.set("x-ps-origin", origin.reason ?? "rejected");
+    return response;
+  }
   const staticRedirect = resolveV6StaticRedirect(pathname, search);
   if (staticRedirect) {
     const response = NextResponse.redirect(new URL(staticRedirect, request.url), 308);
@@ -156,14 +197,22 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
 
   switch (decision.kind) {
     case "pass":
-      return nextWithHeaders(request, decision, secret);
+      return nextWithHeaders(request, decision);
     case "redirect": {
       const response = NextResponse.redirect(new URL(decision.location, request.url), 307);
       applyDecisionHeaders(response, decision);
       return response;
     }
-    case "rewrite":
-      return rewriteWithSignature(request, decision.targetPath, decision.status, decision, secret);
+    case "rewrite": {
+      // Next drops the status of a middleware rewrite (`resolve-routes.js`),
+      // so a rewrite to the forbidden page would answer 200. Return the
+      // script-free forbidden document directly instead; the gate decision
+      // (kind/targetPath/status) still describes the same access rule and is
+      // what the unit tests assert.
+      const response = createForbiddenResponse();
+      applyDecisionHeaders(response, decision);
+      return response;
+    }
     case "deny": {
       const response = plain(decision.status, { "x-ps-gate": "1" });
       applyDecisionHeaders(response, decision);

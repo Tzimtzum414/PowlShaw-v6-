@@ -29,6 +29,7 @@ import {
 
 import { countWorkskinWords, sanitizeWorkDocument } from "../../lib/server/workskin-sandbox.ts";
 import { withWriteTransaction } from "../auth/identity.ts";
+import { scheduleSearchReindex } from "../events/reveal-drain.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import {
   isUniqueViolation,
@@ -814,7 +815,11 @@ export async function publishWork(
   };
 
   if (existing !== null) {
-    return publishIntoDatabase(client, databaseInput);
+    const core = await publishIntoDatabase(client, databaseInput);
+    // Publish/edit flips `needs_search_reindex`; drain the index post-response so the
+    // work is searchable immediately, with the cron pass as the durable fallback.
+    if (core.ok) scheduleSearchReindex(client);
+    return core;
   }
 
   // A derived slug is the only retryable UNIQUE collision: regenerate entropy
@@ -843,7 +848,10 @@ export async function publishWork(
       };
     }
     const core = await publishIntoDatabase(client, databaseInput);
-    if (core.ok) return core;
+    if (core.ok) {
+      scheduleSearchReindex(client);
+      return core;
+    }
     if (core.code === "slug_taken" && !explicitSlug) continue;
     return core;
   }

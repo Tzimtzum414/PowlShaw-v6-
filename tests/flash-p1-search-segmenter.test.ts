@@ -50,6 +50,11 @@ describe("search segmenter — dual columns with _s_ sentinel", () => {
     expect(buildSegmentedColumns("甲。乙").bigramTokens).toBe(`甲 ${SENTENCE_SENTINEL} 乙`);
   });
 
+  it("marks punctuation and space gaps inside a sentence with the sentinel", () => {
+    expect(buildSegmentedColumns("你好，世界").bigramTokens).toBe(`你好 ${SENTENCE_SENTINEL} 世界`);
+    expect(buildSegmentedColumns("你好 世界").bigramTokens).toBe(`你好 ${SENTENCE_SENTINEL} 世界`);
+  });
+
   it("returns empty columns for blank input", () => {
     expect(buildSegmentedColumns("   ")).toEqual({ segTokens: "", bigramTokens: "" });
   });
@@ -102,6 +107,38 @@ describe("search segmenter — FTS5 cross-sentence behavior", () => {
         `SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH '"破晓" AND "长夜"'`,
       );
       expect(both.rows.map((row) => Number(row["rowid"]))).toEqual([1]);
+    } finally {
+      handle.client.close();
+    }
+  });
+
+  it("does not match a pseudo-bigram across punctuation inside one sentence", async () => {
+    const handle = await createMemoryDatabase();
+    try {
+      await ensureFtsTable(handle.db);
+      const columns = buildSegmentedColumns("你好，世界");
+      await upsertFtsRow(handle.db, {
+        rowid: 1,
+        titleSegTokens: columns.segTokens,
+        titleBigramTokens: columns.bigramTokens,
+        bodySegTokens: columns.segTokens,
+        bodyBigramTokens: columns.bigramTokens,
+      });
+
+      const pseudo = await handle.client.execute(
+        `SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH '"好世"'`,
+      );
+      expect(pseudo.rows).toHaveLength(0);
+
+      const real = await handle.client.execute(
+        `SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH '"世界"'`,
+      );
+      expect(real.rows.map((row) => Number(row["rowid"]))).toEqual([1]);
+
+      const phrase = await handle.client.execute(
+        `SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH '"你好 世界"'`,
+      );
+      expect(phrase.rows.map((row) => Number(row["rowid"]))).toEqual([1]);
     } finally {
       handle.client.close();
     }

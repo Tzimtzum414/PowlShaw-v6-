@@ -19,19 +19,33 @@ import {
 } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
+import { enforceActionRateLimit } from "../auth/rate-limit.ts";
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import { findReadingBookBySlug, READING_GATE_SQL } from "./permissions.ts";
+import { rebuildEssaySearchDocument } from "../search/documents.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
+
+/**
+ * 01 §4 R5 — user-generated content is rate limited per account. Kept local so
+ * this lane owns its budget without touching the shared `ACTION_POLICIES` table.
+ */
+const ESSAY_WRITE_WINDOW_MS = 10 * 60 * 1000;
+const ESSAY_WRITE_LIMIT = 30;
 
 export type UpsertReadingEssayResult =
   | { readonly ok: true; readonly essayRef: string; readonly created: boolean }
   | {
       readonly ok: false;
       readonly code:
-        "book_unavailable" | "author_invalid" | "quote_limit_exceeded" | "invalid_chapter";
-      readonly status: 400 | 403 | 404;
+        | "book_unavailable"
+        | "author_invalid"
+        | "quote_limit_exceeded"
+        | "invalid_chapter"
+        | "rate_limited";
+      readonly status: 400 | 403 | 404 | 429;
+      readonly retryAfterSeconds?: number;
     };
 
 function asEssay(row: Record<string, unknown>): ReadingEssayRow {
@@ -212,6 +226,22 @@ export async function upsertReadingEssay(
   input: UpsertReadingEssayInput,
   now: Date = new Date(),
 ): Promise<UpsertReadingEssayResult> {
+  const limited = await enforceActionRateLimit(client, {
+    scopeKey: `reading_essay:${actorId}`,
+    actionType: "reading_essay",
+    limit: ESSAY_WRITE_LIMIT,
+    windowMs: ESSAY_WRITE_WINDOW_MS,
+    now,
+  });
+  if (!limited.allowed) {
+    return {
+      ok: false,
+      code: "rate_limited",
+      status: 429,
+      retryAfterSeconds: limited.retryAfterSeconds,
+    };
+  }
+
   const book = await findReadingBookBySlug(client, input.bookSlug);
   if (!book || book.status === "taken_down") {
     return { ok: false, code: "book_unavailable", status: 404 };
@@ -295,6 +325,8 @@ export async function upsertReadingEssay(
         ],
       });
     }
+    // 01 §5.5 — converge the essay document in the same transaction as its row.
+    await rebuildEssaySearchDocument(tx, essayRef, nowIso);
     await mergePendingTagsInTransaction(tx, [cacheTag.reading(book.slug)]);
     return { ok: true, essayRef, created } as const;
   });

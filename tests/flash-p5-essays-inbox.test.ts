@@ -226,6 +226,12 @@ describe("P5.3 reading essay writes", () => {
     );
     expect(result).toMatchObject({ ok: true, created: true });
     expect(await countRows(handle.client, "reading_essays")).toBe(1);
+    // 01 §5.5 — the upsert converges the essay document (scope follows visibility).
+    const doc = await handle.client.execute(
+      "SELECT doc_type, visibility_scope, is_spoiler_zone FROM search_documents WHERE doc_type = 'essay'",
+    );
+    expect(doc.rows).toHaveLength(1);
+    expect(doc.rows[0]).toMatchObject({ visibility_scope: "public", is_spoiler_zone: 0 });
   });
 
   it("rejects 1001 computed quote words for a public essay", async () => {
@@ -282,6 +288,14 @@ describe("P5.3 reading essay writes", () => {
     );
     expect(second).toMatchObject({ ok: true, created: false });
     expect(await countRows(handle.client, "reading_essays")).toBe(1);
+    const converged = await handle.client.execute(
+      "SELECT visibility_scope, is_spoiler_zone FROM search_documents WHERE doc_type = 'essay'",
+    );
+    expect(converged.rows).toHaveLength(1);
+    expect(converged.rows[0]).toMatchObject({
+      visibility_scope: "members_only",
+      is_spoiler_zone: 1,
+    });
     const result = await handle.client.execute("SELECT * FROM reading_essays");
     expect(result.rows[0]).toMatchObject({
       title: "修订标题",
@@ -360,6 +374,47 @@ describe("P5.3 reading essay writes", () => {
       args: [bookId],
     });
     expect(await listPublicReadingEssays(handle.client, BOOK_SLUG)).toEqual([]);
+  });
+});
+
+describe("P5.3 reading essay write rate limit", () => {
+  async function saturateEssayLimit(now: Date): Promise<void> {
+    const expires = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+    await handle.client.execute({
+      sql: `INSERT INTO action_rate_limits
+              (scope_key, action_type, hit_count, window_started_at, expires_at, updated_at)
+            VALUES (?, 'reading_essay', 30, ?, ?, ?)`,
+      args: [`reading_essay:${actorId}`, now.toISOString(), expires, now.toISOString()],
+    });
+  }
+
+  it("rejects the write once the per-account window is exhausted", async () => {
+    const now = new Date();
+    await saturateEssayLimit(now);
+    const result = await upsertReadingEssay(handle.client, actorId, essayInput(), now);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe("rate_limited");
+    expect(result.status).toBe(429);
+    expect(result.retryAfterSeconds).toBeGreaterThan(0);
+    expect(await countRows(handle.client, "reading_essays")).toBe(0);
+  });
+
+  it("surfaces the rate limit as a 429 with Retry-After from the route", async () => {
+    await saturateEssayLimit(new Date());
+    const response = await essayRoute(
+      sessionRequest(`${BASE}/api/reading/${BOOK_SLUG}/essays`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(essayInput()),
+      }),
+      essayContext(),
+    );
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toMatchObject({ error: "rate_limited" });
+    expect(await countRows(handle.client, "reading_essays")).toBe(0);
   });
 });
 

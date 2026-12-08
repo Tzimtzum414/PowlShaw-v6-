@@ -1,5 +1,6 @@
-import { after, NextResponse } from "next/server";
+import { after } from "next/server";
 import { getDatabase } from "../../../../../server/db";
+import { privateJson } from "../../../../../server/http/private-response";
 import { resolveActor } from "../../../../../server/auth/session";
 import { getStorageProvider } from "../../../../../server/storage";
 import { authorizeUploadTarget } from "../../../../../server/uploads/authorize";
@@ -10,24 +11,24 @@ import { processUploadJob } from "../../../../../server/uploads/pipeline";
 export async function POST(request: Request): Promise<Response> {
   const handle = await getDatabase();
   const actor = await resolveActor(handle.client, request);
-  if (!actor) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (!actor) return privateJson({ error: "unauthorized" }, 401);
 
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ error: "invalid_json" }, { status: 400 });
+    return privateJson({ error: "invalid_json" }, 400);
   }
   const jobId = typeof body["jobId"] === "string" ? body["jobId"] : "";
-  if (!jobId) return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+  if (!jobId) return privateJson({ error: "invalid_request" }, 400);
 
   const job = await getUploadJob(handle.client, jobId);
-  if (!job) return NextResponse.json({ error: "not_found" }, { status: 404 });
+  if (!job) return privateJson({ error: "not_found" }, 404);
   if (job.uploaderUserId !== actor.id && actor.role !== "admin") {
-    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    return privateJson({ error: "forbidden" }, 403);
   }
   if (job.status === "committed" || job.status === "failed") {
-    return NextResponse.json({ error: "already_terminal", status: job.status }, { status: 409 });
+    return privateJson({ error: "already_terminal", status: job.status }, 409);
   }
   // Re-check at commit time: authorisation may have changed since presign.
   const authorization = await authorizeUploadTarget(
@@ -43,7 +44,7 @@ export async function POST(request: Request): Promise<Response> {
         : authorization.reason === "target_not_found"
           ? 404
           : 403;
-    return NextResponse.json({ error: authorization.reason }, { status });
+    return privateJson({ error: authorization.reason }, status);
   }
 
   const storage = getStorageProvider();
@@ -55,5 +56,5 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     void run();
   }
-  return NextResponse.json({ jobId, status: "processing" }, { status: 202 });
+  return privateJson({ jobId, status: "processing" }, 202);
 }

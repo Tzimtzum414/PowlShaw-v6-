@@ -11,6 +11,7 @@
  * upload presigner so a single SQL statement is the whole gate.
  */
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
+import { UNTRUSTED_IP_HASH } from "./tokens";
 
 export const AUTH_WINDOW_MS = 15 * 60 * 1000;
 export const AUTH_LOCK_MS = 15 * 60 * 1000;
@@ -31,6 +32,23 @@ export const AUTH_IP_POLICY: AuthLimiterPolicy = Object.freeze({
   windowMs: AUTH_WINDOW_MS,
   lockMs: AUTH_LOCK_MS,
 });
+/**
+ * M14 — when the deployment cannot prove the client IP, all requests share the
+ * single `untrusted` bucket. A 20/15min global cap would let an attacker lock
+ * the whole site out of sign-in, so the degraded bucket is a wider backstop:
+ * the per-account layer (5/15min) still pins targeted accounts, while one
+ * attacker can never exhaust the shared bucket quickly enough to lock everyone
+ * out. Trusted-platform deployments keep the strict 20/15min layer.
+ */
+export const AUTH_UNTRUSTED_IP_POLICY: AuthLimiterPolicy = Object.freeze({
+  limit: 100,
+  windowMs: AUTH_WINDOW_MS,
+  lockMs: AUTH_LOCK_MS,
+});
+
+function ipLayerPolicy(ipHash: string): AuthLimiterPolicy {
+  return ipHash === UNTRUSTED_IP_HASH ? AUTH_UNTRUSTED_IP_POLICY : AUTH_IP_POLICY;
+}
 
 export interface AuthAttemptContext {
   username: string;
@@ -134,7 +152,7 @@ export async function recordAuthFailure(
   const now = context.now ?? new Date();
   const keys = authScopeKeys(context);
   await bumpCounter(client, { scopeKey: keys.userIp, policy: AUTH_USER_IP_POLICY }, now);
-  await bumpCounter(client, { scopeKey: keys.ip, policy: AUTH_IP_POLICY }, now);
+  await bumpCounter(client, { scopeKey: keys.ip, policy: ipLayerPolicy(context.ipHash) }, now);
 }
 
 /**
@@ -211,8 +229,12 @@ const minutes = (value: number): number => value * 60 * 1000;
 /** 01 §4 R5 — shared presets; routes may narrow but never widen them silently. */
 export const ACTION_POLICIES: Readonly<Record<string, ActionPolicy>> = Object.freeze({
   auth_register: { limit: 5, windowMs: minutes(60) },
+  // M14 — shared (untrusted-IP) variants keep a single attacker from
+  // exhausting the whole deployment's registration/reset quota.
+  auth_register_untrusted: { limit: 30, windowMs: minutes(60) },
   auth_login: { limit: 20, windowMs: minutes(15) },
   auth_reset: { limit: 5, windowMs: minutes(15) },
+  auth_reset_untrusted: { limit: 60, windowMs: minutes(15) },
   auth_change_password: { limit: 5, windowMs: minutes(15) },
   work_save: { limit: 120, windowMs: minutes(10) },
   work_publish: { limit: 20, windowMs: minutes(10) },
@@ -222,6 +244,17 @@ export const ACTION_POLICIES: Readonly<Record<string, ActionPolicy>> = Object.fr
   work_preview: { limit: 120, windowMs: minutes(5) },
   claim_submit: { limit: 5, windowMs: minutes(60) },
   author_profile_update: { limit: 10, windowMs: minutes(10) },
+  // 08 §4 R1 — salon write paths (posting is the scarce action; edits/replies/deletes are looser).
+  salon_post: { limit: 10, windowMs: minutes(10) },
+  salon_post_update: { limit: 30, windowMs: minutes(10) },
+  salon_reply: { limit: 30, windowMs: minutes(10) },
+  salon_delete: { limit: 20, windowMs: minutes(10) },
+  // 06 §6 — review writes share `action_rate_limits`; the review body, the
+  // second toggle and the single postscript each get their own namespace so a
+  // vote farmer cannot launder attempts across surfaces.
+  review_write: { limit: 20, windowMs: minutes(10) },
+  review_second: { limit: 60, windowMs: minutes(10) },
+  postscript_create: { limit: 20, windowMs: minutes(10) },
 });
 
 export function policyForAction(actionType: string): ActionPolicy {

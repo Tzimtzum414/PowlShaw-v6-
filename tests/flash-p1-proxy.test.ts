@@ -14,15 +14,12 @@ import {
 } from "../apps/web/src/server/proxy/v6-redirects";
 import {
   INTERNAL_REWRITE_HEADER,
-  INTERNAL_USER_HEADER,
   clearedSessionCookies,
   readRequestCookie,
   safeNextPath,
   signInternalRewrite,
-  signInternalUser,
   stripInternalHeaders,
   verifyInternalRewrite,
-  verifyInternalUser,
 } from "../apps/web/src/server/proxy/internal-signature";
 
 interface GateExpectation {
@@ -261,33 +258,12 @@ describe("internal signature primitives", () => {
     }
   });
 
-  it("round-trips a user signature and exposes the context", () => {
-    const value = signInternalUser(secret, {
-      userId: "u1",
-      role: "member",
-      status: "active",
-      sessionId: "s1",
-      ts: NOW,
-    });
-    expect(verifyInternalUser(secret, value, NOW)).toEqual({
-      userId: "u1",
-      role: "member",
-      status: "active",
-      sessionId: "s1",
-      ts: NOW,
-    });
-  });
-
-  it("rejects expired or tampered user signatures", () => {
-    const value = signInternalUser(secret, {
-      userId: "u1",
-      role: "member",
-      status: "active",
-      sessionId: "s1",
-      ts: NOW,
-    });
-    expect(verifyInternalUser(secret, value, NOW + 6)).toBeNull();
-    expect(verifyInternalUser("another-secret", value, NOW)).toBeNull();
+  it("no longer signs or forwards an internal user header", () => {
+    // The signed `x-ps-internal-user` header was retired with r2: it had no
+    // consumer and a cacheable copy could replay another request's actor.
+    const headers = new Headers({ "x-ps-internal-user": "forged" });
+    stripInternalHeaders(headers);
+    expect(headers.get("x-ps-internal-user")).toBeNull();
   });
 
   it("strips every internal header case-insensitively", () => {
@@ -298,7 +274,7 @@ describe("internal signature primitives", () => {
       "content-type": "text/html",
     });
     stripInternalHeaders(headers);
-    expect(headers.get(INTERNAL_USER_HEADER)).toBeNull();
+    expect(headers.get("x-ps-internal-user")).toBeNull();
     expect(headers.get(INTERNAL_REWRITE_HEADER)).toBeNull();
     expect(headers.get("x-ps-internal-other")).toBeNull();
     expect(headers.get("content-type")).toBe("text/html");

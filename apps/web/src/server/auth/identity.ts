@@ -32,6 +32,7 @@ import {
 } from "./session-store";
 import {
   RESET_CODE_TTL_MS,
+  UNTRUSTED_IP_HASH,
   constantTimeStringEqual,
   generateResetCode,
   hashResetCode,
@@ -52,7 +53,8 @@ export type IdentityErrorCode =
   | "reset_token_invalid"
   | "password_unchanged"
   | "not_found"
-  | "forbidden";
+  | "forbidden"
+  | "last_admin_protected";
 
 export interface IdentityFailure {
   ok: false;
@@ -94,6 +96,9 @@ export async function withWriteTransaction<T>(
 export function normalizeUsername(value: string): string {
   return value.trim().normalize("NFKC").toLowerCase();
 }
+
+/** Thrown inside the write transaction when the last active admin would be lost. */
+class LastAdminProtectedError extends Error {}
 
 function failure(
   code: IdentityErrorCode,
@@ -161,7 +166,11 @@ export async function registerWithInvite(
   if (!parsed.success) return failure("invalid_input", 400);
   const input = parsed.data;
   if (!isAcceptablePassword(input.password)) return failure("invalid_input", 400);
-  const actionLimit = await enforceNamedAction(client, "auth_register", `ip:${context.ipHash}`);
+  const actionLimit = await enforceNamedAction(
+    client,
+    context.ipHash === UNTRUSTED_IP_HASH ? "auth_register_untrusted" : "auth_register",
+    `ip:${context.ipHash}`,
+  );
   if (!actionLimit.allowed) return failure("rate_limited", 429, actionLimit.retryAfterSeconds);
   const username = normalizeUsername(input.username);
   const now = context.now ?? new Date();
@@ -361,7 +370,11 @@ export async function resetPassword(
   const parsed = resetPasswordInputSchema.safeParse(rawInput);
   if (!parsed.success) return failure("invalid_input", 400);
   if (!isAcceptablePassword(parsed.data.newPassword)) return failure("invalid_input", 400);
-  const actionLimit = await enforceNamedAction(client, "auth_reset", `ip:${context.ipHash}`);
+  const actionLimit = await enforceNamedAction(
+    client,
+    context.ipHash === UNTRUSTED_IP_HASH ? "auth_reset_untrusted" : "auth_reset",
+    `ip:${context.ipHash}`,
+  );
   if (!actionLimit.allowed) return failure("rate_limited", 429, actionLimit.retryAfterSeconds);
   const now = context.now ?? new Date();
   const username = normalizeUsername(parsed.data.username);
@@ -445,146 +458,169 @@ export async function updateUserStatus(
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
   const existing = await client.execute({
-    sql: "SELECT id, role FROM users WHERE id = ? LIMIT 1",
+    sql: "SELECT id, role, status, is_active FROM users WHERE id = ? LIMIT 1",
     args: [input.targetUserId],
   });
   const row = existing.rows[0];
   if (!row) return failure("not_found", 404);
 
-  const nextRole = input.role ?? String(row["role"]);
+  const currentRole = String(row["role"]);
+  const currentIsActiveAdmin =
+    currentRole === "admin" &&
+    String(row["status"]) === "active" &&
+    Number(row["is_active"] ?? 0) === 1;
+  const nextRole = input.role ?? currentRole;
   const nextPreReview =
     input.requirePreReview === undefined ? undefined : input.requirePreReview ? 1 : 0;
 
-  const summary = await withWriteTransaction(client, async (tx) => {
-    if (nextPreReview === undefined) {
-      await tx.execute({
-        sql: "UPDATE users SET status = ?, is_active = ?, role = ? WHERE id = ?",
-        args: [input.status, input.status === "active" ? 1 : 0, nextRole, input.targetUserId],
-      });
-    } else {
-      await tx.execute({
-        sql: "UPDATE users SET status = ?, is_active = ?, role = ?, require_pre_review = ? WHERE id = ?",
-        args: [
-          input.status,
-          input.status === "active" ? 1 : 0,
-          nextRole,
-          nextPreReview,
-          input.targetUserId,
-        ],
-      });
-    }
+  let summary: StatusChangeSummary;
+  try {
+    summary = await withWriteTransaction(client, async (tx) => {
+      // M8 — never let the deployment lose its last active admin. The count runs
+      // inside the write transaction, so two concurrent demotions cannot both
+      // observe "another admin still exists".
+      if (currentIsActiveAdmin && (nextRole !== "admin" || input.status !== "active")) {
+        const remaining = await tx.execute({
+          sql: `SELECT COUNT(*) AS n FROM users
+                 WHERE role = 'admin' AND status = 'active' AND is_active = 1 AND id <> ?`,
+          args: [input.targetUserId],
+        });
+        if (Number(remaining.rows[0]?.["n"] ?? 0) === 0) throw new LastAdminProtectedError();
+      }
 
-    let revokedSessions = 0;
-    if (input.status !== "active") {
-      const sessions = await tx.execute({
-        sql: "DELETE FROM sessions WHERE user_id = ?",
-        args: [input.targetUserId],
-      });
-      revokedSessions = sessions.rowsAffected;
-      await tx.execute({
-        sql: `UPDATE users
+      if (nextPreReview === undefined) {
+        await tx.execute({
+          sql: "UPDATE users SET status = ?, is_active = ?, role = ? WHERE id = ?",
+          args: [input.status, input.status === "active" ? 1 : 0, nextRole, input.targetUserId],
+        });
+      } else {
+        await tx.execute({
+          sql: "UPDATE users SET status = ?, is_active = ?, role = ?, require_pre_review = ? WHERE id = ?",
+          args: [
+            input.status,
+            input.status === "active" ? 1 : 0,
+            nextRole,
+            nextPreReview,
+            input.targetUserId,
+          ],
+        });
+      }
+
+      let revokedSessions = 0;
+      if (input.status !== "active") {
+        const sessions = await tx.execute({
+          sql: "DELETE FROM sessions WHERE user_id = ?",
+          args: [input.targetUserId],
+        });
+        revokedSessions = sessions.rowsAffected;
+        await tx.execute({
+          sql: `UPDATE users
                  SET reset_token_hash = NULL, reset_expires_at = NULL, inbox_rss_token_hash = NULL
                WHERE id = ?`,
-        args: [input.targetUserId],
-      });
-      await tx.execute({
-        sql: "UPDATE authors SET inbox_rss_token_hash = NULL WHERE claimed_by_user_id = ?",
-        args: [input.targetUserId],
-      });
-    }
+          args: [input.targetUserId],
+        });
+        await tx.execute({
+          sql: "UPDATE authors SET inbox_rss_token_hash = NULL WHERE claimed_by_user_id = ?",
+          args: [input.targetUserId],
+        });
+      }
 
-    const pending = await tx.execute({
-      sql: `SELECT pc.id AS id, pc.user_id AS user_id
+      const pending = await tx.execute({
+        sql: `SELECT pc.id AS id, pc.user_id AS user_id
               FROM pen_name_claims pc
               JOIN authors a ON a.id = pc.author_id
              WHERE pc.status = 'pending'
                AND (pc.user_id = ? OR a.claimed_by_user_id = ?)`,
-      args: [input.targetUserId, input.targetUserId],
-    });
-    for (const claim of pending.rows) {
-      await tx.execute({
-        sql: `UPDATE pen_name_claims
+        args: [input.targetUserId, input.targetUserId],
+      });
+      for (const claim of pending.rows) {
+        await tx.execute({
+          sql: `UPDATE pen_name_claims
                  SET status = 'rejected', reviewed_by_id = ?, reviewed_at = ?
                WHERE id = ? AND status = 'pending'`,
-        args: [input.actorId, nowIso, String(claim["id"])],
-      });
-      await tx.execute({
-        sql: `INSERT INTO notifications
+          args: [input.actorId, nowIso, String(claim["id"])],
+        });
+        await tx.execute({
+          sql: `INSERT INTO notifications
                 (id, recipient_user_id, recipient_author_id, type, actor_display, target_type,
                  target_id, target_url, excerpt, created_at, read_at)
               VALUES (?, ?, NULL, 'claim_decided', '系统', 'pen_name_claim', ?, '/desk/claims', ?, ?, NULL)`,
-        args: [
-          randomUUID(),
-          String(claim["user_id"]),
-          String(claim["id"]),
-          input.status === "active" ? "认领申请已被驳回" : "账号状态变更，认领申请已驳回",
-          nowIso,
-        ],
-      });
-    }
+          args: [
+            randomUUID(),
+            String(claim["user_id"]),
+            String(claim["id"]),
+            input.status === "active" ? "认领申请已被驳回" : "账号状态变更，认领申请已驳回",
+            nowIso,
+          ],
+        });
+      }
 
-    let anonymizedAuthors = 0;
-    let demotedWorks = 0;
-    if (input.status === "deactivated") {
-      const related = await tx.execute({
-        sql: `SELECT DISTINCT w.id, w.slug
+      let anonymizedAuthors = 0;
+      let demotedWorks = 0;
+      if (input.status === "deactivated") {
+        const related = await tx.execute({
+          sql: `SELECT DISTINCT w.id, w.slug
                 FROM works w JOIN work_authors wa ON wa.work_id = w.id
                 JOIN authors a ON a.id = wa.author_id
                WHERE w.visibility IN ('published', 'members_only') AND a.claimed_by_user_id = ?`,
-        args: [input.targetUserId],
-      });
-      const works = related.rows.map((work) => ({
-        id: String(work["id"]),
-        slug: String(work["slug"]),
-      }));
-      if (works.length > 0) {
-        const demoted = await tx.execute({
-          sql: `UPDATE works
+          args: [input.targetUserId],
+        });
+        const works = related.rows.map((work) => ({
+          id: String(work["id"]),
+          slug: String(work["slug"]),
+        }));
+        if (works.length > 0) {
+          const demoted = await tx.execute({
+            sql: `UPDATE works
                    SET visibility = 'members_only', version = version + 1, needs_search_reindex = 1
                  WHERE visibility = 'published' AND id IN (SELECT value FROM json_each(?))`,
-          args: [JSON.stringify(works.map((work) => work.id))],
-        });
-        demotedWorks = demoted.rowsAffected;
-      }
-      // Reassert the dependent scope on already narrowed works too; older
-      // records may still have published chapters or companion projections.
-      const { cacheTags: workTags } = await narrowWorkDependentsInTransaction(
-        tx,
-        works,
-        input.actorId,
-        nowIso,
-      );
-      const anonymized = await tx.execute({
-        sql: `UPDATE authors
+            args: [JSON.stringify(works.map((work) => work.id))],
+          });
+          demotedWorks = demoted.rowsAffected;
+        }
+        // Reassert the dependent scope on already narrowed works too; older
+        // records may still have published chapters or companion projections.
+        const { cacheTags: workTags } = await narrowWorkDependentsInTransaction(
+          tx,
+          works,
+          input.actorId,
+          nowIso,
+        );
+        const anonymized = await tx.execute({
+          sql: `UPDATE authors
                  SET bio_markdown = '', askbox_enabled = 0, askbox_allow_anonymous = 0,
                      claimed_by_user_id = NULL, inbox_rss_token_hash = NULL
                WHERE claimed_by_user_id = ?
                RETURNING slug`,
-        args: [input.targetUserId],
-      });
-      anonymizedAuthors = anonymized.rows.length;
-      // Profile anonymisation still needs invalidation with no published works.
-      const cacheTags = new Set<string>([
-        ...workTags,
-        cacheTag.home(),
-        cacheTag.prologue(),
-        cacheTag.searchFacets(),
-        cacheTag.wander(),
-        cacheTag.feed(),
-        cacheTag.reviewsIndex(),
-      ]);
-      for (const row of anonymized.rows) cacheTags.add(cacheTag.author(String(row["slug"])));
-      await mergePendingTagsWithOverflowInTransaction(tx, [...cacheTags], now);
-    }
+          args: [input.targetUserId],
+        });
+        anonymizedAuthors = anonymized.rows.length;
+        // Profile anonymisation still needs invalidation with no published works.
+        const cacheTags = new Set<string>([
+          ...workTags,
+          cacheTag.home(),
+          cacheTag.prologue(),
+          cacheTag.searchFacets(),
+          cacheTag.wander(),
+          cacheTag.feed(),
+          cacheTag.reviewsIndex(),
+        ]);
+        for (const row of anonymized.rows) cacheTags.add(cacheTag.author(String(row["slug"])));
+        await mergePendingTagsWithOverflowInTransaction(tx, [...cacheTags], now);
+      }
 
-    return {
-      userId: input.targetUserId,
-      status: input.status,
-      revokedSessions,
-      rejectedClaims: pending.rows.length,
-      anonymizedAuthors,
-      demotedWorks,
-    } satisfies StatusChangeSummary;
-  });
+      return {
+        userId: input.targetUserId,
+        status: input.status,
+        revokedSessions,
+        rejectedClaims: pending.rows.length,
+        anonymizedAuthors,
+        demotedWorks,
+      } satisfies StatusChangeSummary;
+    });
+  } catch (error) {
+    if (error instanceof LastAdminProtectedError) return failure("last_admin_protected", 409);
+    throw error;
+  }
   return { ok: true, ...summary };
 }

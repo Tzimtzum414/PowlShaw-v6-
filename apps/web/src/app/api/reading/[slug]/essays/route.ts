@@ -51,7 +51,15 @@ export async function POST(
   }
   const input = { ...parsed.data, bookSlug: slug };
   const result = await upsertReadingEssay(handle.client, actor.id, input);
-  if (!result.ok) return privateJson({ error: result.code }, result.status);
+  if (!result.ok) {
+    return privateJson(
+      { error: result.code, retryAfterSeconds: result.retryAfterSeconds ?? null },
+      result.status,
+      result.retryAfterSeconds === undefined
+        ? undefined
+        : { "retry-after": String(result.retryAfterSeconds) },
+    );
+  }
   schedulePendingTagDrain();
   return privateJson(result);
 }

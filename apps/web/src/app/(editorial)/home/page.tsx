@@ -10,6 +10,8 @@ import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 import { getDatabase } from "@/server/db";
 import { getHomePageData } from "@/server/queries/home";
 
+export const instant = false;
+
 export async function generateMetadata(): Promise<Metadata> {
   const copy = await getResolvedSiteCopyCached();
   return {

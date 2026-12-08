@@ -223,10 +223,14 @@ export async function loadSalonFeed(client: LibsqlClient, siteUrl: string): Prom
   const items: FeedItemInput[] = rows.map((row) => {
     const excerpt = truncate(plainText(row.body_html).trim(), FEED_EXCERPT_CHARS);
     const title = row.title?.trim() || truncate(excerpt, 40) || "沙龙随笔";
-    const section = row.channel === "threads" ? "threads" : "notes";
+    // `08 §1` exposes no `/salon/notes/[id]` page: notes permalinks are the
+    // `#note-<postId>` anchors on the notes stream (the same contract `/search`
+    // hands out), while threads keep the `/salon/threads/<id>` page.
+    const link =
+      row.channel === "threads" ? `/salon/threads/${row.id}` : `/salon/notes#note-${row.id}`;
     return {
       title,
-      link: `/salon/${section}/${row.id}`,
+      link,
       description: excerpt,
       pubDate: row.created_at,
       authorLabel: row.display_name,

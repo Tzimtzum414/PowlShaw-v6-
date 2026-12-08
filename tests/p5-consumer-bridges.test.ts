@@ -156,16 +156,41 @@ function bookInput(overrides: Partial<AdminReadingBookInput> = {}): AdminReading
 }
 
 describe("reading proxy consumer bridge", () => {
-  it("keeps guests out but allows member overview/essays while chapters stay locked", async () => {
-    for (const pathname of ["/reading", `/reading/${bookSlug}`, `/reading/${bookSlug}/1`]) {
+  it("allows guest overview/essays per V6 00-master §4.3 while chapters and writing stay gated", async () => {
+    expect(
+      await evaluateGate({
+        client: db,
+        pathname: "/reading",
+        sessionToken: null,
+        nowSeconds: NOW_SECONDS,
+      }),
+    ).toMatchObject({ kind: "pass", reason: "reading_index" });
+    for (const pathname of [`/reading/${bookSlug}`, `/reading/${bookSlug}/essays`]) {
       const guest = await evaluateGate({
         client: db,
         pathname,
         sessionToken: null,
         nowSeconds: NOW_SECONDS,
       });
-      expect(guest).toMatchObject({ kind: "rewrite", status: 403 });
+      expect(guest).toMatchObject({ kind: "pass", reason: "reading_overview" });
     }
+    const guestChapter = await evaluateGate({
+      client: db,
+      pathname: `/reading/${bookSlug}/1`,
+      sessionToken: null,
+      nowSeconds: NOW_SECONDS,
+    });
+    expect(guestChapter).toMatchObject({ kind: "rewrite", status: 403 });
+    const guestNewEssay = await evaluateGate({
+      client: db,
+      pathname: `/reading/${bookSlug}/essays/new`,
+      sessionToken: null,
+      nowSeconds: NOW_SECONDS,
+    });
+    expect(guestNewEssay).toMatchObject({
+      kind: "redirect",
+      location: expect.stringContaining("/login"),
+    });
     const token = randomUrlSafeToken(32);
     await seedSession(db, { userId: memberId, tokenHash: hashSessionToken(token) });
     for (const pathname of [

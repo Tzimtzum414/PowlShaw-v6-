@@ -26,6 +26,9 @@ export interface SheetReviewEntry {
   readonly sheetName: string;
   /** 单元格稳定定位键（sheet:R:C），用于幂等去重。 */
   readonly cellKey: string;
+  /** 原作者对改编的回复应落 review_postscripts，而非伪评委 review。 */
+  readonly isWorkAuthorReply?: boolean;
+  readonly originalWorkTitle?: string;
 }
 
 export interface ConvertedSheet {
@@ -52,10 +55,65 @@ const WORD_FREQUENCY_HEADERS = new Set([
   "verb",
 ]);
 
-const RULE_FILE_PATTERN = /规则|猜词|猜作者|地图|对决|接龙|世界观/u;
+const RULE_FILE_PATTERN = /规则|猜词|猜作者|地图|对决|接龙|世界观|条目表/u;
 const REVIEW_FILE_PATTERN = /评议|评论|打分|评分|评语|审稿/u;
-const REVIEWER_HEADER_PATTERN = /评论人|评审|评委|编辑/u;
-const NON_WORK_HEADERS = new Set(["分组", "作品", "序号", "组别", "编号"]);
+const REVIEW_SHEET_NAME_PATTERN = /评议|评论|评语|评审/u;
+const REVIEWER_HEADER_PATTERN =
+  /评论人|评审|评委|评议人|编辑|组员|原作者评议|原作者回复|作者回复|原作回应|附言/u;
+const REVIEW_ROW_LABEL_PATTERN =
+  /原作者评议|原作者回复|作者回复|原作回应|附言|评议|评论|评语|评审|评分|评委|评价/u;
+const NON_REVIEW_SHEET_NAME_PATTERN =
+  /收集|猜作者|猜原作|颁奖|奖励|晋级|排名|总分|点子|条目|规则|地图/u;
+const NON_REVIEW_SHEET_HEADER_PATTERN =
+  /编号|QQ|联系方式|手机|邮箱|收集|猜作者|猜原作|点子|提供者|颁奖|奖励/u;
+const NON_REVIEW_COLUMN_HEADER_PATTERN =
+  /^(?:编号|序号|作品|作品名|文章名|文章题目|题目|改写后文章|原文章|原作|原点子|原稿|改后文章|分组|组别|评议|评论|评语|评审|作者|联系方式|QQ|QQ号|手机|邮箱|票数|总分|名次|排名|是否晋级|晋级|评分|分数|投票|结果|赛况|备注|说明|规则|类型|限制|条目名称|条目效果|赋分值)(?:[→>➜]+)?$/u;
+const ARITHMETIC_FORMULA_REVIEW_PATTERN =
+  /^\s*\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*\d+(?:\.\d+)?)+\s*=\s*\d+(?:\.\d+)?\s*$/u;
+const EXCEL_ERROR_CELL_PATTERN = /^#(?:REF!|VALUE!|NAME\?|N\/A|DIV\/0!|NUM!|NULL!)$/iu;
+const NON_WORK_HEADERS = new Set([
+  "分组",
+  "作品",
+  "序号",
+  "组别",
+  "编号",
+  "未命名稿件",
+  "无题",
+  "无名",
+  "说明",
+  "规则",
+  "评分",
+  "分数",
+  "投票",
+  "票数",
+  "晋级名单",
+  "是否晋级",
+  "备注",
+  "类型",
+  "限制",
+  "条目名称",
+  "条目效果",
+  "赋分值",
+]);
+const WORK_TITLE_HEADER_PATTERN =
+  /^(?:作品|作品名|文章名|文章题目|题目|篇名|改写后文章|改后文章|改编作|原文|原文章|原作|原稿)$/u;
+const HORIZONTAL_WORK_TITLE_HEADER_PATTERN =
+  /^(?:作品|作品名|文章名|文章题目|题目|篇名|改写后文章|改后文章|改编作|原文|原文章|原作|原稿)[\/／](?:科幻组|奇幻组|文学组|外场).*$/u;
+const PREFERRED_WORK_TITLE_HEADER_PATTERN =
+  /^(?:作品|作品名|文章名|文章题目|题目|篇名|改写后文章|改后文章|改编作)$/u;
+const REVIEW_AREA_PATTERN = /评议区|评论区|评语区|评分区|评委名及篇名|作品名及评委/u;
+const METADATA_COLUMN_HEADER_PATTERN =
+  /^(?:编号|序号|分组|组别|作者|联系方式|QQ|手机|邮箱|票数|总分|名次|是否晋级|晋级|评分|分数|投票|结果|赛况|备注|说明|规则|类型|限制|条目名称|条目效果|赋分值)(?:[→>➜]+)?$/u;
+
+interface ReviewHeader {
+  readonly index: number;
+  readonly workTitleColumnIndex: number;
+  readonly reviewerColumnIndexes: readonly number[];
+  readonly blocks?: readonly {
+    readonly workTitleColumnIndex: number;
+    readonly reviewerColumnIndexes: readonly number[];
+  }[];
+}
 
 /**
  * 腾讯文档/旧版 WPS 导出的 XLSX 常带两个 ExcelJS 解析缺陷：
@@ -161,75 +219,239 @@ export function looksLikeWordFrequency(matrix: readonly (readonly string[])[]): 
   return false;
 }
 
+function isReviewerHeaderCell(value: string): boolean {
+  return REVIEWER_HEADER_PATTERN.test(value);
+}
+
+function isReviewerNameCell(value: string): boolean {
+  const compact = value.replace(/[\s　]+/gu, "");
+  if (compact.length === 0 || compact.length > 40 || /^\d+$/u.test(compact)) return false;
+  if (/^\[objectObject\]$/iu.test(compact) || /^(?:--|—|\/)$/u.test(compact)) return false;
+  if (/^[《〈][^》〉]+[》〉]$/u.test(compact) || /^观众[\/／]热度$/u.test(compact)) return false;
+  return !(
+    WORK_TITLE_HEADER_PATTERN.test(compact) ||
+    HORIZONTAL_WORK_TITLE_HEADER_PATTERN.test(compact) ||
+    NON_REVIEW_COLUMN_HEADER_PATTERN.test(compact) ||
+    METADATA_COLUMN_HEADER_PATTERN.test(compact) ||
+    REVIEW_AREA_PATTERN.test(compact) ||
+    NON_WORK_HEADERS.has(compact)
+  );
+}
+
+function findHorizontalReviewHeader(matrix: readonly (readonly string[])[]): ReviewHeader | null {
+  for (let rowIndex = 0; rowIndex < Math.min(matrix.length, 8); rowIndex += 1) {
+    const row = matrix[rowIndex] ?? [];
+    const compactRow = row.map((cell) => cell.replace(/[\s　]+/gu, ""));
+    const titleColumnIndexes = compactRow.flatMap((cell, columnIndex) =>
+      WORK_TITLE_HEADER_PATTERN.test(cell) || HORIZONTAL_WORK_TITLE_HEADER_PATTERN.test(cell)
+        ? [columnIndex]
+        : [],
+    );
+    const blockTitleColumnIndexes = titleColumnIndexes.filter((columnIndex) => {
+      const header = compactRow[columnIndex] ?? "";
+      return (
+        PREFERRED_WORK_TITLE_HEADER_PATTERN.test(header) ||
+        HORIZONTAL_WORK_TITLE_HEADER_PATTERN.test(header)
+      );
+    });
+    let workTitleColumnIndex = blockTitleColumnIndexes[0];
+    if (
+      workTitleColumnIndex === undefined &&
+      (compactRow[0] === "" || compactRow[0] === "--" || compactRow[0] === "—") &&
+      compactRow.slice(1).filter((cell) => isReviewerHeaderCell(cell)).length >= 2
+    ) {
+      workTitleColumnIndex = 0;
+      blockTitleColumnIndexes.push(0);
+    }
+    if (workTitleColumnIndex === undefined) continue;
+
+    const blocks: { workTitleColumnIndex: number; reviewerColumnIndexes: number[] }[] = [];
+    for (const titleColumnIndex of blockTitleColumnIndexes) {
+      const titleHeader = compactRow[titleColumnIndex] ?? "";
+      const syntheticTitleColumn =
+        titleColumnIndex === 0 &&
+        (titleHeader === "" || titleHeader === "--" || titleHeader === "—");
+      if (
+        !syntheticTitleColumn &&
+        !PREFERRED_WORK_TITLE_HEADER_PATTERN.test(titleHeader) &&
+        !HORIZONTAL_WORK_TITLE_HEADER_PATTERN.test(titleHeader)
+      ) {
+        continue;
+      }
+      const nextTitleColumnIndex = blockTitleColumnIndexes.find(
+        (columnIndex) => columnIndex > titleColumnIndex,
+      );
+      const candidateColumnIndexes = compactRow.flatMap((_, columnIndex) =>
+        columnIndex > titleColumnIndex &&
+        (nextTitleColumnIndex === undefined || columnIndex < nextTitleColumnIndex)
+          ? [columnIndex]
+          : [],
+      );
+      let reviewerColumnIndexes = candidateColumnIndexes.filter((columnIndex) =>
+        isReviewerNameCell(row[columnIndex] ?? ""),
+      );
+      if (reviewerColumnIndexes.length < 2 && REVIEW_AREA_PATTERN.test(compactRow.join("\u0000"))) {
+        const reviewerHeaderRow = matrix[rowIndex + 1] ?? [];
+        reviewerColumnIndexes = candidateColumnIndexes.filter((columnIndex) =>
+          isReviewerNameCell(reviewerHeaderRow[columnIndex] ?? ""),
+        );
+      }
+      if (reviewerColumnIndexes.length >= 1) {
+        blocks.push({ workTitleColumnIndex: titleColumnIndex, reviewerColumnIndexes });
+      }
+    }
+    if (blocks.length >= 1) {
+      const hasExplicitReviewerHeader = blocks.some((block) =>
+        block.reviewerColumnIndexes.some((columnIndex) =>
+          isReviewerHeaderCell(row[columnIndex] ?? ""),
+        ),
+      );
+      if (!hasExplicitReviewerHeader) {
+        const hasReviewerRowBelow = matrix
+          .slice(rowIndex + 1, Math.min(matrix.length, rowIndex + 7))
+          .some((candidate) => {
+            const label = (candidate[0] ?? "").replace(/[\s　]+/gu, "");
+            return isReviewerHeaderCell(label) || REVIEW_ROW_LABEL_PATTERN.test(label);
+          });
+        if (hasReviewerRowBelow) continue;
+      }
+      const first = blocks[0];
+      if (first === undefined) continue;
+      return {
+        index: rowIndex,
+        workTitleColumnIndex: first.workTitleColumnIndex,
+        reviewerColumnIndexes: first.reviewerColumnIndexes,
+        blocks,
+      };
+    }
+  }
+  return null;
+}
+
+function findTransposedReviewHeader(matrix: readonly (readonly string[])[]): ReviewHeader | null {
+  for (let rowIndex = 0; rowIndex < Math.min(matrix.length, 8); rowIndex += 1) {
+    const row = matrix[rowIndex] ?? [];
+    const previousRow = matrix[rowIndex - 1] ?? [];
+    const first = (row[0] ?? "").replace(/[\s　]+/gu, "");
+    if (
+      WORK_TITLE_HEADER_PATTERN.test(first) &&
+      row.slice(1).filter((cell) => isReviewerHeaderCell(cell)).length >= 1
+    ) {
+      continue;
+    }
+    if (
+      previousRow.some((cell) => WORK_TITLE_HEADER_PATTERN.test(cell.replace(/[\s　]+/gu, ""))) &&
+      row.slice(1).filter((cell) => isReviewerHeaderCell(cell)).length >= 2
+    ) {
+      continue;
+    }
+    if (
+      first.length > 0 &&
+      !WORK_TITLE_HEADER_PATTERN.test(first) &&
+      (NON_WORK_HEADERS.has(first) ||
+        (!isReviewerHeaderCell(first) && !REVIEW_ROW_LABEL_PATTERN.test(first)))
+    ) {
+      continue;
+    }
+    const workTitleColumnIndexes: number[] = [];
+    for (let columnIndex = 1; columnIndex < row.length; columnIndex += 1) {
+      if (looksLikeWorkTitle(row[columnIndex] ?? "")) workTitleColumnIndexes.push(columnIndex);
+    }
+    if (workTitleColumnIndexes.length < 2) continue;
+    const explicitReviewerHeader =
+      first.length === 0 || isReviewerHeaderCell(first) || REVIEW_ROW_LABEL_PATTERN.test(first);
+    const hasReviewerRow = matrix
+      .slice(rowIndex + 1, Math.min(matrix.length, rowIndex + 6))
+      .some((candidate) => {
+        const label = (candidate[0] ?? "").trim();
+        if (label.length === 0 || NON_WORK_HEADERS.has(label) || REVIEW_AREA_PATTERN.test(label)) {
+          return false;
+        }
+        return explicitReviewerHeader
+          ? !WORK_TITLE_HEADER_PATTERN.test(label)
+          : REVIEW_ROW_LABEL_PATTERN.test(label);
+      });
+    if (!hasReviewerRow) continue;
+    return {
+      index: rowIndex,
+      workTitleColumnIndex: 1,
+      reviewerColumnIndexes: workTitleColumnIndexes,
+    };
+  }
+  return null;
+}
+
+const SCORE_OR_ADVANCEMENT_HEADER_PATTERN =
+  /^(?:大众票数|评审团票数|现场投票|评审组.*投票|大众票数|总票数|总分|弃权|晋级|淘汰|名次|票数|分数|评分|篇目|分组|组别)(?:[（(].*[）)])?$/u;
+
+function looksLikeScoreOrAdvancementMatrix(
+  matrix: readonly (readonly string[])[],
+  fileName: string,
+): boolean {
+  const headerCells = matrix
+    .slice(0, 4)
+    .flatMap((row) => row.map((cell) => cell.replace(/[\s　]+/gu, "")))
+    .filter((cell) => cell.length > 0);
+  const scoreHeaders = new Set(
+    headerCells.filter(
+      (cell) => SCORE_OR_ADVANCEMENT_HEADER_PATTERN.test(cell) || /投票（/u.test(cell),
+    ),
+  );
+  if (scoreHeaders.size < 2) return false;
+  const hasReviewerHeader = headerCells.some(
+    (cell) => isReviewerHeaderCell(cell) && !SCORE_OR_ADVANCEMENT_HEADER_PATTERN.test(cell),
+  );
+  if (hasReviewerHeader) return false;
+  return scoreHeaders.size >= 3 || /总分|晋级名单|结果表|获奖|颁奖|排名/u.test(fileName);
+}
+
 export function looksLikeReviewMatrix(
   matrix: readonly (readonly string[])[],
   fileName: string,
 ): boolean {
-  if (REVIEW_FILE_PATTERN.test(fileName)) return true;
+  if (looksLikeScoreOrAdvancementMatrix(matrix, fileName)) return false;
+  if (findHorizontalReviewHeader(matrix) || findTransposedReviewHeader(matrix)) return true;
+  if (!REVIEW_FILE_PATTERN.test(fileName)) return false;
   const header = matrix[0] ?? [];
-  const flatHeader = header.join(" ");
-  if (REVIEWER_HEADER_PATTERN.test(flatHeader)) return true;
-  if (header.includes("作品")) return true;
+  return header.some((cell) => isReviewerHeaderCell(cell));
+}
 
-  // 转置评议表：第一列是作品名，其余列头是评论人①、评论人②……
-  const firstColumn = matrix
-    .slice(1, 30)
-    .map((row) => row[0] ?? "")
-    .filter((cell) => cell.length > 0);
-  const reviewerHeaders = header.slice(1).filter((cell) => REVIEWER_HEADER_PATTERN.test(cell));
-  const commentishCells = matrix
-    .slice(1, 60)
-    .flatMap((row) => row.slice(1))
-    .filter((cell) => cell.length >= 20);
-  return firstColumn.length >= 3 && (reviewerHeaders.length >= 1 || commentishCells.length >= 3);
+function looksLikeReviewSheet(
+  matrix: readonly (readonly string[])[],
+  fileName: string,
+  sheetName: string,
+): boolean {
+  if (NON_REVIEW_SHEET_NAME_PATTERN.test(sheetName)) return false;
+  if (looksLikeScoreOrAdvancementMatrix(matrix, fileName)) return false;
+  const hasStructuredHeader =
+    findHorizontalReviewHeader(matrix) !== null || findTransposedReviewHeader(matrix) !== null;
+  const header = matrix[0] ?? [];
+  if (header.some((cell) => isReviewerHeaderCell(cell))) return true;
+  if (!hasStructuredHeader && header.some((cell) => NON_REVIEW_SHEET_HEADER_PATTERN.test(cell))) {
+    return false;
+  }
+  return looksLikeReviewMatrix(matrix, fileName);
 }
 
 function looksLikeWorkTitle(value: string): boolean {
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length > 120) return false;
   if (NON_WORK_HEADERS.has(trimmed)) return false;
+  if (/^第[一二三四五六七八九十0-9]+组$/u.test(trimmed)) return false;
+  if (/^(?:大众评审|评审得分|总分|评分|规则|说明|备注|组别|分组)/u.test(trimmed)) return false;
+  if (
+    WORK_TITLE_HEADER_PATTERN.test(trimmed) ||
+    HORIZONTAL_WORK_TITLE_HEADER_PATTERN.test(trimmed) ||
+    NON_REVIEW_COLUMN_HEADER_PATTERN.test(trimmed) ||
+    METADATA_COLUMN_HEADER_PATTERN.test(trimmed) ||
+    /^\[objectObject\]$/iu.test(trimmed)
+  ) {
+    return false;
+  }
+  if (REVIEW_AREA_PATTERN.test(trimmed)) return false;
   if (/^\d+$/u.test(trimmed)) return false;
   if (/^[A-Za-z]\d{1,3}$/u.test(trimmed)) return false;
   return true;
-}
-
-interface ReviewExtraction {
-  readonly titles: string[];
-  readonly comments: SheetComment[];
-}
-
-function extractReview(matrix: readonly (readonly string[])[], fileName: string): ReviewExtraction {
-  const titleSet = new Set<string>();
-  const comments: SheetComment[] = [];
-  const header = matrix[0] ?? [];
-
-  for (let rowIndex = 1; rowIndex < matrix.length; rowIndex += 1) {
-    const row = matrix[rowIndex];
-    if (!row) continue;
-    const first = row[0] ?? "";
-    if (!looksLikeWorkTitle(first)) continue;
-    const title = extractWorkTitle(first);
-    if (title.length > 0) titleSet.add(title);
-
-    for (let columnIndex = 1; columnIndex < row.length; columnIndex += 1) {
-      const cell = row[columnIndex] ?? "";
-      if (cell.length < 8) continue;
-      const headerCell = header[columnIndex] ?? "";
-      if (NON_WORK_HEADERS.has(headerCell) || headerCell === "作品") continue;
-      comments.push({ workTitle: title, text: cell });
-    }
-  }
-
-  if (comments.length === 0 && REVIEW_FILE_PATTERN.test(fileName)) {
-    // 普通横向评议表：列头可能是作品名，行是评议人；只取长文本单元格。
-    for (const row of matrix.slice(1)) {
-      for (const cell of row) {
-        if (cell.length >= 20) comments.push({ workTitle: "", text: cell });
-      }
-    }
-  }
-
-  return { titles: [...titleSet], comments };
 }
 
 function normalizeReviewerLabel(label: string, columnIndex: number): string {
@@ -238,7 +460,16 @@ function normalizeReviewerLabel(label: string, columnIndex: number): string {
     .replace(/[`*_#<>]/gu, "")
     .slice(0, 32);
   if (trimmed.length === 0) return `评议人${columnIndex}`;
-  if (NON_WORK_HEADERS.has(trimmed) || trimmed === "作品" || trimmed === "作品名") {
+  if (
+    NON_WORK_HEADERS.has(trimmed) ||
+    WORK_TITLE_HEADER_PATTERN.test(trimmed) ||
+    NON_REVIEW_COLUMN_HEADER_PATTERN.test(trimmed) ||
+    METADATA_COLUMN_HEADER_PATTERN.test(trimmed) ||
+    REVIEW_AREA_PATTERN.test(trimmed) ||
+    /^(?:列\d+|Column\d+|Unnamed(?::\d+)?|冬季限定版评议区|评委ID|评委名|评委名及篇名|QQ号|评语|描述|原作|原作者|文章名)$/iu.test(
+      trimmed,
+    )
+  ) {
     return `评议人${columnIndex}`;
   }
   return trimmed;
@@ -258,88 +489,118 @@ export function extractReviewEntries(
 ): SheetReviewEntry[] {
   const entries: SheetReviewEntry[] = [];
   const seen = new Set<string>();
-  const push = (workTitle: string, reviewerLabel: string, rawText: string, key: string): void => {
-    let trimmed = rawText.trim();
+  const cleanReviewText = (rawText: string): string => {
+    const lines = rawText
+      .split(/\r?\n+/u)
+      .map((line) => line.trim())
+      .filter((line) => {
+        const compact = line.replace(/[\s　]+/gu, "");
+        if (compact.length === 0) return false;
+        if (
+          /^(?:说明|规则|备注|组别|分组|评分|分数|投票|票数|晋级名单|是否晋级|总分|名次|序号|编号|类型|限制|条目名称|条目效果|赋分值)[：:]/u.test(
+            compact,
+          )
+        ) {
+          return false;
+        }
+        if (
+          /^(?:评分|分数|投票|票数|晋级|不晋级|是|否|未命名稿件|无题|无名|评委名及篇名|作品名及评委|作品\/评委名)[\s:：]*$/u.test(
+            compact,
+          )
+        ) {
+          return false;
+        }
+        if (/^第[一二三四五六七八九十0-9]+组$/u.test(compact)) return false;
+        if (REVIEW_AREA_PATTERN.test(compact)) return false;
+        return true;
+      });
+    return lines
+      .join("\n")
+      .replace(/^\s*(?:评分[:：]\s*)?\d+(?:\.\d+)?\s*分[。.、:：]?\s*/u, "")
+      .trim();
+  };
+  const push = (
+    workTitle: string,
+    reviewerLabel: string,
+    rawText: string,
+    key: string,
+    isWorkAuthorReply = false,
+    originalWorkTitle = "",
+  ): void => {
+    const rawTitle = workTitle.trim();
+    if (!looksLikeWorkTitle(rawTitle)) return;
+    const title = extractWorkTitle(rawTitle);
+    if (!looksLikeWorkTitle(title)) return;
+    const trimmed = cleanReviewText(rawText);
     if (trimmed.length === 0) return;
-    // 评分单元格（"评分：80" / "68分"）不是评语；带分数前缀的评语保留正文。
-    if (/^评分[:：]?\s*\d+(?:\.\d+)?$/u.test(trimmed)) return;
-    if (/^\d+(?:\.\d+)?\s*分$/u.test(trimmed)) return;
-    trimmed = trimmed.replace(/^\s*(?:评分[:：]\s*)?\d+(?:\.\d+)?\s*分[。.、:：]?\s*/u, "").trim();
-    if (trimmed.length < 8) return;
-    if (/^评分评语填写区$/u.test(trimmed)) return;
-    const title = extractWorkTitle(workTitle.trim());
-    const dedup = `${title}\u0000${reviewerLabel}\u0000${trimmed}`;
+    if (
+      ARITHMETIC_FORMULA_REVIEW_PATTERN.test(trimmed) ||
+      EXCEL_ERROR_CELL_PATTERN.test(trimmed) ||
+      /^(?:[A-Z]\d+(?:\s+[A-Z]\d+)*\s*)?晋级/u.test(trimmed) ||
+      /^(?:胜者组|败者组|四强|半决赛|决赛|三进二|二进一).*(?:总票数|弃权|晋级)/u.test(trimmed) ||
+      /^(?:总票数|票数|弃权|晋级|淘汰)(?:[:：]|$)/u.test(trimmed) ||
+      /^(?:大众评审得分|评审得分|总分|评分规则|选择规则|系数评定|说明|备注)(?:[:：]|$)/u.test(
+        trimmed,
+      )
+    ) {
+      return;
+    }
+    const dedup = `${title}\u0000${reviewerLabel}\u0000${isWorkAuthorReply ? "author" : "review"}\u0000${trimmed}`;
     if (seen.has(dedup)) return;
     seen.add(dedup);
-    entries.push({ workTitle: title, reviewerLabel, text: trimmed, sheetName, cellKey: key });
+    entries.push({
+      workTitle: title,
+      reviewerLabel,
+      text: trimmed,
+      sheetName,
+      cellKey: key,
+      ...(isWorkAuthorReply ? { isWorkAuthorReply: true, originalWorkTitle } : {}),
+    });
   };
 
-  const isReviewerHeader = (cell: string): boolean =>
-    /评委|评议|评审|评论人|评分|编辑评价|写作组|特邀|嘉宾|观点|评议人/u.test(cell);
-  const isScoreCell = (cell: string): boolean =>
-    /^评分[:：]?\s*\d+(?:\.\d+)?$/u.test(cell.trim()) || /^\d+(?:\.\d+)?\s*分$/u.test(cell.trim());
-
-  let headerIndex = -1;
-  let header: readonly string[] = [];
-  let layout: "horizontal" | "transposed" | "fallback" = "fallback";
-  const isPlaceholder = (cell: string): boolean => /填写区|评分评语表/u.test(cell);
-  for (let rowIndex = 0; rowIndex < Math.min(matrix.length, 8); rowIndex += 1) {
-    const row = matrix[rowIndex] ?? [];
-    const first = (row[0] ?? "").trim();
-    if (
-      (first === "作品" || first === "作品名" || first === "文章题目" || first === "题目") &&
-      row.slice(1).filter((cell) => (cell ?? "").trim().length > 0).length >= 2
-    ) {
-      headerIndex = rowIndex;
-      header = row;
-      layout = "horizontal";
-      break;
-    }
-  }
-  if (headerIndex < 0) {
-    for (let rowIndex = 0; rowIndex < Math.min(matrix.length, 8); rowIndex += 1) {
-      const row = matrix[rowIndex] ?? [];
-      const first = (row[0] ?? "").trim();
-      const workHits = row
-        .slice(1)
-        .filter(
-          (cell) =>
-            looksLikeWorkTitle(cell ?? "") &&
-            !isScoreCell(cell ?? "") &&
-            !isPlaceholder(cell ?? ""),
-        ).length;
-      if (workHits >= 2 && (isReviewerHeader(first) || first.length === 0)) {
-        headerIndex = rowIndex;
-        header = row;
-        layout = "transposed";
-        break;
-      }
-    }
-  }
-  if (headerIndex < 0) {
-    headerIndex = 0;
-    header = matrix[0] ?? [];
-    const first = (header[0] ?? "").trim();
-    if (
-      first === "作品" ||
-      first === "作品名" ||
-      first === "文章题目" ||
-      REVIEWER_HEADER_PATTERN.test(header.join(" "))
-    ) {
-      layout = "horizontal";
-    }
-  }
-
-  if (layout === "transposed") {
-    for (let rowIndex = headerIndex + 1; rowIndex < matrix.length; rowIndex += 1) {
+  const transposedHeader = findTransposedReviewHeader(matrix);
+  const horizontalHeader = transposedHeader ? null : findHorizontalReviewHeader(matrix);
+  if (transposedHeader) {
+    const header = matrix[transposedHeader.index] ?? [];
+    const headerLabel = (header[0] ?? "").trim();
+    const restrictToReviewerRows =
+      WORK_TITLE_HEADER_PATTERN.test(headerLabel) &&
+      matrix
+        .slice(transposedHeader.index + 1)
+        .some((row) => REVIEW_ROW_LABEL_PATTERN.test(row[0] ?? ""));
+    let externalSection = false;
+    for (let rowIndex = transposedHeader.index + 1; rowIndex < matrix.length; rowIndex += 1) {
       const row = matrix[rowIndex];
       if (!row) continue;
-      const reviewerLabel = normalizeReviewerLabel(row[0] ?? "", 0);
-      for (let columnIndex = 1; columnIndex < header.length; columnIndex += 1) {
-        const workTitle = header[columnIndex] ?? "";
-        if (!looksLikeWorkTitle(workTitle) || isPlaceholder(workTitle)) continue;
+      const rowLabel = (row[0] ?? "").trim();
+      if (/^(?:以下为)?外场\s*[:：]?$/u.test(rowLabel.replace(/[\s　]+/gu, ""))) {
+        externalSection = true;
+        continue;
+      }
+      if (externalSection) {
+        const title = extractWorkTitle(rowLabel);
+        for (const columnIndex of transposedHeader.reviewerColumnIndexes) {
+          push(
+            title,
+            normalizeReviewerLabel(extractWorkTitle(header[columnIndex] ?? ""), columnIndex + 1),
+            row[columnIndex] ?? "",
+            `${sheetName}:R${rowIndex + 1}C${columnIndex + 1}`,
+          );
+        }
+        continue;
+      }
+      if (
+        rowLabel.length === 0 ||
+        NON_WORK_HEADERS.has(rowLabel) ||
+        REVIEW_AREA_PATTERN.test(rowLabel)
+      ) {
+        continue;
+      }
+      if (restrictToReviewerRows && !REVIEW_ROW_LABEL_PATTERN.test(rowLabel)) continue;
+      const reviewerLabel = normalizeReviewerLabel(rowLabel, rowIndex + 1);
+      for (const columnIndex of transposedHeader.reviewerColumnIndexes) {
         push(
-          workTitle,
+          header[columnIndex] ?? "",
           reviewerLabel,
           row[columnIndex] ?? "",
           `${sheetName}:R${rowIndex + 1}C${columnIndex + 1}`,
@@ -349,44 +610,69 @@ export function extractReviewEntries(
     return entries;
   }
 
-  // 横向：作品标题可能纵向合并，只有首行有值；向下沿用最近的作品标题。
-  let currentWorkTitle = "";
-  for (let rowIndex = headerIndex + 1; rowIndex < matrix.length; rowIndex += 1) {
-    const row = matrix[rowIndex];
-    if (!row) continue;
-    const firstRaw = (row[0] ?? "").trim();
-    if (
-      firstRaw.length > 0 &&
-      !isScoreCell(firstRaw) &&
-      !/^(作品|作品名|文章题目|题目|序号|编号|分组|组别)$/u.test(firstRaw) &&
-      looksLikeWorkTitle(firstRaw)
-    ) {
-      currentWorkTitle = extractWorkTitle(firstRaw);
-    }
-    const columnCount = Math.max(header.length, row.length);
-    for (let columnIndex = 1; columnIndex < columnCount; columnIndex += 1) {
-      const rawHeader = header[columnIndex] ?? "";
-      // 无表头兜底：跳过明确非评议列。
-      if (NON_WORK_HEADERS.has(rawHeader) || rawHeader === "作品") continue;
-      const reviewerLabel = normalizeReviewerLabel(rawHeader, columnIndex);
-      push(
-        currentWorkTitle,
-        reviewerLabel,
-        row[columnIndex] ?? "",
-        `${sheetName}:R${rowIndex + 1}C${columnIndex + 1}`,
-      );
-    }
-  }
-  if (entries.length === 0 && REVIEW_FILE_PATTERN.test(fileName)) {
+  // 横向：作品标题可能位于编号后的文章名列，也可能纵向合并；向下沿用最近的作品标题。
+  const headerIndex = horizontalHeader?.index ?? -1;
+  const header = headerIndex >= 0 ? (matrix[headerIndex] ?? []) : [];
+  const blocks =
+    horizontalHeader?.blocks ??
+    (horizontalHeader === null
+      ? [{ workTitleColumnIndex: 0, reviewerColumnIndexes: [] as readonly number[] }]
+      : [
+          {
+            workTitleColumnIndex: horizontalHeader.workTitleColumnIndex,
+            reviewerColumnIndexes: horizontalHeader.reviewerColumnIndexes,
+          },
+        ]);
+  const originalTitleColumnIndex = header.findIndex((cell) => {
+    const compact = cell.replace(/[\s　]+/gu, "");
+    return /^(?:原文章|原作|原文|原稿)$/u.test(compact);
+  });
+  for (const block of blocks) {
+    let currentWorkTitle = "";
     for (let rowIndex = headerIndex + 1; rowIndex < matrix.length; rowIndex += 1) {
       const row = matrix[rowIndex];
       if (!row) continue;
-      for (let columnIndex = 0; columnIndex < row.length; columnIndex += 1) {
+      const titleCell = (row[block.workTitleColumnIndex] ?? "").trim();
+      const originalTitleCell =
+        originalTitleColumnIndex >= 0 ? (row[originalTitleColumnIndex] ?? "").trim() : "";
+      if (titleCell.length > 0) {
+        if (!looksLikeWorkTitle(titleCell)) {
+          currentWorkTitle = "";
+          continue;
+        }
+        currentWorkTitle = extractWorkTitle(titleCell);
+      } else if (originalTitleCell.length > 0) {
+        currentWorkTitle = "";
+      }
+      const columnCount = Math.max(header.length, row.length);
+      for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+        if (columnIndex === block.workTitleColumnIndex) continue;
+        if (
+          block.reviewerColumnIndexes.length > 0 &&
+          !block.reviewerColumnIndexes.includes(columnIndex)
+        ) {
+          continue;
+        }
+        const rawHeader = header[columnIndex] ?? "";
+        const compactHeader = rawHeader.replace(/[\s　]+/gu, "");
+        if (
+          NON_WORK_HEADERS.has(rawHeader) ||
+          WORK_TITLE_HEADER_PATTERN.test(compactHeader) ||
+          HORIZONTAL_WORK_TITLE_HEADER_PATTERN.test(compactHeader) ||
+          NON_REVIEW_COLUMN_HEADER_PATTERN.test(compactHeader) ||
+          METADATA_COLUMN_HEADER_PATTERN.test(compactHeader)
+        ) {
+          continue;
+        }
+        const reviewerLabel = normalizeReviewerLabel(rawHeader, columnIndex + 1);
+        const isWorkAuthorReply = /原作者回复|作者回复|原作回应|附言/u.test(compactHeader);
         push(
-          row[0] ?? "",
-          "评议人",
+          isWorkAuthorReply ? currentWorkTitle || originalTitleCell : currentWorkTitle,
+          reviewerLabel,
           row[columnIndex] ?? "",
           `${sheetName}:R${rowIndex + 1}C${columnIndex + 1}`,
+          isWorkAuthorReply,
+          originalTitleCell.length > 0 ? extractWorkTitle(originalTitleCell) : undefined,
         );
       }
     }
@@ -445,7 +731,6 @@ export async function convertXlsx(
     throw new ConversionError("empty_document", "XLSX 无工作表");
   }
 
-  const first = matrices[0] ?? [];
   if (looksLikeWordFrequency(matrices.flat())) {
     return {
       kind: "word_frequency",
@@ -462,7 +747,15 @@ export async function convertXlsx(
     };
   }
 
-  if (RULE_FILE_PATTERN.test(options.fileName)) {
+  const sheets = workbook.worksheets.map((worksheet, index) => ({
+    worksheet,
+    matrix: matrices[index] ?? [],
+  }));
+  const explicitReviewSheets = sheets.filter(({ worksheet }) =>
+    REVIEW_SHEET_NAME_PATTERN.test(worksheet.name),
+  );
+
+  if (RULE_FILE_PATTERN.test(options.fileName) && explicitReviewSheets.length === 0) {
     return {
       kind: "rule_sheet",
       html: "",
@@ -478,8 +771,15 @@ export async function convertXlsx(
     };
   }
 
-  const isReview = looksLikeReviewMatrix(first, options.fileName);
-  if (!isReview) {
+  const reviewSheets =
+    explicitReviewSheets.length > 0
+      ? explicitReviewSheets
+      : sheets.filter(({ matrix, worksheet }) =>
+          sheets.length === 1
+            ? looksLikeReviewMatrix(matrix, options.fileName)
+            : looksLikeReviewSheet(matrix, options.fileName, worksheet.name),
+        );
+  if (reviewSheets.length === 0) {
     return {
       kind: "data",
       html: "",
@@ -495,13 +795,14 @@ export async function convertXlsx(
     };
   }
 
-  const { titles, comments } = extractReview(first, options.fileName);
-  const reviewEntries: SheetReviewEntry[] = [];
-  workbook.worksheets.forEach((worksheet, index) => {
-    const matrix = matrices[index];
-    if (!matrix) return;
-    reviewEntries.push(...extractReviewEntries(matrix, options.fileName, worksheet.name));
-  });
+  const reviewEntries = reviewSheets.flatMap(({ worksheet, matrix }) =>
+    extractReviewEntries(matrix, options.fileName, worksheet.name),
+  );
+  const titles = [...new Set(reviewEntries.map((entry) => entry.workTitle).filter(Boolean))];
+  const comments = reviewEntries.map((entry) => ({
+    workTitle: entry.workTitle,
+    text: entry.text,
+  }));
   const rawText = normalizeWhitespace(
     [...titles, ...comments.map((comment) => comment.text)].join("\n"),
   );

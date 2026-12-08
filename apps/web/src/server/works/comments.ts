@@ -62,6 +62,8 @@ export interface CreateWorkCommentParams {
 
 export interface DeleteWorkCommentParams {
   readonly actor: SessionActor;
+  /** Path slug: the comment must belong to this work before any mutation. */
+  readonly workSlug: string;
   readonly commentId: string;
   readonly now?: Date;
 }
@@ -245,9 +247,15 @@ export async function deleteWorkComment(
   }
   const now = params.now ?? new Date();
 
+  // Bind the path slug to the comment row: a comment id from another work must
+  // not be deletable through this work's URL (otherwise the slug is decorative).
   const found = await client.execute({
-    sql: "SELECT id, user_id, deleted_at FROM comments WHERE id = ? LIMIT 1",
-    args: [params.commentId],
+    sql: `SELECT c.id AS id, c.user_id AS user_id, c.deleted_at AS deleted_at
+            FROM comments c
+            JOIN works w ON w.id = c.work_id
+           WHERE c.id = ? AND w.slug = ?
+           LIMIT 1`,
+    args: [params.commentId, params.workSlug],
   });
   const foundRow = found.rows[0];
   if (!foundRow) return { ok: false, status: 404, code: "comment_not_found" };

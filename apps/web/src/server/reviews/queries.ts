@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import {
   countNetWords,
   extractReviewExcerpt,
+  extractVisibleText,
   toEventDto,
   toPublicAuthorLinkDto,
   toPublicWorkBylinesDto,
@@ -31,11 +32,13 @@ import {
   type WorkRow,
 } from "@powlshaw/contracts";
 
-import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count";
 import type { LibsqlClient } from "../db/index.ts";
+import { realJudgeExistsSql } from "../events/judge-visibility.ts";
 import { loadEventCountsById } from "../events/queries.ts";
 import { blindOrderKey, isBlindEvent } from "../works/adjacent.ts";
 import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
+
+export { extractVisibleText };
 
 const PAGE_SIZE = 30;
 
@@ -164,6 +167,16 @@ interface ReviewJoinRow {
   readonly judge_author_name: string | null;
 }
 
+const ELIGIBLE_REVIEW_PREDICATE_SQL = `
+  et.event_id = r.event_id
+  AND (r.submission_id IS NULL OR (
+    es.event_id = r.event_id
+    AND es.track_id = r.track_id
+    AND es.advancement_status <> 'withdrawn'
+    AND w.visibility = 'published'
+  ))
+`;
+
 async function loadReviewRows(client: LibsqlClient, eventId: string): Promise<ReviewJoinRow[]> {
   const result = await client.execute({
     sql: `SELECT r.id, r.judge_id, r.judge_display_name,
@@ -177,11 +190,10 @@ async function loadReviewRows(client: LibsqlClient, eventId: string): Promise<Re
             JOIN event_tracks et ON et.id = r.track_id
             LEFT JOIN event_submissions es ON es.id = r.submission_id
             LEFT JOIN works w ON w.id = es.work_id
-            LEFT JOIN event_judges ej ON ej.id = r.judge_id
+            LEFT JOIN event_judges ej ON ej.id = r.judge_id AND ej.event_id = r.event_id
             LEFT JOIN authors a ON a.id = ej.author_id
            WHERE r.event_id = ? AND r.deleted_at IS NULL
-             AND (r.submission_id IS NULL OR (es.event_id = r.event_id
-               AND es.advancement_status <> 'withdrawn' AND w.visibility = 'published'))
+             AND ${ELIGIBLE_REVIEW_PREDICATE_SQL}
            ORDER BY et.sort_order ASC, r.created_at ASC, r.id ASC`,
     args: [eventId],
   });
@@ -203,14 +215,29 @@ interface CitationRow {
 
 async function loadCitationRows(client: LibsqlClient, eventId: string): Promise<CitationRow[]> {
   const result = await client.execute({
-    sql: `SELECT c.*, fr.judge_display_name AS from_judge_display_name,
+    sql: `SELECT c.id, c.from_review_id, c.to_review_id, c.quoted_excerpt,
+                 c.quote_prefix, c.quote_suffix, c.target_paragraph_index,
+                 r.judge_display_name AS from_judge_display_name,
                  w.slug AS from_work_slug, w.title AS from_work_title
             FROM review_citations c
-            JOIN reviews fr ON fr.id = c.from_review_id
-            JOIN reviews r ON r.id = fr.id
-            LEFT JOIN event_submissions es ON es.id = fr.submission_id
+            JOIN reviews r ON r.id = c.from_review_id
+            JOIN event_tracks et ON et.id = r.track_id
+            LEFT JOIN event_submissions es ON es.id = r.submission_id
             LEFT JOIN works w ON w.id = es.work_id
-           WHERE r.event_id = ? AND r.deleted_at IS NULL`,
+            LEFT JOIN reviews tr ON tr.id = c.to_review_id
+            LEFT JOIN event_tracks tet ON tet.id = tr.track_id
+            LEFT JOIN event_submissions tes ON tes.id = tr.submission_id
+            LEFT JOIN works tw ON tw.id = tes.work_id
+           WHERE r.event_id = ? AND r.deleted_at IS NULL
+             AND ${ELIGIBLE_REVIEW_PREDICATE_SQL}
+             AND (c.to_review_id IS NULL OR (
+               tr.id IS NOT NULL AND tr.event_id = r.event_id AND tr.deleted_at IS NULL
+               AND tet.event_id = tr.event_id
+               AND (tr.submission_id IS NULL OR (
+                 tes.event_id = tr.event_id AND tes.track_id = tr.track_id
+                 AND tes.advancement_status <> 'withdrawn' AND tw.visibility = 'published'
+               ))
+             ))`,
     args: [eventId],
   });
   return result.rows as unknown as CitationRow[];
@@ -229,9 +256,15 @@ interface PostscriptRow {
 
 async function loadPostscriptRows(client: LibsqlClient, eventId: string): Promise<PostscriptRow[]> {
   const result = await client.execute({
-    sql: `SELECT p.* FROM review_postscripts p
+    sql: `SELECT p.id, p.review_id, p.user_id, p.author_id, p.display_alias,
+                 p.is_work_author, p.content_text, p.created_at
+            FROM review_postscripts p
             JOIN reviews r ON r.id = p.review_id
+            JOIN event_tracks et ON et.id = r.track_id
+            LEFT JOIN event_submissions es ON es.id = r.submission_id
+            LEFT JOIN works w ON w.id = es.work_id
            WHERE r.event_id = ? AND r.deleted_at IS NULL
+             AND ${ELIGIBLE_REVIEW_PREDICATE_SQL}
            ORDER BY p.created_at ASC`,
     args: [eventId],
   });
@@ -325,8 +358,12 @@ async function loadViewerContext(
     sql: `SELECT id FROM reviews WHERE event_id = ? AND reviewer_user_id = ? AND deleted_at IS NULL`,
     args: [eventId, actorId],
   });
+  // Only an alias-bearing judge row is a real judge. `loadBoundJudgeId` in
+  // `write.ts` materialises an empty-alias row as the `review_seconds` FK
+  // sentinel when any member writes with time-on-task or seconds a review;
+  // counting those rows here would let a member bypass the sealed fold.
   const judge = await client.execute({
-    sql: "SELECT 1 FROM event_judges WHERE event_id = ? AND user_id = ? LIMIT 1",
+    sql: realJudgeExistsSql(),
     args: [eventId, actorId],
   });
   const slugs = submitted.rows.map((row) => s(row["slug"]));
