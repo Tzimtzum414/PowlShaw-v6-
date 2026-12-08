@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { rebindTextAnchor } from "../../../../../packages/contracts/src/algorithms/rebinding";
+import { CHAPTER_NOTE_PARAGRAPH_INDEX, rebindTextAnchor } from "@powlshaw/contracts";
 import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count";
-import { CHAPTER_NOTE_PARAGRAPH_INDEX } from "../../../../../packages/contracts/src/constants";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import {
   decodeHtmlEntities,
@@ -361,11 +360,30 @@ async function commitReadingBook(input: {
     throw new UploadValidationError("missing_target", "reading_book upload requires a book id");
   }
   const book = await deps.client.execute({
-    sql: "SELECT id FROM reading_books WHERE id = ?",
+    sql: "SELECT id, status, copyright_basis FROM reading_books WHERE id = ?",
     args: [bookId],
   });
-  if (book.rows.length === 0) {
+  const bookRow = book.rows[0];
+  if (!bookRow) {
     throw new UploadValidationError("target_missing", "reading book not found");
+  }
+  // D07/D75 — a taken-down book keeps its chapters and media untouched: the
+  // rejection must happen before any write or storage deletion below.
+  if (String(bookRow["status"]) === "taken_down") {
+    // `UploadValidationError` carries (code, message); its code is a free-form
+    // string and the presign route maps `target_not_found` to 404.
+    throw new UploadValidationError("target_not_found", "Reading book is taken down");
+  }
+  const copyrightBasis = String(bookRow["copyright_basis"] ?? "");
+  if (
+    copyrightBasis !== "public_domain" &&
+    copyrightBasis !== "licensed" &&
+    copyrightBasis !== "club_internal_study"
+  ) {
+    throw new UploadValidationError(
+      "copyright_basis_invalid",
+      "reading book copyright_basis is not publishable",
+    );
   }
 
   // Capture the current chapter/media inventory *before* the split so a
@@ -389,7 +407,7 @@ async function commitReadingBook(input: {
     args: [bookId],
   });
 
-  const chapters = splitEpub(staged);
+  const chapters = await splitEpub(staged);
   const chapterIdByIndex = new Map<number, string>();
   for (const row of previousChapters.rows) {
     const index = Number(row.chapter_index);

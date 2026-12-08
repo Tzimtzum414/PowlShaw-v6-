@@ -1,0 +1,42 @@
+/**
+ * P5.2/P5.3 — `GET /api/reading/[slug]/workbench?chapter=N` (`07 §3.3`).
+ *
+ * One authenticated, `no-store` payload for the single-column reading room:
+ * spoiler-masked TOC, current chapter, viewer enrollment and the visible bubbles.
+ */
+import { getDatabase } from "../../../../../server/db";
+import { authenticateRequest } from "../../../../../server/auth/session-store";
+import { privateJson } from "../../../../../server/http/private-response";
+import { loadReadingWorkbench } from "../../../../../server/reading/workbench";
+
+const STATUS_BY_REASON: Record<string, number> = {
+  not_found: 404,
+  login_required: 401,
+  not_enrolled: 403,
+  spoiler_locked: 403,
+  invalid_input: 400,
+};
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ slug: string }> },
+): Promise<Response> {
+  const { slug } = await context.params;
+  const handle = await getDatabase();
+  const { actor } = await authenticateRequest(handle.client, request);
+  if (!actor) return privateJson({ error: "unauthorized" }, 401);
+
+  const rawChapter = new URL(request.url).searchParams.get("chapter");
+  let chapterIndex: number | null = null;
+  if (rawChapter !== null) {
+    const value = Number(rawChapter);
+    if (!Number.isInteger(value) || value < 1) return privateJson({ error: "invalid_input" }, 400);
+    chapterIndex = value;
+  }
+
+  const result = await loadReadingWorkbench(handle.client, actor.id, slug, chapterIndex);
+  if (!result.ok) {
+    return privateJson({ error: result.reason }, STATUS_BY_REASON[result.reason] ?? 400);
+  }
+  return privateJson(result.workbench, 200);
+}

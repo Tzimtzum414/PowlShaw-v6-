@@ -1044,7 +1044,7 @@ describe("EPUB rework (07 §4 R2, D71 follow-up)", () => {
     expect(chapters.rows.length).toBe(0);
   });
 
-  it("splits a single spine item at TOC fragments", () => {
+  it("splits a single spine item at TOC fragments", async () => {
     const enc = (value: string) => new TextEncoder().encode(value);
     const epub = buildStoredZip([
       { name: "mimetype", data: enc("application/epub+zip") },
@@ -1078,7 +1078,7 @@ describe("EPUB rework (07 §4 R2, D71 follow-up)", () => {
         ),
       },
     ]);
-    const chapters = splitEpub(epub);
+    const chapters = await splitEpub(epub);
     expect(chapters.length).toBe(2);
     expect(chapters[0]?.title).toBe("二");
     expect(chapters[1]?.title).toBe("三");
