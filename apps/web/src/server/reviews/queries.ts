@@ -31,11 +31,30 @@ import {
   type WorkRow,
 } from "@powlshaw/contracts";
 
-import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count";
+/**
+ * Temporary single bridge for the contract's lexical text extractor.
+ *
+ * `packages/contracts` re-exports only `countNetWords` / `NetWordNode` from its
+ * root entry and declares no subpath in its `exports` map, so
+ * `extractVisibleText` — the visible *text* the review excerpt, FTS body and
+ * chapter anchors need, not just a count — is currently reachable only through
+ * a source-relative import. It is imported here, next to the excerpt policy
+ * that consumes it, so the contracts source layout is assumed in exactly one
+ * place: `events/cron.ts`, `reviews/write.ts` and `uploads/pipeline.ts` all read
+ * it from this module.
+ *
+ * TODO(main freeze window): once `packages/contracts/src/index.ts` re-exports
+ * `extractVisibleText` from `./algorithms/word-count.ts` alongside
+ * `countNetWords`, delete this deep import and add `extractVisibleText` to the
+ * existing `@powlshaw/contracts` import above.
+ */
+import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import { loadEventCountsById } from "../events/queries.ts";
 import { blindOrderKey, isBlindEvent } from "../works/adjacent.ts";
 import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
+
+export { extractVisibleText };
 
 const PAGE_SIZE = 30;
 

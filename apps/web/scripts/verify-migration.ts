@@ -15,12 +15,20 @@ import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getDatabase, type LibsqlClient } from "../../../packages/db/src/client.ts";
 import { getStorageProvider, type StorageProvider } from "../src/server/storage/index.ts";
+import { plainText } from "../src/server/works/adjacent.ts";
+import { buildSegmentedColumns } from "../src/lib/server/search-segmenter.ts";
 import { readBundleManifest, DEFAULT_BUNDLE_DIR } from "./import-bundle.ts";
 import type {
   BundleManifest,
   VerifyMigrationResult,
 } from "../../../tools/legacy-migration/src/types.ts";
 import { countWords } from "../../../tools/legacy-migration/src/text.ts";
+import { normalizeTitle } from "../../../tools/legacy-migration/src/catalog.ts";
+import {
+  auditPii,
+  htmlToPlainText,
+  type PiiAuditSource,
+} from "../../../tools/legacy-migration/src/pii.ts";
 
 export interface VerifyDeps {
   readonly client: LibsqlClient;
@@ -33,12 +41,6 @@ interface Check {
   readonly ok: boolean;
   readonly detail: string;
 }
-
-const HIGH_RISK_PATTERNS: readonly { readonly kind: string; readonly pattern: RegExp }[] = [
-  { kind: "qq", pattern: /Q{0,2}[Qq]\s*[:：]?\s*\d{5,12}/g },
-  { kind: "phone", pattern: /(?<!\d)1[3-9]\d{9}(?!\d)/g },
-  { kind: "email", pattern: /[\w.+-]+@[\w-]+\.[\w.-]+/g },
-];
 
 async function countWhere(
   client: LibsqlClient,
@@ -86,6 +88,16 @@ async function checkManifestRows(client: LibsqlClient, manifest: BundleManifest)
       name: "reviews",
       table: "reviews",
       ids: (manifest.reviews ?? []).map((row) => row.id),
+    },
+    {
+      name: "event_judges",
+      table: "event_judges",
+      ids: (manifest.eventJudges ?? []).map((row) => row.id),
+    },
+    {
+      name: "review_postscripts",
+      table: "review_postscripts",
+      ids: (manifest.reviewPostscripts ?? []).map((row) => row.id),
     },
   ];
   const missing: string[] = [];
@@ -171,20 +183,99 @@ async function checkWorksInvariants(
   };
 }
 
+async function checkWorkContentQuality(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const violations: string[] = [];
+  const rows = await client.execute(
+    `SELECT id, title, layout_preset, content_html, attachment_keys_json
+       FROM works`,
+  );
+  const normalizedTitles = new Map<string, string>();
+  const eventByWork = new Map(manifest.works.map((work) => [work.id, work.eventId]));
+  const mediaByWork = new Map<string, number>();
+  for (const media of manifest.media) {
+    if (media.ownerType === "work") {
+      mediaByWork.set(media.ownerId, (mediaByWork.get(media.ownerId) ?? 0) + 1);
+    }
+  }
+  let checked = 0;
+  for (const row of rows.rows) {
+    checked += 1;
+    const id = String(row.id);
+    const rawTitle = String(row.title ?? "");
+    const normalizedTitle = normalizeTitle(rawTitle);
+    const titleKey = `${eventByWork.get(id) ?? "unknown"}:${normalizedTitle}`;
+    const contentHtml = String(row.content_html ?? "");
+    if (normalizedTitle.length === 0) violations.push(`${id}:empty_title`);
+    else if (normalizedTitles.has(titleKey)) {
+      violations.push(`${id}:duplicate_title:${normalizedTitles.get(titleKey)}`);
+    } else normalizedTitles.set(titleKey, id);
+
+    if (normalizedTitle.includes("\uFFFD") || contentHtml.includes("\uFFFD")) {
+      violations.push(`${id}:replacement_character`);
+    }
+    if (normalizedTitle.includes("[object object]") || contentHtml.includes("[object Object]")) {
+      violations.push(`${id}:object_object_residue`);
+    }
+    if (/data:image\//iu.test(contentHtml)) violations.push(`${id}:inline_data_image`);
+    if (/\bw:[a-z]/iu.test(contentHtml) || /\bmso-/iu.test(contentHtml)) {
+      violations.push(`${id}:word_ml_residue`);
+    }
+
+    if (
+      String(row.layout_preset) !== "pdf_spread" &&
+      String(row.content_html ?? "").trim() === ""
+    ) {
+      violations.push(`${id}:empty_content_html`);
+    }
+    if (["pdf_spread", "long_gallery"].includes(String(row.layout_preset))) {
+      let keys: unknown = [];
+      try {
+        keys = JSON.parse(String(row.attachment_keys_json ?? "[]")) as unknown;
+      } catch {
+        violations.push(`${id}:invalid_attachment_keys_json`);
+      }
+      // Minimal fixtures predate media expectations. Enforce the attachment contract
+      // only when this bundle actually declares media for the work.
+      if ((mediaByWork.get(id) ?? 0) > 0 && (!Array.isArray(keys) || keys.length === 0)) {
+        violations.push(`${id}:missing_attachments`);
+      }
+    }
+  }
+  return {
+    name: "works_content_quality",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${checked} works: normalized per-event titles unique, readable bodies, no conversion residue, expected attachments present`
+        : violations.slice(0, 16).join(", "),
+  };
+}
+
 async function checkAuthorshipInvariants(
   client: LibsqlClient,
   manifest: BundleManifest,
 ): Promise<Check> {
   const violations: string[] = [];
   if (manifest.authors.length > 0) {
-    const claimable = await countWhere(
-      client,
-      `SELECT COUNT(*) AS count FROM authors WHERE id IN (${manifest.authors
-        .map(() => "?")
-        .join(", ")}) AND is_claimable <> 0`,
-      manifest.authors.map((row) => row.id),
+    const rows = await client.execute(
+      "SELECT id, display_name, is_claimable, claimed_by_user_id FROM authors",
     );
-    if (claimable > 0) violations.push(`claimable_authors:${claimable}`);
+    for (const row of rows.rows) {
+      const id = String(row.id);
+      const displayName = String(row.display_name ?? "").trim();
+      const official = /^(?:破晓)?(?:编辑室|编辑部|官方|佚名|无名)$/u.test(displayName);
+      if (official && Number(row.is_claimable) !== 0) {
+        violations.push(`${id}:official_author_claimable`);
+      } else if (!official && Number(row.is_claimable) !== 1) {
+        violations.push(`${id}:named_author_not_claimable`);
+      }
+      if (row.claimed_by_user_id !== null) {
+        violations.push(`${id}:historical_author_prebound`);
+      }
+    }
   }
   const unrevealed = await countWhere(
     client,
@@ -192,11 +283,11 @@ async function checkAuthorshipInvariants(
   );
   if (unrevealed > 0) violations.push(`unrevealed_work_authors:${unrevealed}`);
   return {
-    name: "authorship_invariants",
+    name: "historical_authorship_claim_direction",
     ok: violations.length === 0,
     detail:
       violations.length === 0
-        ? "legacy authors not claimable; every work_author revealed"
+        ? "official/anonymous legacy authors unclaimable; named legacy authors claimable and unbound; every work_author revealed"
         : violations.join(", "),
   };
 }
@@ -300,46 +391,188 @@ async function checkMedia(deps: VerifyDeps, manifest: BundleManifest): Promise<C
   };
 }
 
-async function scanPiiInDatabase(client: LibsqlClient): Promise<Check> {
-  const sources: readonly { name: string; sql: string }[] = [
-    {
-      name: "works",
-      sql: "SELECT title || ' ' || subtitle_hook || ' ' || content_html AS body FROM works",
-    },
-    {
-      name: "authors",
-      sql: "SELECT display_name AS body FROM authors",
-    },
-    {
-      name: "comments",
-      sql: "SELECT display_name || ' ' || content_html AS body FROM comments",
-    },
-    {
-      name: "salon_posts",
-      sql: `SELECT display_name || ' ' || COALESCE(title, '') || ' ' || body_markdown || ' ' || body_html AS body
-              FROM salon_posts`,
-    },
-    {
-      name: "events",
-      sql: "SELECT title || ' ' || manifesto_markdown AS body FROM events",
-    },
-  ];
-  const hits: string[] = [];
-  for (const source of sources) {
-    const rows = await client.execute(source.sql);
-    for (const row of rows.rows) {
-      const body = typeof row.body === "string" ? row.body : "";
-      for (const { kind, pattern } of HIGH_RISK_PATTERNS) {
-        pattern.lastIndex = 0;
-        const match = pattern.exec(body);
-        if (match) hits.push(`${source.name}:${kind}`);
+async function checkMediaExpectedSet(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const violations: string[] = [];
+  const expected = new Map(manifest.media.map((media) => [media.id, media]));
+  const aliases = new Map<string, string>();
+  for (const media of manifest.media) {
+    aliases.set(media.id, media.id);
+    aliases.set(media.legacySourceId, media.id);
+  }
+  const rows = await client.execute(
+    `SELECT id, owner_type, owner_id, file_name, storage_key, mime_type,
+            byte_size, sha256, scope, is_bright, status
+       FROM media_assets`,
+  );
+  const present = new Set<string>();
+  for (const row of rows.rows) {
+    const id = String(row.id);
+    present.add(id);
+    const media = expected.get(id);
+    if (!media) {
+      violations.push(`${id}:unexpected_media`);
+      continue;
+    }
+    if (String(row.owner_type) !== media.ownerType || String(row.owner_id) !== media.ownerId) {
+      violations.push(`${id}:owner`);
+    }
+    if (
+      String(row.file_name) !== media.fileName ||
+      String(row.storage_key) !== media.storageKey ||
+      String(row.mime_type) !== media.mimeType ||
+      Number(row.byte_size) !== media.byteSize ||
+      String(row.sha256) !== media.sha256 ||
+      String(row.scope) !== media.scope ||
+      Number(row.is_bright) !== (media.isBright ? 1 : 0) ||
+      String(row.status) !== "active"
+    ) {
+      violations.push(`${id}:metadata`);
+    }
+  }
+  for (const id of expected.keys()) {
+    if (!present.has(id)) violations.push(`${id}:missing_media`);
+  }
+
+  for (const work of manifest.works) {
+    for (const sourceId of work.mediaSourceIds) {
+      const mediaId = aliases.get(sourceId);
+      if (mediaId === undefined) {
+        violations.push(`${work.id}:unknown_media_source:${sourceId}`);
+      } else if (expected.get(mediaId)?.ownerId !== work.id) {
+        violations.push(`${work.id}:media_owner:${mediaId}`);
       }
     }
   }
   return {
+    name: "media_expected_set_consistent",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${expected.size} expected media rows and work ownership links match the manifest`
+        : violations.slice(0, 16).join(", "),
+  };
+}
+
+async function checkMediaHtmlReferences(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const expected = new Set(manifest.media.map((media) => media.id));
+  const works = await client.execute("SELECT id, content_html FROM works");
+  const violations: string[] = [];
+  for (const row of works.rows) {
+    const workId = String(row.id);
+    const html = String(row.content_html ?? "");
+    for (const match of html.matchAll(/data-media-id\s*=\s*["']([^"']+)["']/giu)) {
+      const mediaId = match[1];
+      if (mediaId !== undefined && !expected.has(mediaId)) {
+        violations.push(`${workId}:unknown_media_reference:${mediaId}`);
+      }
+    }
+    if (/(?:src|href)\s*=\s*["'](?:data:image\/|\/api\/media\/)/iu.test(html)) {
+      violations.push(`${workId}:inline_or_proxy_media_reference`);
+    }
+  }
+  return {
+    name: "media_html_references_consistent",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? "work HTML references registered media ids without inline data or proxy media URLs"
+        : violations.slice(0, 16).join(", "),
+  };
+}
+
+async function scanPiiInDatabase(client: LibsqlClient): Promise<Check> {
+  const sources: PiiAuditSource[] = [];
+  const works = await client.execute("SELECT id, title, subtitle_hook, content_html FROM works");
+  for (const row of works.rows) {
+    sources.push({
+      id: String(row.id),
+      kind: "work",
+      text: `${String(row.title ?? "")} ${String(row.subtitle_hook ?? "")} ${htmlToPlainText(
+        String(row.content_html ?? ""),
+      )}`,
+    });
+  }
+  const authors = await client.execute("SELECT id, display_name FROM authors");
+  for (const row of authors.rows) {
+    sources.push({ id: String(row.id), kind: "author", text: String(row.display_name ?? "") });
+  }
+  const comments = await client.execute("SELECT id, display_name, content_html FROM comments");
+  for (const row of comments.rows) {
+    sources.push({
+      id: String(row.id),
+      kind: "comment",
+      text: `${String(row.display_name ?? "")} ${htmlToPlainText(String(row.content_html ?? ""))}`,
+    });
+  }
+  const salonPosts = await client.execute(
+    "SELECT id, display_name, title, body_markdown, body_html FROM salon_posts",
+  );
+  for (const row of salonPosts.rows) {
+    const body =
+      String(row.body_markdown ?? "").trim() !== ""
+        ? String(row.body_markdown)
+        : htmlToPlainText(String(row.body_html ?? ""));
+    sources.push({
+      id: String(row.id),
+      kind: "salon_post",
+      text: `${String(row.display_name ?? "")} ${String(row.title ?? "")} ${body}`,
+    });
+  }
+  const events = await client.execute("SELECT id, title, manifesto_markdown FROM events");
+  for (const row of events.rows) {
+    sources.push({
+      id: String(row.id),
+      kind: "event",
+      text: `${String(row.title ?? "")} ${String(row.manifesto_markdown ?? "")}`,
+    });
+  }
+  const reviews = await client.execute(
+    "SELECT id, judge_display_name, body_markdown, body_html FROM reviews",
+  );
+  for (const row of reviews.rows) {
+    const body =
+      String(row.body_markdown ?? "").trim() !== ""
+        ? String(row.body_markdown)
+        : htmlToPlainText(String(row.body_html ?? ""));
+    sources.push({
+      id: String(row.id),
+      kind: "review",
+      text: `${String(row.judge_display_name ?? "")} ${body}`,
+    });
+  }
+  const postscripts = await client.execute(
+    "SELECT id, display_alias, content_text FROM review_postscripts",
+  );
+  for (const row of postscripts.rows) {
+    sources.push({
+      id: String(row.id),
+      kind: "review_postscript",
+      text: `${String(row.display_alias ?? "")} ${String(row.content_text ?? "")}`,
+    });
+  }
+  const judges = await client.execute("SELECT id, judge_persona_alias FROM event_judges");
+  for (const row of judges.rows) {
+    sources.push({
+      id: String(row.id),
+      kind: "other",
+      text: String(row.judge_persona_alias ?? ""),
+    });
+  }
+
+  const report = auditPii(sources);
+  return {
     name: "high_risk_pii_zero",
-    ok: hits.length === 0,
-    detail: hits.length === 0 ? "no QQ / phone / email residue" : hits.slice(0, 8).join(", "),
+    ok: report.highRiskFindings === 0,
+    detail:
+      report.highRiskFindings === 0
+        ? `0 high-risk findings across ${report.sources.length} imported sources; numeric audit noise=${report.lowRiskNumericContextFindings}, informational=${report.informationalAuditFindings}`
+        : `${report.highRiskFindings} high-risk findings remain; numeric audit noise=${report.lowRiskNumericContextFindings}, informational=${report.informationalAuditFindings}`,
   };
 }
 
@@ -412,23 +645,29 @@ async function checkReviewInvariants(
     return {
       name: "reviews_free_alias_invariants",
       ok: true,
-      detail: "bundle has no review rows (works-only bundle)",
+      detail: "bundle has no review rows (works-only phase; skipped)",
     };
   }
   const violations: string[] = [];
   const identityViolations = await countWhere(
     client,
-    "SELECT COUNT(*) AS count FROM reviews WHERE reviewer_user_id IS NOT NULL OR judge_id IS NOT NULL",
+    `SELECT COUNT(*) AS count
+       FROM reviews r
+       LEFT JOIN event_judges j ON j.id = r.judge_id
+      WHERE r.import_dedup_hash IS NOT NULL
+         AND (r.reviewer_user_id IS NOT NULL
+           OR (r.judge_id IS NOT NULL
+             AND (j.id IS NULL OR j.event_id <> r.event_id)))`,
   );
   if (identityViolations > 0) violations.push(`bound_identity:${identityViolations}`);
   const emptyNames = await countWhere(
     client,
-    "SELECT COUNT(*) AS count FROM reviews WHERE judge_display_name = ''",
+    "SELECT COUNT(*) AS count FROM reviews WHERE import_dedup_hash IS NOT NULL AND TRIM(judge_display_name) = ''",
   );
   if (emptyNames > 0) violations.push(`empty_judge_display_name:${emptyNames}`);
   const emptyBodies = await countWhere(
     client,
-    "SELECT COUNT(*) AS count FROM reviews WHERE body_html = ''",
+    "SELECT COUNT(*) AS count FROM reviews WHERE import_dedup_hash IS NOT NULL AND TRIM(body_html) = ''",
   );
   if (emptyBodies > 0) violations.push(`empty_body_html:${emptyBodies}`);
   const dedupDuplicates = await countWhere(
@@ -441,33 +680,243 @@ async function checkReviewInvariants(
   );
   if (dedupDuplicates > 0) violations.push(`duplicate_dedup_hash:${dedupDuplicates}`);
 
+  const topQuarterReviewIds = new Set<string>();
+  const reviewsByRound = new Map<string, (typeof reviews)[number][]>();
+  for (const review of reviews) {
+    const key = `${review.eventId}:${review.trackId}`;
+    const bucket = reviewsByRound.get(key) ?? [];
+    bucket.push(review);
+    reviewsByRound.set(key, bucket);
+    if (countWords(review.bodyMarkdown) >= 240) topQuarterReviewIds.add(review.id);
+  }
+  for (const bucket of reviewsByRound.values()) {
+    const ranked = [...bucket].sort(
+      (left, right) =>
+        countWords(right.bodyMarkdown) - countWords(left.bodyMarkdown) ||
+        left.id.localeCompare(right.id),
+    );
+    for (const review of ranked.slice(0, Math.ceil(bucket.length * 0.25))) {
+      topQuarterReviewIds.add(review.id);
+    }
+  }
   let longMismatch = 0;
+  let manifestLongMismatch = 0;
+  for (const review of reviews) {
+    if (review.isLongReview !== (topQuarterReviewIds.has(review.id) ? 1 : 0)) {
+      manifestLongMismatch += 1;
+    }
+  }
   for (let index = 0; index < reviews.length; index += 300) {
     const slice = reviews.slice(index, index + 300);
     const placeholders = slice.map(() => "?").join(", ");
     const rows = await client.execute({
-      sql: `SELECT body_markdown, is_long_review FROM reviews WHERE id IN (${placeholders})`,
+      sql: `SELECT id, is_long_review FROM reviews WHERE id IN (${placeholders})`,
       args: slice.map((row) => row.id),
     });
     for (const row of rows.rows) {
-      const expected = countWords(String(row.body_markdown ?? "")) >= 240 ? 1 : 0;
+      const expected = topQuarterReviewIds.has(String(row.id)) ? 1 : 0;
       if (Number(row.is_long_review) !== expected) longMismatch += 1;
     }
   }
   if (longMismatch > 0) violations.push(`is_long_review_mismatch:${longMismatch}`);
+  if (manifestLongMismatch > 0)
+    violations.push(`manifest_long_review_mismatch:${manifestLongMismatch}`);
 
   const imported = await countWhere(
     client,
     "SELECT COUNT(*) AS count FROM reviews WHERE import_dedup_hash IS NOT NULL",
   );
-  if (imported < reviews.length) violations.push(`imported:${imported}/${reviews.length}`);
+  if (imported !== reviews.length) violations.push(`imported:${imported}/${reviews.length}`);
   return {
     name: "reviews_free_alias_invariants",
     ok: violations.length === 0,
     detail:
       violations.length === 0
-        ? `${imported} legacy reviews imported; reviewer_user_id/judge_id NULL; long-review threshold exact`
+        ? `${imported} legacy reviews imported; reviewer_user_id NULL; judge links valid; long-review >=240/top-25% exact`
         : violations.join(", "),
+  };
+}
+
+async function checkReviewSubmissionMapping(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const reviews = manifest.reviews ?? [];
+  if (reviews.length === 0) {
+    return {
+      name: "review_submission_event_mapping_consistent",
+      ok: true,
+      detail: "bundle has no review rows (works-only phase; skipped)",
+    };
+  }
+  const expectedById = new Map(reviews.map((review) => [review.id, review]));
+  const submissions = await client.execute(
+    "SELECT id, event_id, track_id, work_id FROM event_submissions",
+  );
+  const submissionById = new Map(
+    submissions.rows.map((row) => [
+      String(row.id),
+      {
+        eventId: String(row.event_id),
+        trackId: String(row.track_id),
+        workId: row.work_id === null ? null : String(row.work_id),
+      },
+    ]),
+  );
+  const violations: string[] = [];
+  for (const submission of manifest.submissions) {
+    const row = submissionById.get(submission.id);
+    if (row === undefined) {
+      violations.push(`${submission.id}:manifest_submission_missing`);
+      continue;
+    }
+    if (
+      row.eventId !== submission.eventId ||
+      row.trackId !== submission.trackId ||
+      row.workId !== submission.workId
+    ) {
+      violations.push(`${submission.id}:manifest_submission_mapping`);
+    }
+  }
+  const rows = await client.execute(
+    `SELECT id, event_id, track_id, submission_id
+       FROM reviews
+      WHERE import_dedup_hash IS NOT NULL`,
+  );
+  for (const row of rows.rows) {
+    const id = String(row.id);
+    const expected = expectedById.get(id);
+    if (expected !== undefined) {
+      if (
+        String(row.event_id) !== expected.eventId ||
+        String(row.track_id) !== expected.trackId ||
+        String(row.submission_id ?? "") !== (expected.submissionId ?? "")
+      ) {
+        violations.push(`${id}:manifest_mapping`);
+      }
+    }
+    if (row.submission_id === null) continue;
+    const submission = submissionById.get(String(row.submission_id));
+    if (submission === undefined) {
+      violations.push(`${id}:missing_submission`);
+      continue;
+    }
+    if (submission.workId === null) violations.push(`${id}:submission_without_work`);
+    if (
+      String(row.event_id) !== submission.eventId ||
+      String(row.track_id) !== submission.trackId
+    ) {
+      violations.push(`${id}:submission_event_track_mismatch`);
+    }
+  }
+  for (const review of reviews) {
+    if (review.submissionId !== null && !submissionById.has(review.submissionId)) {
+      violations.push(`${review.id}:manifest_submission_missing`);
+    }
+  }
+  return {
+    name: "review_submission_event_mapping_consistent",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${reviews.length} review rows map to the same event/track/submission as their manifest rows`
+        : violations.slice(0, 16).join(", "),
+  };
+}
+
+async function checkReviewIdentityLinks(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const reviews = manifest.reviews ?? [];
+  const judges = manifest.eventJudges ?? [];
+  const postscripts = manifest.reviewPostscripts ?? [];
+  if (reviews.length === 0 && judges.length === 0 && postscripts.length === 0) {
+    return {
+      name: "review_identity_links_consistent",
+      ok: true,
+      detail: "bundle has no review identity rows (works-only phase; skipped)",
+    };
+  }
+  const violations: string[] = [];
+  const judgeRows = await client.execute(
+    `SELECT id, event_id, judge_persona_alias, sort_order, user_id, author_id
+       FROM event_judges`,
+  );
+  if (judgeRows.rows.length !== judges.length) {
+    violations.push(`event_judges_count:${judgeRows.rows.length}/${judges.length}`);
+  }
+  const judgeById = new Map(judgeRows.rows.map((row) => [String(row.id), row]));
+  for (const judge of judges) {
+    const row = judgeById.get(judge.id);
+    if (row === undefined) {
+      violations.push(`${judge.id}:missing_judge`);
+      continue;
+    }
+    if (
+      String(row.event_id) !== judge.eventId ||
+      String(row.judge_persona_alias) !== judge.judgePersonaAlias ||
+      Number(row.sort_order) !== judge.sortOrder ||
+      row.user_id !== null ||
+      row.author_id !== null
+    ) {
+      violations.push(`${judge.id}:judge_identity`);
+    }
+  }
+
+  const reviewRows = await client.execute(
+    `SELECT id, judge_id, judge_display_name, reviewer_user_id, import_dedup_hash
+       FROM reviews`,
+  );
+  const reviewById = new Map(reviewRows.rows.map((row) => [String(row.id), row]));
+  for (const review of reviews) {
+    const row = reviewById.get(review.id);
+    if (row === undefined) {
+      violations.push(`${review.id}:missing_review`);
+      continue;
+    }
+    if (
+      String(row.judge_id ?? "") !== (review.judgeId ?? "") ||
+      String(row.judge_display_name) !== review.judgeDisplayName ||
+      row.reviewer_user_id !== null ||
+      String(row.import_dedup_hash ?? "") !== review.importDedupHash
+    ) {
+      violations.push(`${review.id}:review_identity`);
+    }
+  }
+
+  const postscriptRows = await client.execute(
+    `SELECT id, review_id, display_alias, content_text, user_id, author_id, is_work_author
+       FROM review_postscripts`,
+  );
+  if (postscriptRows.rows.length !== postscripts.length) {
+    violations.push(`review_postscripts_count:${postscriptRows.rows.length}/${postscripts.length}`);
+  }
+  const postscriptById = new Map(postscriptRows.rows.map((row) => [String(row.id), row]));
+  for (const postscript of postscripts) {
+    const row = postscriptById.get(postscript.id);
+    if (row === undefined) {
+      violations.push(`${postscript.id}:missing_postscript`);
+      continue;
+    }
+    if (
+      String(row.review_id) !== postscript.reviewId ||
+      String(row.display_alias) !== postscript.displayAlias ||
+      String(row.content_text) !== postscript.contentText ||
+      row.user_id !== null ||
+      row.author_id !== null ||
+      Number(row.is_work_author) !== (postscript.isWorkAuthor ? 1 : 0)
+    ) {
+      violations.push(`${postscript.id}:postscript_identity`);
+    }
+  }
+  return {
+    name: "review_identity_links_consistent",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${judges.length} judges / ${reviews.length} reviews / ${postscripts.length} postscripts preserve anonymous identity links`
+        : violations.slice(0, 16).join(", "),
   };
 }
 
@@ -500,10 +949,16 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
   const documents = await countWhere(client, "SELECT COUNT(*) AS count FROM search_documents");
   const fts = await countWhere(client, "SELECT COUNT(*) AS count FROM search_documents_fts");
   const works = await countWhere(client, "SELECT COUNT(*) AS count FROM works");
-  // Every imported work must own one indexed document whose rowid is shared with a tokenful
-  // FTS row. An operator may narrow a work to members_only after import, so coverage is
-  // public documents plus legitimately restricted ones — never "every work must be public".
-  // Both counts JOIN works so an orphan document cannot mask a missing work document.
+  // t4 (`searchScopeForWorkVisibility`) indexes only readable works: `published` -> public,
+  // `members_only` -> operator-restricted. `draft` / `pending_review` / `submitted_sealed`
+  // deliberately own no document (the reindex transaction deletes one when a work is
+  // narrowed), so the coverage gate counts indexable works — an operator drafting an
+  // imported work must not turn this check red. Both counts JOIN works so an orphan
+  // document cannot mask a missing work document.
+  const indexableWorks = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM works WHERE visibility IN ('published', 'members_only')",
+  );
   const canonical = await countWhere(
     client,
     `SELECT COUNT(*) AS count
@@ -541,9 +996,60 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
     client,
     "SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'work' AND visibility_scope = 'published'",
   );
+  // Aggregate counts alone can hide a scope swap: a published work mislabelled
+  // `members_only` plus a members-only work mislabelled `public` keeps the totals equal
+  // while guests lose the published work. Pin coverage to each work instead: every
+  // indexable work must own a work document whose scope matches its visibility, and a
+  // narrowed work must not keep a residual document that could mask a missing one.
+  const validWorkDoc =
+    "sd.doc_type = 'work' AND sd.is_spoiler_zone = 0 AND COALESCE(sd.related_work_id, '') = ''";
+  const missingScope = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM works w
+      WHERE w.visibility IN ('published', 'members_only')
+        AND NOT EXISTS (
+          SELECT 1 FROM search_documents sd
+           WHERE sd.entity_id = w.id AND ${validWorkDoc}
+        )`,
+  );
+  const misScope = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM works w
+       JOIN search_documents sd ON sd.entity_id = w.id AND ${validWorkDoc}
+      WHERE w.visibility IN ('published', 'members_only')
+        AND sd.visibility_scope <> CASE w.visibility
+                                     WHEN 'published' THEN 'public'
+                                     ELSE 'members_only'
+                                   END`,
+  );
+  const residualScope = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       JOIN works w ON w.id = sd.entity_id
+      WHERE sd.doc_type = 'work' AND w.visibility NOT IN ('published', 'members_only')`,
+  );
+  const duplicateIndexableDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM (
+         SELECT w.id
+           FROM works w
+           JOIN search_documents sd ON sd.entity_id = w.id AND ${validWorkDoc}
+          WHERE w.visibility IN ('published', 'members_only')
+          GROUP BY w.id
+         HAVING COUNT(sd.rowid) > 1
+       )`,
+  );
   const indexed = canonical + operatorRestricted;
   const ok =
-    indexed === works &&
+    missingScope === 0 &&
+    misScope === 0 &&
+    residualScope === 0 &&
+    duplicateIndexableDocs === 0 &&
+    indexed === indexableWorks &&
     alignedFts === indexed &&
     documents >= indexed &&
     fts >= indexed &&
@@ -554,8 +1060,78 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
     name: "search_index_complete",
     ok,
     detail: ok
-      ? `${indexed} indexed work documents (${canonical} public / ${operatorRestricted} operator-restricted) / ${alignedFts} aligned fts rows for ${works} works`
-      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope}`,
+      ? `${indexed}/${indexableWorks} indexable work documents (${canonical} public / ${operatorRestricted} operator-restricted) / ${alignedFts} aligned fts rows for ${works} works`
+      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} indexable_works=${indexableWorks} missing_scope=${missingScope} mis_scope=${misScope} residual_scope=${residualScope} duplicate=${duplicateIndexableDocs} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope}`,
+  };
+}
+
+async function checkSearchEncoding(client: LibsqlClient, manifest: BundleManifest): Promise<Check> {
+  const manifestById = new Map(manifest.works.map((work) => [work.id, work]));
+  const works = await client.execute(
+    `SELECT id, title, subtitle_hook, content_html
+       FROM works
+      WHERE visibility IN ('published', 'members_only')`,
+  );
+  const violations: string[] = [];
+  for (const work of works.rows) {
+    const id = String(work.id);
+    const title = String(work.title ?? "");
+    const hook = String(work.subtitle_hook ?? "");
+    const storedBody = plainText(String(work.content_html ?? ""));
+    const bundled = manifestById.get(id)?.plainText ?? "";
+    const bodyCandidates = new Set(
+      [storedBody, plainText(bundled)].filter((candidate) => candidate.length > 0),
+    );
+    if (bodyCandidates.size === 0) bodyCandidates.add("");
+    const titleOnly = buildSegmentedColumns(title);
+    const titleWithHook = buildSegmentedColumns(`${title} ${hook}`);
+    const documents = await client.execute({
+      sql: `SELECT rowid
+              FROM search_documents
+             WHERE entity_id = ? AND doc_type = 'work'
+               AND is_spoiler_zone = 0 AND COALESCE(related_work_id, '') = ''`,
+      args: [id],
+    });
+    if (documents.rows.length !== 1) {
+      violations.push(`${id}:document_count:${documents.rows.length}`);
+      continue;
+    }
+    const document = documents.rows[0];
+    if (document === undefined) continue;
+    const fts = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens,
+                   body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts
+             WHERE rowid = ?`,
+      args: [Number(document.rowid)],
+    });
+    const row = fts.rows[0];
+    if (row === undefined) {
+      violations.push(`${id}:missing_fts`);
+      continue;
+    }
+    const titleMatches =
+      (String(row.title_seg_tokens) === titleOnly.segTokens &&
+        String(row.title_bigram_tokens) === titleOnly.bigramTokens) ||
+      (String(row.title_seg_tokens) === titleWithHook.segTokens &&
+        String(row.title_bigram_tokens) === titleWithHook.bigramTokens);
+    if (!titleMatches) violations.push(`${id}:title_encoding`);
+    const bodyMatches = [...bodyCandidates].some((body) => {
+      const expected = buildSegmentedColumns(body);
+      return (
+        String(row.body_seg_tokens) === expected.segTokens &&
+        String(row.body_bigram_tokens) === expected.bigramTokens
+      );
+    });
+    if (!bodyMatches) violations.push(`${id}:body_encoding`);
+  }
+  return {
+    name: "search_encoding_canonical",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${works.rows.length} works use canonical title/body segmentation and sentence sentinels`
+        : violations.slice(0, 16).join(", "),
   };
 }
 
@@ -597,15 +1173,21 @@ export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrat
   checks.push(await checkManifestRows(deps.client, manifest));
   checks.push(await checkForeignKeys(deps.client));
   checks.push(await checkWorksInvariants(deps.client, manifest));
+  checks.push(await checkWorkContentQuality(deps.client, manifest));
   checks.push(await checkAuthorshipInvariants(deps.client, manifest));
   checks.push(await checkTenthEditionTrack(deps.client, manifest));
   checks.push(await checkWordFrequencySkipped(deps.client, manifest));
   checks.push(await checkReviewInvariants(deps.client, manifest));
+  checks.push(await checkReviewSubmissionMapping(deps.client, manifest));
+  checks.push(await checkReviewIdentityLinks(deps.client, manifest));
   checks.push(await checkMedia(deps, manifest));
+  checks.push(await checkMediaExpectedSet(deps.client, manifest));
+  checks.push(await checkMediaHtmlReferences(deps.client, manifest));
   checks.push(await scanPiiInDatabase(deps.client));
   checks.push(await checkLiteraryClock(deps.client, manifest));
   checks.push(await checkSlugUniqueness(deps.client));
   checks.push(await checkSearchIndex(deps.client, manifest));
+  checks.push(await checkSearchEncoding(deps.client, manifest));
   checks.push(await checkDormantTables(deps.client));
   return { ok: checks.every((check) => check.ok), checks };
 }

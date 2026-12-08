@@ -7,6 +7,7 @@
  * founding year. There is intentionally no total-work or total-review count.
  */
 import { cacheTag } from "next/cache";
+import { connection } from "next/server";
 
 import {
   FOUNDED_YEAR,
@@ -430,9 +431,23 @@ export async function loadHomePageData(
 }
 
 /** `'home'` is the only tag `/home` renders from (`01 §4`). */
-export async function getHomePageData(): Promise<HomePageViewDto> {
+async function getHomePageDataCached(): Promise<HomePageViewDto> {
   "use cache";
   cacheTag("home");
   const handle = await getDatabase();
   return loadHomePageData(handle.client);
+}
+
+/**
+ * `/home` must be rendered per request: the CSP allows inline Flight/Turbopack
+ * scripts of a static shell only through build-time hashes, and every ISR
+ * regeneration rewrites the Flight `h` prefetch-hint bits plus any content that
+ * changed, so a shell regenerated after deploy can never be hashed at build
+ * time (see `docs/handoff/state-core.md`). Wrapping the cached query in
+ * `connection()` opts the page out of static generation; the proxy then mints a
+ * per-request nonce for it and the data cache keeps serving `'home'` revalidations.
+ */
+export async function getHomePageData(): Promise<HomePageViewDto> {
+  await connection();
+  return getHomePageDataCached();
 }

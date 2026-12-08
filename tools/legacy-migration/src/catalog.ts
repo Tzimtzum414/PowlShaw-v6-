@@ -16,7 +16,10 @@ export type TrackVariant = BundleEventTrack["trackVariant"];
 export interface Catalog {
   readonly events: readonly BundleEvent[];
   readonly eventByEdition: ReadonlyMap<number, BundleEvent>;
+  readonly eventBySlug: ReadonlyMap<string, BundleEvent>;
+  readonly eventById: ReadonlyMap<string, BundleEvent>;
   readonly tracksByEdition: ReadonlyMap<number, readonly BundleEventTrack[]>;
+  readonly tracksByEvent: ReadonlyMap<string, readonly BundleEventTrack[]>;
   readonly trackById: ReadonlyMap<string, BundleEventTrack>;
 }
 
@@ -71,12 +74,21 @@ export function buildTrack(
   };
 }
 
+function trackHintFromSource(sourceId: string): string | null {
+  if (/外场/u.test(sourceId)) return "外场";
+  if (/奇幻组/u.test(sourceId)) return "奇幻组";
+  if (/科幻组/u.test(sourceId)) return "科幻组";
+  if (/文学组/u.test(sourceId)) return "文学组";
+  return null;
+}
+
 function discoverVariants(edition: number, inventory: readonly InventoryEntry[]): TrackVariant[] {
   const found = new Set<TrackVariant>();
   for (const entry of inventory) {
     if (entry.edition !== edition) continue;
-    if (entry.trackHint !== null) {
-      const variant = TRACK_HINT_TO_VARIANT[entry.trackHint];
+    const hint = entry.trackHint ?? trackHintFromSource(entry.sourceId);
+    if (hint !== null) {
+      const variant = TRACK_HINT_TO_VARIANT[hint];
       if (variant !== undefined) found.add(variant);
     }
     if (edition === 10 && /正赛/u.test(entry.sourceId)) {
@@ -99,6 +111,61 @@ function discoverVariants(edition: number, inventory: readonly InventoryEntry[])
   return TRACK_ORDER.filter((variant) => found.has(variant));
 }
 
+interface ActivityDescriptor {
+  readonly slug: string;
+  readonly title: string;
+}
+
+/**
+ * 历史活动目录没有独立赛事行；按路径中的明确活动标记拆分普通活动文集。
+ * 外场仍属届次主赛，模糊的“活动”字样不触发拆分。
+ */
+function activityDescriptorForSource(sourceId: string, edition: number): ActivityDescriptor | null {
+  const compact = sourceId.replace(/[\s　]+/gu, "");
+  const seasonal =
+    /(20\d{2})年?(冬季活动|冬日活动|冬活|夏季活动|夏活)/u.exec(compact) ??
+    /(20\d{2})年?(冬季活动|冬日活动|冬活|夏季活动|夏活)/u.exec(sourceId);
+  if (seasonal?.[1] !== undefined) {
+    const year = seasonal[1];
+    const winter = /冬/u.test(seasonal[2] ?? "");
+    const season = winter ? "winter" : "summer";
+    return {
+      slug: `legacy-${edition}-${season}-${year}`,
+      title: `第${edition}届破晓 · ${year}年${winter ? "冬季活动" : "夏季活动"}`,
+    };
+  }
+
+  if (/友谊赛/u.test(compact)) {
+    return { slug: `legacy-${edition}-friendship`, title: `第${edition}届破晓友谊赛` };
+  }
+  if (/写作组夏活|SCU-SFA/iu.test(compact)) {
+    return {
+      slug: `legacy-${edition}-writing-group-summer`,
+      title: `第${edition}届破晓写作组夏活`,
+    };
+  }
+  if (/疯狂写作实验室/u.test(compact)) {
+    return { slug: `legacy-${edition}-writing-lab`, title: `第${edition}届破晓疯狂写作实验室` };
+  }
+  if (/人月计划/u.test(compact)) {
+    return { slug: `legacy-${edition}-human-moon`, title: `第${edition}届破晓人月计划` };
+  }
+  if (/舒适圈破壁机/u.test(compact)) {
+    return { slug: `legacy-${edition}-comfort-zone`, title: `第${edition}届破晓舒适圈破壁机` };
+  }
+  const fiction = /(20\d{2})年?虚构写作活动/u.exec(compact);
+  if (fiction?.[1] !== undefined) {
+    return {
+      slug: `legacy-${edition}-fiction-${fiction[1]}`,
+      title: `第${edition}届破晓 · ${fiction[1]}年虚构写作活动`,
+    };
+  }
+  if (/中秋活动/u.test(compact)) {
+    return { slug: `legacy-${edition}-mid-autumn`, title: `第${edition}届破晓中秋活动` };
+  }
+  return null;
+}
+
 export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
   const editions = new Set<number>([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   for (const entry of inventory) {
@@ -107,7 +174,10 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
 
   const events: BundleEvent[] = [];
   const eventByEdition = new Map<number, BundleEvent>();
+  const eventBySlug = new Map<string, BundleEvent>();
+  const eventById = new Map<string, BundleEvent>();
   const tracksByEdition = new Map<number, readonly BundleEventTrack[]>();
+  const tracksByEvent = new Map<string, readonly BundleEventTrack[]>();
   const trackById = new Map<string, BundleEventTrack>();
 
   for (const edition of [...editions].sort((a, b) => a - b)) {
@@ -132,10 +202,75 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
     };
     events.push(event);
     eventByEdition.set(edition, event);
+    eventBySlug.set(slug, event);
+    eventById.set(event.id, event);
     tracksByEdition.set(edition, tracks);
+    tracksByEvent.set(event.id, tracks);
   }
 
-  return { events, eventByEdition, tracksByEdition, trackById };
+  const activities = new Map<
+    string,
+    { readonly edition: number; readonly descriptor: ActivityDescriptor }
+  >();
+  for (const entry of inventory) {
+    if (entry.edition === null) continue;
+    const descriptor = activityDescriptorForSource(entry.sourceId, entry.edition);
+    if (descriptor === null) continue;
+    activities.set(`${entry.edition}:${descriptor.slug}`, {
+      edition: entry.edition,
+      descriptor,
+    });
+  }
+  const activityCountsByEdition = new Map<number, number>();
+  for (const key of [...activities.keys()].sort((left, right) =>
+    left.localeCompare(right, "en", { numeric: true }),
+  )) {
+    const activity = activities.get(key);
+    if (activity === undefined) continue;
+    const { edition, descriptor } = activity;
+    const index = (activityCountsByEdition.get(edition) ?? 0) + 1;
+    activityCountsByEdition.set(edition, index);
+    const track: BundleEventTrack = {
+      id: deterministicId("event_track", `${descriptor.slug}:special`),
+      slug: `${descriptor.slug}-special`,
+      name: "活动文集",
+      trackVariant: "special",
+      isOutOfCompBucket: false,
+      isTeaRoom: false,
+      sortOrder: 1,
+    };
+    const event: BundleEvent = {
+      id: deterministicId("event", descriptor.slug),
+      legacySourceId: descriptor.slug,
+      slug: descriptor.slug,
+      title: descriptor.title,
+      category: "special_event",
+      editionNumber: edition,
+      roundCode: null,
+      status: "archived",
+      sortOrder: edition * 100 + index,
+      manifestoMarkdown: "",
+      tracks: [track],
+    };
+    events.push(event);
+    eventBySlug.set(event.slug, event);
+    eventById.set(event.id, event);
+    trackById.set(track.slug, track);
+    tracksByEvent.set(event.id, [track]);
+  }
+
+  events.sort(
+    (left, right) => left.sortOrder - right.sortOrder || left.slug.localeCompare(right.slug, "en"),
+  );
+  return {
+    events,
+    eventByEdition,
+    eventBySlug,
+    eventById,
+    tracksByEdition,
+    tracksByEvent,
+    trackById,
+  };
 }
 
 /**
@@ -176,6 +311,30 @@ export function normalizeTitle(title: string): string {
     .replace(/^[A-Za-z]\d{1,3}\s*/u, "")
     .replace(/[\s《》〈〉【】[\]（）()·、,，。.！!？?：:；;“”‘’"'—_-]/gu, "")
     .toLowerCase();
+}
+
+/** 归一化标题的编辑距离相似度；跨届仅报告，届内需结合来源上下文才可择一。 */
+export function titleSimilarity(left: string, right: string): number {
+  if (left === right) return 1;
+  if (left.length === 0 || right.length === 0) return 0;
+  if (Math.abs(left.length - right.length) / Math.max(left.length, right.length) > 0.2) {
+    return 0;
+  }
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    const current = [leftIndex];
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      const substitution = previous[rightIndex - 1] ?? 0;
+      current[rightIndex] = Math.min(
+        (current[rightIndex - 1] ?? 0) + 1,
+        (previous[rightIndex] ?? 0) + 1,
+        substitution + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  const distance = previous[right.length] ?? 0;
+  return 1 - distance / Math.max(left.length, right.length);
 }
 
 /**
@@ -224,6 +383,19 @@ export function buildOfficialAuthor(edition: number): BundleAuthor {
   };
 }
 
+/** 作品、投稿与评议统一使用同一届次/活动归属。 */
+export function resolveEventForSource(
+  catalog: Catalog,
+  edition: number,
+  sourceId: string,
+): BundleEvent | null {
+  const main = catalog.eventByEdition.get(edition) ?? null;
+  if (edition <= 0) return main;
+  const descriptor = activityDescriptorForSource(sourceId, edition);
+  if (descriptor === null) return main;
+  return catalog.eventBySlug.get(descriptor.slug) ?? main;
+}
+
 /** 依据路径提示为作品选赛道；第 10 届 `正赛` → literary，`外场` → out_of_comp。 */
 export function resolveTrackForSource(
   catalog: Catalog,
@@ -231,9 +403,15 @@ export function resolveTrackForSource(
   sourceId: string,
   trackHint: string | null,
 ): BundleEventTrack | null {
-  const tracks = catalog.tracksByEdition.get(edition) ?? [];
+  const event = resolveEventForSource(catalog, edition, sourceId);
+  const tracks =
+    (event === null ? undefined : catalog.tracksByEvent.get(event.id)) ??
+    catalog.tracksByEdition.get(edition) ??
+    [];
   if (tracks.length === 0) return null;
-  const hintVariant = trackHint === null ? null : TRACK_HINT_TO_VARIANT[trackHint];
+  if (event?.category === "special_event") return tracks[0] ?? null;
+  const hint = trackHint ?? trackHintFromSource(sourceId);
+  const hintVariant = hint === null ? null : TRACK_HINT_TO_VARIANT[hint];
   if (hintVariant !== null && hintVariant !== undefined) {
     const byHint = tracks.find((track) => track.trackVariant === hintVariant);
     if (byHint) return byHint;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,10 @@ import { runImportWorks } from "../apps/web/scripts/import-bundle.ts";
 import { runVerifyMigration } from "../apps/web/scripts/verify-migration.ts";
 import { searchPublicGroups } from "../apps/web/src/server/queries/search.ts";
 import { LocalStorageProvider } from "../apps/web/src/server/storage/index.ts";
+import {
+  SENTENCE_SENTINEL,
+  buildSegmentedColumns,
+} from "../apps/web/src/lib/server/search-segmenter.ts";
 import { createP2Database, P2_NOW } from "./helpers/p2-db.ts";
 import type { BundleManifest } from "../tools/legacy-migration/src/types.ts";
 
@@ -18,6 +22,7 @@ const ID = {
   authorEditor: "0autlegacyeditor000000001",
   workOne: "0wrklegacyworkone000000001",
   workTwo: "0wrklegacyworktwo000000002",
+  workThree: "0wrklegacyworkthree000000003",
   workAuthorOne: "0wallegacyworkauthor00001",
   workAuthorTwo: "0wallegacyworkauthor00002",
   submission: "0sbmlegacysubmission000001",
@@ -230,6 +235,30 @@ function buildManifest(): BundleManifest {
   };
 }
 
+/** A three-work bundle so deleting the highest-rowid document makes the next insert
+ *  reuse that freed rowid — the exact condition where a stale FTS row could be adopted. */
+function withThirdWork(manifest: BundleManifest): BundleManifest {
+  const template = manifest.works[1];
+  if (template === undefined) throw new Error("fixture_missing_second_work");
+  return {
+    ...manifest,
+    works: [
+      ...manifest.works,
+      {
+        ...template,
+        id: ID.workThree,
+        legacySourceId: "10.第十届破晓/正赛/第三篇.docx",
+        slug: "legacy-10-work-three",
+        title: "第三篇",
+        contentHtmlPath: `html/${ID.workThree}.html`,
+        plainText: "第三篇 正文",
+        publishedYearMonth: "2020-09",
+        mediaSourceIds: [],
+      },
+    ],
+  };
+}
+
 interface Fixture {
   readonly root: string;
   readonly bundleDir: string;
@@ -288,13 +317,16 @@ describe("P3 import-bundle --phase=works", () => {
     expect(first.inserted["salon_posts"]).toBe(1);
 
     const storedWork = await client.execute({
-      sql: "SELECT content_html FROM works WHERE id = ?",
+      sql: "SELECT content_html, attachment_keys_json FROM works WHERE id = ?",
       args: [ID.workOne],
     });
     const workHtml = String(storedWork.rows[0]?.content_html ?? "");
     expect(workHtml).toContain("正文");
     expect(workHtml).not.toContain("<script");
     expect(workHtml).not.toContain("onerror");
+    expect(JSON.parse(String(storedWork.rows[0]?.attachment_keys_json ?? "[]"))).toEqual([
+      "0b3d9f0e-1d3a-4c6b-9f2e-1a2b3c4d5e6f.png",
+    ]);
     const storedSalon = await client.execute({
       sql: "SELECT body_html FROM salon_posts LIMIT 1",
       args: [],
@@ -324,6 +356,10 @@ describe("P3 import-bundle --phase=works", () => {
       false,
     );
 
+    await client.execute({
+      sql: "UPDATE works SET attachment_keys_json = ? WHERE id = ?",
+      args: [JSON.stringify(["operator-managed.pdf"]), ID.workOne],
+    });
     const second = await runImportWorks({
       client,
       storage: fixture.storage,
@@ -339,6 +375,13 @@ describe("P3 import-bundle --phase=works", () => {
       args: [ID.workOne],
     });
     expect(repairedScope.rows[0]?.visibility_scope).toBe("public");
+    const operatorAttachment = await client.execute({
+      sql: "SELECT attachment_keys_json FROM works WHERE id = ?",
+      args: [ID.workOne],
+    });
+    expect(JSON.parse(String(operatorAttachment.rows[0]?.attachment_keys_json ?? "[]"))).toEqual([
+      "operator-managed.pdf",
+    ]);
 
     const verify = await runVerifyMigration({
       client,
@@ -348,6 +391,972 @@ describe("P3 import-bundle --phase=works", () => {
     const failed = verify.checks.filter((check) => !check.ok);
     expect(failed).toEqual([]);
     expect(verify.ok).toBe(true);
+
+    // A manifest slug already owned by an operator row must skip only that one work: the
+    // loop used to `return`, silently dropping every later manifest work. The first work
+    // below collides (the row is skipped by `INSERT OR IGNORE`), the second is normal and
+    // must still import, index and stay searchable.
+    const laterId = "0wrklegacyworklater00000004";
+    const baseManifest = buildManifest();
+    const [baseOne, baseTwo] = baseManifest.works;
+    if (baseOne === undefined || baseTwo === undefined) throw new Error("fixture_missing_work");
+    const collisionManifest: BundleManifest = {
+      ...baseManifest,
+      works: [
+        {
+          ...baseTwo,
+          id: ID.workThree,
+          slug: "legacy-10-work-two",
+          title: "冲突作品",
+          contentHtmlPath: `html/${ID.workThree}.html`,
+          plainText: "冲突作品 正文",
+          mediaSourceIds: [],
+        },
+        {
+          ...baseOne,
+          id: laterId,
+          slug: "legacy-10-work-later",
+          title: "后续作品",
+          contentHtmlPath: `html/${laterId}.html`,
+          plainText: "后续作品 正文",
+          mediaSourceIds: [],
+        },
+      ],
+      workAuthors: [],
+      submissions: [],
+      comments: [],
+      media: [],
+      literaryClock: [],
+    };
+    const collisionFixture = await createFixture(collisionManifest);
+    cleanup.push(collisionFixture.root);
+    const collisionDb = await createP2Database();
+    await collisionDb.client.execute({
+      sql: `INSERT INTO works
+              (id, slug, title, subtitle_hook, structure_mode, content_html, word_count,
+               layout_preset, visibility, allow_robots_index, motif_tag,
+               initial_published_at, content_updated_at, created_at)
+            VALUES (?, ?, ?, '', 'single', ?, 10, 'classic_book', 'published', 0, '',
+                    ?, ?, ?)`,
+      args: [
+        "0wrkoperatorownslugu0001",
+        "legacy-10-work-two",
+        "运营自建作品",
+        "<p>运营自建作品正文</p>",
+        P2_NOW,
+        P2_NOW,
+        P2_NOW,
+      ],
+    });
+    const collision = await runImportWorks({
+      client: collisionDb.client,
+      storage: collisionFixture.storage,
+      bundleDir: collisionFixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+    expect(collision.skipped["works"]).toBe(1);
+    expect(collision.inserted["works"]).toBe(1);
+    const laterIndex = await collisionDb.client.execute({
+      sql: `SELECT sd.visibility_scope, f.title_seg_tokens
+              FROM works w
+              JOIN search_documents sd ON sd.doc_type = 'work' AND sd.entity_id = w.id
+              JOIN search_documents_fts f ON f.rowid = sd.rowid
+             WHERE w.id = ?`,
+      args: [laterId],
+    });
+    expect(laterIndex.rows).toHaveLength(1);
+    expect(laterIndex.rows[0]?.visibility_scope).toBe("public");
+    expect(String(laterIndex.rows[0]?.title_seg_tokens ?? "").length).toBeGreaterThan(0);
+    const laterHits = await searchPublicGroups(collisionDb.client, null, "后续作品");
+    expect(laterHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-later");
+    const operatorRow = await collisionDb.client.execute({
+      sql: "SELECT title FROM works WHERE slug = ?",
+      args: ["legacy-10-work-two"],
+    });
+    expect(operatorRow.rows[0]?.title).toBe("运营自建作品");
+  });
+
+  it("backfills search documents and FTS rows for a legacy database that imported works without an index", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+
+    await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+    // The pre-fix importer wrote `works` but skipped the search index entirely.
+    await client.execute("DELETE FROM search_documents_fts");
+    await client.execute("DELETE FROM search_documents");
+
+    const before = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    expect(before.checks.find(({ name }) => name === "search_index_complete")?.ok).toBe(false);
+
+    const rerun = await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+    expect(rerun.inserted["works"]).toBe(0);
+    expect(rerun.skipped["works"]).toBe(manifest.works.length);
+
+    const documents = await client.execute({
+      sql: `SELECT rowid, entity_id, related_work_id, visibility_scope, is_spoiler_zone
+              FROM search_documents WHERE doc_type = 'work' ORDER BY entity_id ASC`,
+      args: [],
+    });
+    expect(documents.rows).toHaveLength(manifest.works.length);
+    for (const row of documents.rows) {
+      expect(row.related_work_id).toBeNull();
+      expect(row.visibility_scope).toBe("public");
+      expect(Number(row.is_spoiler_zone)).toBe(0);
+      expect(Number(row.rowid)).toBeGreaterThan(0);
+    }
+
+    const indexed = await client.execute({
+      sql: `SELECT sd.rowid AS doc_rowid, f.rowid AS fts_rowid,
+                   f.title_seg_tokens, f.title_bigram_tokens,
+                   f.body_seg_tokens, f.body_bigram_tokens
+              FROM search_documents sd
+              JOIN search_documents_fts f ON f.rowid = sd.rowid
+             WHERE sd.doc_type = 'work'
+             ORDER BY sd.entity_id ASC`,
+      args: [],
+    });
+    expect(indexed.rows).toHaveLength(manifest.works.length);
+    for (const row of indexed.rows) {
+      expect(Number(row.fts_rowid)).toBe(Number(row.doc_rowid));
+      const tokens = [
+        row.title_seg_tokens,
+        row.title_bigram_tokens,
+        row.body_seg_tokens,
+        row.body_bigram_tokens,
+      ].map((value) => String(value ?? ""));
+      expect(tokens.some((value) => value.length > 0)).toBe(true);
+    }
+
+    const titleHits = await searchPublicGroups(client, null, "第一篇");
+    expect(titleHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+    const bodyHits = await searchPublicGroups(client, null, "正文");
+    expect(bodyHits.works.map((hit) => hit.href).sort()).toEqual([
+      "/works/legacy-10-work-one",
+      "/works/legacy-10-work-two",
+    ]);
+
+    const after = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    expect(after.checks.find(({ name }) => name === "search_index_complete")?.ok).toBe(true);
+    expect(after.checks.filter((check) => !check.ok)).toEqual([]);
+    expect(after.ok).toBe(true);
+  });
+
+  it("counts only indexable work visibilities when gating search documents", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+
+    await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+
+    // t4 semantics: narrowing a work to draft deletes its document and FTS rows.
+    await client.execute({
+      sql: "UPDATE works SET visibility = 'draft' WHERE id = ?",
+      args: [ID.workOne],
+    });
+    await client.execute({
+      sql: `DELETE FROM search_documents_fts
+             WHERE rowid IN (SELECT rowid FROM search_documents
+                              WHERE doc_type = 'work' AND entity_id = ?)`,
+      args: [ID.workOne],
+    });
+    await client.execute({
+      sql: "DELETE FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workOne],
+    });
+
+    const drafted = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    const draftedCheck = drafted.checks.find(({ name }) => name === "search_index_complete");
+    expect(draftedCheck?.ok).toBe(true);
+    expect(draftedCheck?.detail).toContain("1/1 indexable work documents");
+
+    // Re-publishing without rebuilding the index must still fail the gate.
+    await client.execute({
+      sql: "UPDATE works SET visibility = 'published' WHERE id = ?",
+      args: [ID.workOne],
+    });
+    const republished = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    const republishedCheck = republished.checks.find(
+      ({ name }) => name === "search_index_complete",
+    );
+    expect(republishedCheck?.ok).toBe(false);
+    expect(republishedCheck?.detail).toContain("indexable_works=2");
+  });
+
+  it("validates search document scope against each work and rejects residual drafts", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+
+    const importOptions = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    };
+    const verifyOptions = { client, storage: fixture.storage, bundleDir: fixture.bundleDir };
+    await runImportWorks(importOptions);
+
+    const searchCheck = async () => {
+      const verification = await runVerifyMigration(verifyOptions);
+      return {
+        verifyOk: verification.ok,
+        check: verification.checks.find(({ name }) => name === "search_index_complete"),
+      };
+    };
+
+    // Two healthy published works stay green.
+    const healthy = await searchCheck();
+    expect(healthy.check?.ok).toBe(true);
+    expect(healthy.verifyOk).toBe(true);
+
+    // A published work whose document is mislabelled members_only must fail.
+    await client.execute({
+      sql: "UPDATE search_documents SET visibility_scope = 'members_only' WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workTwo],
+    });
+    const misScoped = await searchCheck();
+    expect(misScoped.check?.ok).toBe(false);
+    expect(misScoped.verifyOk).toBe(false);
+    expect(misScoped.check?.detail).toContain("mis_scope=1");
+
+    await client.execute({
+      sql: "UPDATE search_documents SET visibility_scope = 'public' WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workTwo],
+    });
+
+    // A published work missing its document must fail even when the other is healthy.
+    await client.execute({
+      sql: `DELETE FROM search_documents_fts
+             WHERE rowid IN (SELECT rowid FROM search_documents
+                              WHERE doc_type = 'work' AND entity_id = ?)`,
+      args: [ID.workOne],
+    });
+    await client.execute({
+      sql: "DELETE FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workOne],
+    });
+    const missing = await searchCheck();
+    expect(missing.check?.ok).toBe(false);
+    expect(missing.verifyOk).toBe(false);
+    expect(missing.check?.detail).toContain("missing_scope=1");
+
+    // Re-import repairs the missing document and the gate returns green.
+    await runImportWorks(importOptions);
+    const repaired = await searchCheck();
+    expect(repaired.check?.ok).toBe(true);
+
+    // A narrowed draft that keeps its old work document must fail as residual.
+    await client.execute({
+      sql: "UPDATE works SET visibility = 'draft' WHERE id = ?",
+      args: [ID.workTwo],
+    });
+    const residual = await searchCheck();
+    expect(residual.check?.ok).toBe(false);
+    expect(residual.verifyOk).toBe(false);
+    expect(residual.check?.detail).toContain("residual_scope=1");
+
+    // A work legitimately narrowed to members_only, with its document carrying the
+    // same scope, is covered — the per-work gate must not over-block operator scopes.
+    await client.execute({
+      sql: "UPDATE works SET visibility = 'members_only' WHERE id = ?",
+      args: [ID.workTwo],
+    });
+    await client.execute({
+      sql: "UPDATE search_documents SET visibility_scope = 'members_only' WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workTwo],
+    });
+    const membersCovered = await searchCheck();
+    expect(membersCovered.check?.ok).toBe(true);
+  });
+
+  it("preserves canonical rows and operator scopes while backfilling only missing index rows", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+
+    const docOne = await client.execute({
+      sql: `SELECT rowid, updated_at FROM search_documents WHERE doc_type = 'work' AND entity_id = ?`,
+      args: [ID.workOne],
+    });
+    const oneRowid = Number(docOne.rows[0]?.rowid);
+    const oneUpdatedAt = String(docOne.rows[0]?.updated_at);
+    const ftsOne = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [oneRowid],
+    });
+    expect(ftsOne.rows).toHaveLength(1);
+
+    // Operator narrows work two to members_only; its FTS row is lost separately.
+    await client.execute({
+      sql: `UPDATE search_documents SET visibility_scope = 'members_only', updated_at = ?
+             WHERE doc_type = 'work' AND entity_id = ?`,
+      args: ["2026-12-02T00:00:00.000Z", ID.workTwo],
+    });
+    const docTwo = await client.execute({
+      sql: `SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?`,
+      args: [ID.workTwo],
+    });
+    const twoRowid = Number(docTwo.rows[0]?.rowid);
+    await client.execute({
+      sql: "DELETE FROM search_documents_fts WHERE rowid = ?",
+      args: [twoRowid],
+    });
+
+    await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+
+    // The valid public row and its FTS row survive untouched (same rowid/updated_at/tokens).
+    const afterOne = await client.execute({
+      sql: `SELECT rowid, updated_at, visibility_scope FROM search_documents WHERE entity_id = ?`,
+      args: [ID.workOne],
+    });
+    expect(afterOne.rows).toHaveLength(1);
+    expect(Number(afterOne.rows[0]?.rowid)).toBe(oneRowid);
+    expect(afterOne.rows[0]?.updated_at).toBe(oneUpdatedAt);
+    expect(afterOne.rows[0]?.visibility_scope).toBe("public");
+    const afterFtsOne = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [oneRowid],
+    });
+    expect(afterFtsOne.rows).toHaveLength(1);
+    expect(afterFtsOne.rows[0]).toEqual(ftsOne.rows[0]);
+
+    // The operator's non-canonical scope is never silently rewritten.
+    const afterTwo = await client.execute({
+      sql: `SELECT rowid, updated_at, visibility_scope FROM search_documents WHERE entity_id = ?`,
+      args: [ID.workTwo],
+    });
+    expect(afterTwo.rows).toHaveLength(1);
+    expect(Number(afterTwo.rows[0]?.rowid)).toBe(twoRowid);
+    expect(afterTwo.rows[0]?.visibility_scope).toBe("members_only");
+    expect(afterTwo.rows[0]?.updated_at).toBe("2026-12-02T00:00:00.000Z");
+
+    // Only the missing FTS row is filled in, still aligned to the same rowid.
+    const afterFtsTwo = await client.execute({
+      sql: `SELECT rowid, title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [twoRowid],
+    });
+    expect(afterFtsTwo.rows).toHaveLength(1);
+    const tokens = [
+      afterFtsTwo.rows[0]?.title_seg_tokens,
+      afterFtsTwo.rows[0]?.title_bigram_tokens,
+      afterFtsTwo.rows[0]?.body_seg_tokens,
+      afterFtsTwo.rows[0]?.body_bigram_tokens,
+    ].map((value) => String(value ?? ""));
+    expect(tokens.some((value) => value.length > 0)).toBe(true);
+
+    const counts = await client.execute({
+      sql: `SELECT COUNT(*) AS docs,
+                   (SELECT COUNT(*) FROM search_documents_fts) AS fts
+              FROM search_documents`,
+      args: [],
+    });
+    expect(Number(counts.rows[0]?.docs)).toBe(manifest.works.length);
+    expect(Number(counts.rows[0]?.fts)).toBe(manifest.works.length);
+
+    // The operator's out-of-band scope edit is preserved verbatim by the importer,
+    // but the verification gate must flag it: a published work whose document is
+    // not public is exactly the T8-01 blind spot that an aggregate count missed.
+    const verification = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    const indexCheck = verification.checks.find(({ name }) => name === "search_index_complete");
+    expect(indexCheck?.ok).toBe(false);
+    expect(indexCheck?.detail).toContain("mis_scope=1");
+    expect(verification.ok).toBe(false);
+  });
+
+  it("indexes the real legacy manifest shape that omits plainText by falling back to sanitized html", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    // The real p3-migration bundle predates `plainText`: strip it from the manifest JSON
+    // so the importer must derive searchable text from the sanitized content HTML.
+    const manifestPath = join(fixture.bundleDir, "manifest.json");
+    const legacy = JSON.parse(await readFile(manifestPath, "utf8")) as {
+      works: Array<Record<string, unknown>>;
+    };
+    for (const work of legacy.works) delete work["plainText"];
+    await writeFile(manifestPath, JSON.stringify(legacy), "utf8");
+
+    const { client } = await createP2Database();
+    await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+
+    const documents = await client.execute({
+      sql: `SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'work'`,
+      args: [],
+    });
+    expect(Number(documents.rows[0]?.count)).toBe(manifest.works.length);
+    const hits = await searchPublicGroups(client, null, "第二篇");
+    expect(hits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-two");
+  });
+
+  it("rebuilds FTS tokens when a new document inherits a deleted document's rowid", async () => {
+    const manifest = withThirdWork(buildManifest());
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const importOnce = () =>
+      runImportWorks({
+        client,
+        storage: fixture.storage,
+        bundleDir: fixture.bundleDir,
+        nowIso: P2_NOW,
+      });
+    await importOnce();
+
+    // Delete the first and last documents while leaving their FTS rows behind: the
+    // rerun re-inserts work one into the freed max rowid (3), where work three's stale
+    // tokens still live. A non-empty token check alone would keep the wrong payload.
+    await client.execute({
+      sql: "DELETE FROM search_documents WHERE doc_type = 'work' AND entity_id IN (?, ?)",
+      args: [ID.workOne, ID.workThree],
+    });
+    const surviving = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workTwo],
+    });
+    expect(Number(surviving.rows[0]?.rowid)).toBe(2);
+    const orphansBefore = await client.execute({
+      sql: `SELECT COUNT(*) AS count FROM search_documents_fts f
+             LEFT JOIN search_documents sd ON sd.rowid = f.rowid
+            WHERE sd.rowid IS NULL`,
+      args: [],
+    });
+    expect(Number(orphansBefore.rows[0]?.count)).toBe(2);
+
+    await importOnce();
+
+    // No dangling FTS row may survive the backfill.
+    const orphansAfter = await client.execute({
+      sql: `SELECT COUNT(*) AS count FROM search_documents_fts f
+             LEFT JOIN search_documents sd ON sd.rowid = f.rowid
+            WHERE sd.rowid IS NULL`,
+      args: [],
+    });
+    expect(Number(orphansAfter.rows[0]?.count)).toBe(0);
+
+    // Work one must be searchable by its own title again, and the stale work-three
+    // tokens it inherited must not make it a hit for "第三篇".
+    const firstHits = await searchPublicGroups(client, null, "第一篇");
+    expect(firstHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+    const thirdHits = await searchPublicGroups(client, null, "第三篇");
+    expect(thirdHits.works.map((hit) => hit.href)).toEqual(["/works/legacy-10-work-three"]);
+
+    const aligned = await client.execute({
+      sql: `SELECT sd.entity_id AS entity_id, sd.rowid AS doc_rowid, f.rowid AS fts_rowid,
+                   f.title_seg_tokens, f.body_seg_tokens
+              FROM search_documents sd
+              JOIN search_documents_fts f ON f.rowid = sd.rowid
+             WHERE sd.doc_type = 'work'`,
+      args: [],
+    });
+    expect(aligned.rows).toHaveLength(3);
+    for (const row of aligned.rows) {
+      expect(Number(row.fts_rowid)).toBe(Number(row.doc_rowid));
+    }
+  });
+
+  it("rebuilds a present but tokenless FTS row for an existing work", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+    const doc = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workOne],
+    });
+    const rowid = Number(doc.rows[0]?.rowid);
+    await client.execute({
+      sql: `UPDATE search_documents_fts
+               SET title_seg_tokens = '', title_bigram_tokens = '',
+                   body_seg_tokens = '', body_bigram_tokens = ''
+             WHERE rowid = ?`,
+      args: [rowid],
+    });
+
+    await runImportWorks(deps);
+
+    const rebuilt = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [rowid],
+    });
+    const tokens = [
+      rebuilt.rows[0]?.title_seg_tokens,
+      rebuilt.rows[0]?.title_bigram_tokens,
+      rebuilt.rows[0]?.body_seg_tokens,
+      rebuilt.rows[0]?.body_bigram_tokens,
+    ].map((value) => String(value ?? ""));
+    expect(tokens.some((value) => value.length > 0)).toBe(true);
+    const hits = await searchPublicGroups(client, null, "第一篇");
+    expect(hits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+  });
+
+  it("verify rejects orphan work documents that mask a missing index row", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    await runImportWorks({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    });
+    // Drop work two's whole index, then add an orphan document so the raw canonical
+    // count still equals the number of works: only a works JOIN exposes the gap.
+    const doc = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workTwo],
+    });
+    const rowid = Number(doc.rows[0]?.rowid);
+    await client.execute({
+      sql: "DELETE FROM search_documents_fts WHERE rowid = ?",
+      args: [rowid],
+    });
+    await client.execute({ sql: "DELETE FROM search_documents WHERE rowid = ?", args: [rowid] });
+    await client.execute({
+      sql: `INSERT INTO search_documents
+              (doc_type, entity_id, related_work_id, visibility_scope, is_spoiler_zone,
+               plain_excerpt_text, updated_at)
+            VALUES ('work', '0wrklegacyghost000000001', NULL, 'public', 0, 'ghost', ?)`,
+      args: [P2_NOW],
+    });
+    const ghost = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE entity_id = '0wrklegacyghost000000001'",
+      args: [],
+    });
+    await client.execute({
+      sql: `INSERT INTO search_documents_fts
+              (rowid, title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens)
+            VALUES (?, 'ghost', 'ghost', 'ghost', 'ghost')`,
+      args: [Number(ghost.rows[0]?.rowid)],
+    });
+
+    const verification = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    const searchCheck = verification.checks.find(({ name }) => name === "search_index_complete");
+    expect(searchCheck?.ok).toBe(false);
+    expect(searchCheck?.detail).toContain("orphan_work_docs=1");
+  });
+
+  it("reindexes the database's current work content instead of the stale bundle html", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+    // The operator edited the archived work after import; the reimport must index the
+    // database's current content (bundle HTML is only a fallback when it is empty).
+    await client.execute({
+      sql: "UPDATE works SET content_html = ? WHERE id = ?",
+      args: ["<p>灯塔 新词</p>", ID.workOne],
+    });
+    const doc = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workOne],
+    });
+    const rowid = Number(doc.rows[0]?.rowid);
+    await client.execute({
+      sql: "DELETE FROM search_documents_fts WHERE rowid = ?",
+      args: [rowid],
+    });
+    await client.execute({ sql: "DELETE FROM search_documents WHERE rowid = ?", args: [rowid] });
+
+    await runImportWorks(deps);
+
+    const freshWord = await searchPublicGroups(client, null, "灯塔");
+    expect(freshWord.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+    const staleWord = await searchPublicGroups(client, null, "正文");
+    expect(staleWord.works.map((hit) => hit.href)).not.toContain("/works/legacy-10-work-one");
+  });
+
+  it("converges the index onto the database's current title after an operator rename", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+
+    // The operator renames the archived work after import (the bundle still carries the
+    // legacy title), and the edited body no longer repeats the old title either.
+    await client.execute({
+      sql: "UPDATE works SET title = ?, content_html = ? WHERE id = ?",
+      args: ["灯塔远航", "<p>灯塔远航 新章</p>", ID.workOne],
+    });
+    const staleTitleHits = await searchPublicGroups(client, null, "第一篇");
+    expect(staleTitleHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+
+    const before = await client.execute({
+      sql: `SELECT sd.rowid AS doc_rowid, f.title_seg_tokens, f.title_bigram_tokens
+              FROM search_documents sd
+              JOIN search_documents_fts f ON f.rowid = sd.rowid
+             WHERE sd.entity_id = ?`,
+      args: [ID.workOne],
+    });
+    expect(before.rows).toHaveLength(1);
+    const docRowid = Number(before.rows[0]?.doc_rowid);
+    expect(String(before.rows[0]?.title_bigram_tokens ?? "")).toContain("第一");
+
+    const rerun = await runImportWorks(deps);
+    expect(rerun.inserted["works"]).toBe(0);
+    expect(rerun.skipped["works"]).toBe(manifest.works.length);
+
+    // The current title is searchable and the stale legacy title is gone with it.
+    const currentTitleHits = await searchPublicGroups(client, null, "灯塔远航");
+    expect(currentTitleHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+    const legacyTitleHits = await searchPublicGroups(client, null, "第一篇");
+    expect(legacyTitleHits.works.map((hit) => hit.href)).not.toContain("/works/legacy-10-work-one");
+
+    const after = await client.execute({
+      sql: `SELECT sd.rowid AS doc_rowid, f.title_seg_tokens, f.title_bigram_tokens,
+                   f.body_seg_tokens, f.body_bigram_tokens
+              FROM search_documents sd
+              JOIN search_documents_fts f ON f.rowid = sd.rowid
+             WHERE sd.entity_id = ?`,
+      args: [ID.workOne],
+    });
+    expect(after.rows).toHaveLength(1);
+    expect(Number(after.rows[0]?.doc_rowid)).toBe(docRowid);
+    expect(String(after.rows[0]?.title_bigram_tokens ?? "")).toContain("灯塔");
+    expect(String(after.rows[0]?.title_bigram_tokens ?? "")).not.toContain("第一");
+    expect(String(after.rows[0]?.body_bigram_tokens ?? "")).toContain("新章");
+
+    // A third run has nothing left to converge: the rebuilt row stays byte-identical.
+    const stable = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [docRowid],
+    });
+    await runImportWorks(deps);
+    const afterThird = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [docRowid],
+    });
+    expect(afterThird.rows[0]).toEqual(stable.rows[0]);
+
+    const verification = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    expect(verification.checks.find(({ name }) => name === "search_index_complete")?.ok).toBe(true);
+    expect(verification.ok).toBe(true);
+  });
+
+  function combinedTitleAndBodyColumns(
+    title: string,
+    body: string,
+  ): { readonly seg: string; readonly bigram: string } {
+    const titleColumns = buildSegmentedColumns(title);
+    const bodyColumns = buildSegmentedColumns(body);
+    const separator = ` ${SENTENCE_SENTINEL} `;
+    return {
+      seg: `${titleColumns.segTokens}${separator}${bodyColumns.segTokens}`,
+      bigram: `${titleColumns.bigramTokens}${separator}${bodyColumns.bigramTokens}`,
+    };
+  }
+  it("keeps a healthy legacy combined title+body FTS row byte-identical on reimport", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+    await client.execute({
+      sql: "UPDATE works SET title = ?, content_html = ? WHERE id = ?",
+      args: ["灯塔远航", "<p>灯塔远航 新章</p>", ID.workOne],
+    });
+    await runImportWorks(deps);
+
+    // The original P3 importer wrote the combined title+body document into BOTH column
+    // pairs. That legacy shape is healthy; converging it must not rewrite it on every run.
+    const legacy = combinedTitleAndBodyColumns("灯塔远航", "灯塔远航 新章");
+    const doc = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workOne],
+    });
+    const docRowid = Number(doc.rows[0]?.rowid);
+    await client.execute({
+      sql: `UPDATE search_documents_fts
+               SET title_seg_tokens = ?, title_bigram_tokens = ?,
+                   body_seg_tokens = ?, body_bigram_tokens = ?
+             WHERE rowid = ?`,
+      args: [legacy.seg, legacy.bigram, legacy.seg, legacy.bigram, docRowid],
+    });
+    const before = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [docRowid],
+    });
+
+    const rerun = await runImportWorks(deps);
+    expect(rerun.skipped["works"]).toBe(manifest.works.length);
+
+    const after = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [docRowid],
+    });
+    expect(after.rows[0]).toEqual(before.rows[0]);
+  });
+
+  it("rebuilds a legacy combined row when the current title is only punctuation", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+
+    // The old importer put the combined title+body document in both FTS column pairs.
+    // After an operator renames the work to punctuation, that row still carries the old
+    // title tokens even though the current body no longer contains them.
+    await client.execute({
+      sql: "UPDATE works SET title = ?, subtitle_hook = '', content_html = ? WHERE id = ?",
+      args: ["!!!", "<p>新章 正文</p>", ID.workOne],
+    });
+    const legacy = combinedTitleAndBodyColumns("旧标题锚点", "新章 正文");
+    const doc = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workOne],
+    });
+    const docRowid = Number(doc.rows[0]?.rowid);
+    await client.execute({
+      sql: `UPDATE search_documents_fts
+               SET title_seg_tokens = ?, title_bigram_tokens = ?,
+                   body_seg_tokens = ?, body_bigram_tokens = ?
+             WHERE rowid = ?`,
+      args: [legacy.seg, legacy.bigram, legacy.seg, legacy.bigram, docRowid],
+    });
+    const staleBefore = await searchPublicGroups(client, null, "旧标题锚点");
+    expect(staleBefore.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+
+    await runImportWorks(deps);
+
+    const rebuilt = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [docRowid],
+    });
+    expect(rebuilt.rows).toHaveLength(1);
+    expect(rebuilt.rows[0]?.title_seg_tokens).toBe("");
+    expect(rebuilt.rows[0]?.title_bigram_tokens).toBe("");
+    expect(String(rebuilt.rows[0]?.body_bigram_tokens ?? "")).toContain("新章");
+    const currentHits = await searchPublicGroups(client, null, "新章");
+    expect(currentHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+    const staleAfter = await searchPublicGroups(client, null, "旧标题锚点");
+    expect(staleAfter.works.map((hit) => hit.href)).not.toContain("/works/legacy-10-work-one");
+
+    // The punctuation title is now canonical and must not trigger another FTS rewrite.
+    await runImportWorks(deps);
+    const afterThird = await client.execute({
+      sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+              FROM search_documents_fts WHERE rowid = ?`,
+      args: [docRowid],
+    });
+    expect(afterThird.rows[0]).toEqual(rebuilt.rows[0]);
+  });
+
+  it("rebuilds a shortened rename instead of accepting the stale longer title", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+    await client.execute({
+      sql: "UPDATE works SET title = ?, content_html = ? WHERE id = ?",
+      args: ["灯塔远航", "<p>灯塔远航 新章</p>", ID.workOne],
+    });
+    await runImportWorks(deps);
+
+    // "远航" is a contiguous token run of the previous title "灯塔远航": a containment
+    // check would keep the old tokens, so search would still surface the longer title.
+    await client.execute({
+      sql: "UPDATE works SET title = ?, content_html = ? WHERE id = ?",
+      args: ["远航", "<p>新章</p>", ID.workOne],
+    });
+    await runImportWorks(deps);
+
+    const staleTitleHits = await searchPublicGroups(client, null, "灯塔");
+    expect(staleTitleHits.works.map((hit) => hit.href)).not.toContain("/works/legacy-10-work-one");
+    const currentTitleHits = await searchPublicGroups(client, null, "远航");
+    expect(currentTitleHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+  });
+
+  it("indexes a members-only work under its real scope instead of marking it public", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    const deps = {
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+      nowIso: P2_NOW,
+    } as const;
+    await runImportWorks(deps);
+
+    // The operator narrows work two after import, then its index rows are lost — the exact
+    // pre-fix backfill case where a missing document was written as `'public'`.
+    await client.execute({
+      sql: "UPDATE works SET visibility = 'members_only' WHERE id = ?",
+      args: [ID.workTwo],
+    });
+    const doc = await client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.workTwo],
+    });
+    const rowid = Number(doc.rows[0]?.rowid);
+    await client.execute({
+      sql: "DELETE FROM search_documents_fts WHERE rowid = ?",
+      args: [rowid],
+    });
+    await client.execute({ sql: "DELETE FROM search_documents WHERE rowid = ?", args: [rowid] });
+
+    const rerun = await runImportWorks(deps);
+    expect(rerun.inserted["works"]).toBe(0);
+    expect(rerun.skipped["works"]).toBe(manifest.works.length);
+
+    const scopeById = async (): Promise<Map<string, string>> => {
+      const rows = await client.execute({
+        sql: `SELECT entity_id, visibility_scope FROM search_documents
+               WHERE doc_type = 'work' ORDER BY entity_id ASC`,
+        args: [],
+      });
+      return new Map(rows.rows.map((row) => [String(row.entity_id), String(row.visibility_scope)]));
+    };
+    const scopes = await scopeById();
+    expect(scopes.get(ID.workOne)).toBe("public");
+    expect(scopes.get(ID.workTwo)).toBe("members_only");
+
+    const member = {
+      id: "member-reader",
+      username: "member-reader",
+      role: "member" as const,
+      status: "active" as const,
+    };
+    const guestHits = await searchPublicGroups(client, null, "第二篇");
+    expect(guestHits.works.map((hit) => hit.href)).not.toContain("/works/legacy-10-work-two");
+    const memberHits = await searchPublicGroups(client, member, "第二篇");
+    expect(memberHits.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-two");
+
+    // A stale public document left behind by the pre-fix backfill is narrowed, not trusted.
+    await client.execute({
+      sql: `UPDATE search_documents SET visibility_scope = 'public'
+             WHERE doc_type = 'work' AND entity_id = ?`,
+      args: [ID.workTwo],
+    });
+    await runImportWorks(deps);
+    expect((await scopeById()).get(ID.workTwo)).toBe("members_only");
+    const guestAfter = await searchPublicGroups(client, null, "第二篇");
+    expect(guestAfter.works.map((hit) => hit.href)).not.toContain("/works/legacy-10-work-two");
+    const memberAfter = await searchPublicGroups(client, member, "第二篇");
+    expect(memberAfter.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-two");
+
+    // Coverage still verifies: public + legitimately restricted documents cover every work.
+    const verification = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    expect(verification.checks.find(({ name }) => name === "search_index_complete")?.ok).toBe(true);
   });
 
   it("resolves legacy track slugs in submissions to deterministic track ids", async () => {

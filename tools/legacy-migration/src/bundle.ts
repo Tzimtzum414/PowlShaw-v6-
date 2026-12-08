@@ -7,6 +7,8 @@
  */
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { unzipSync } from "fflate";
 import {
   ANONYMOUS_AUTHOR_NAME,
   buildCatalog,
@@ -16,14 +18,19 @@ import {
   editionSubmittedAt,
   extractWorkTitle,
   guessAuthorName,
+  normalizeTitle,
+  resolveEventForSource,
   resolveTrackForSource,
+  titleSimilarity,
 } from "./catalog.js";
 import { isConversionError } from "./errors.js";
 import { convertSource } from "./convert/index.js";
 import { archiveExtension, extractArchive, isConvertibleArchiveMember } from "./convert/archive.js";
+import { extractTxtReviewEntries, splitReviewPostscripts } from "./convert/review-text.js";
 import { deterministicId, sha256Hex, shortHash8 } from "./ids.js";
 import { prepareImage } from "./images.js";
 import { mineLiteraryClock, writeLiteraryClock, type ClockWork } from "./literary-clock.js";
+import { loadLegacyOverrides } from "./overrides.js";
 import { countPii, escapeHtml, redactPii, type PiiFinding } from "./pii.js";
 import { computeSourceRootHash, parseRoundCode, parseTrackHint, sortInventory } from "./scan.js";
 import type { SheetReviewEntry } from "./convert/xlsx.js";
@@ -31,14 +38,20 @@ import { countWords } from "./text.js";
 import type {
   BundleAuthor,
   BundleComment,
+  BundleDuplicateSelection,
   BundleEvent,
+  BundleEventJudge,
   BundleEventTrack,
   BundleManifest,
   BundleMedia,
   BundleReview,
+  BundleReviewPostscript,
   BundleRedirect,
   BundleSalonPost,
+  BundleSimilarTitleGroup,
   BundleSubmission,
+  BundleTitleDisambiguation,
+  BundleUnresolvedReview,
   BundleWork,
   BundleWorkAuthor,
   InventoryEntry,
@@ -49,6 +62,7 @@ import type {
 import { parseWxr, type WxrWorkRef } from "./wxr.js";
 
 const GENERATED_AT_FALLBACK = "2026-12-01T00:00:00.000Z";
+const DEFAULT_OVERRIDES_PATH = fileURLToPath(new URL("../overrides.yaml", import.meta.url));
 const REVIEW_FILE_PATTERN = /评议|评审|评分|打分|评语|审稿|编辑评价/u;
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
@@ -56,6 +70,10 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
   txt: "text/plain",
 };
 
@@ -64,6 +82,7 @@ export interface BuildBundleOptions {
   readonly outDir: string;
   readonly inventory: readonly InventoryEntry[];
   readonly clockPath?: string;
+  readonly overridesPath?: string;
   readonly limit?: number;
   readonly write?: boolean;
 }
@@ -76,6 +95,11 @@ export interface BundleStats {
   readonly workAuthors: number;
   readonly submissions: number;
   readonly reviews: number;
+  readonly unresolvedReviews: number;
+  readonly versionSelections: number;
+  readonly contentHashSelections: number;
+  readonly titleDisambiguations: number;
+  readonly similarTitleGroups: number;
   readonly comments: number;
   readonly salonPosts: number;
   readonly redirects: number;
@@ -130,11 +154,10 @@ function workHtml(title: string, body: string): string {
   ].join("\n");
 }
 
-function galleryHtml(title: string, media: readonly BundleMedia[], workSlug: string): string {
+function galleryHtml(title: string, media: readonly BundleMedia[]): string {
   const figures = media
     .map((item) => {
-      const src = `/api/media/works/${encodeURIComponent(workSlug)}/${encodeURIComponent(item.fileName)}`;
-      return `<figure><img src="${src}" alt="${escapeHtml(item.fileName)}" loading="lazy" /><figcaption>${escapeHtml(item.fileName)}</figcaption></figure>`;
+      return `<figure><img data-media-id="${escapeHtml(item.id)}" alt="${escapeHtml(item.fileName)}" loading="lazy" /><figcaption>${escapeHtml(item.fileName)}</figcaption></figure>`;
     })
     .join("\n");
   return workHtml(title, `<h1>${escapeHtml(title)}</h1>\n${figures}`);
@@ -165,10 +188,200 @@ interface WorkCandidate {
   readonly synthetic: boolean;
 }
 
+interface WorkVersionMetadata {
+  readonly bytesHash: string;
+  readonly contentHash: string;
+  readonly duplicateMarker: boolean;
+  readonly embeddedMediaCount: number;
+  readonly sourceOrder: number;
+  readonly extension: string;
+}
+
+function embeddedMediaCount(buffer: Uint8Array, extension: string): number {
+  if (extension !== "docx") return 0;
+  try {
+    return Object.entries(unzipSync(buffer)).filter(
+      ([path, bytes]) => path.startsWith("word/media/") && bytes.byteLength > 0,
+    ).length;
+  } catch {
+    return 0;
+  }
+}
+
+function sourceFileName(sourceId: string): string {
+  return sourceId.split("/").pop() ?? sourceId;
+}
+
+function hasFinalMarker(sourceId: string): boolean {
+  const fileName = sourceFileName(sourceId);
+  const parent = sourceId.slice(0, Math.max(0, sourceId.length - fileName.length));
+  return (
+    /(?:^|\/)(?:终稿|最终版|决定版|改写后稿|修订版|改稿|修改稿|新版|final)(?:\/|$)/iu.test(
+      parent,
+    ) ||
+    /(?:终稿|最终版|决定版|改写后稿|修订版|改稿|修改稿|新版|final)(?:\.[^.]+)?$/iu.test(fileName)
+  );
+}
+
+function versionNumberOf(sourceId: string): number {
+  const stem = sourceId.replace(/\.[^.]+$/u, "");
+  const numbered = /(?:ver|v)\s*(\d+(?:\.\d+)*)|[（(](\d{1,2})[)）]\s*$/iu.exec(stem);
+  if (numbered?.[1] !== undefined) return Number(numbered[1]);
+  if (numbered?.[2] !== undefined) return Number(numbered[2]);
+  return 0;
+}
+
+function sourceDateScore(sourceId: string): number {
+  const date = /(20\d{2})[-_.年]?(\d{1,2})?[-_.月]?(\d{1,2})?/u.exec(sourceId);
+  if (date?.[1] === undefined) return 0;
+  return Number(date[1]) * 10_000 + Number(date[2] ?? 1) * 100 + Number(date[3] ?? 1);
+}
+
+function isDuplicateMarker(sourceId: string): boolean {
+  return /duplicate|副本|复制件|重复稿件|dup/iu.test(sourceId);
+}
+
+function hasExplicitVersionEvidence(sourceId: string): boolean {
+  const fileName = sourceFileName(sourceId);
+  return (
+    isDuplicateMarker(fileName) ||
+    hasFinalMarker(sourceId) ||
+    versionNumberOf(fileName) > 0 ||
+    /改写|重写|修订|修正|(?:ver|v)\s*\d/iu.test(fileName)
+  );
+}
+
+function contentSimilarity(leftText: string, rightText: string): number {
+  const left = leftText.replace(/\s+/gu, "").slice(0, 20_000);
+  const right = rightText.replace(/\s+/gu, "").slice(0, 20_000);
+  if (left.length === 0 || right.length === 0) return 0;
+  if (left === right) return 1;
+  if (left.length < 2 || right.length < 2) return 0;
+  const grams = (text: string): Map<string, number> => {
+    const result = new Map<string, number>();
+    for (let index = 0; index < text.length - 1; index += 1) {
+      const gram = text.slice(index, index + 2);
+      result.set(gram, (result.get(gram) ?? 0) + 1);
+    }
+    return result;
+  };
+  const leftGrams = grams(left);
+  const rightGrams = grams(right);
+  let intersection = 0;
+  for (const [gram, count] of leftGrams) {
+    intersection += Math.min(count, rightGrams.get(gram) ?? 0);
+  }
+  return intersection / Math.max(1, Math.min(left.length - 1, right.length - 1));
+}
+
+function compareWorkVersions(
+  left: BundleWork,
+  right: BundleWork,
+  metadata: ReadonlyMap<string, WorkVersionMetadata>,
+): number {
+  const leftMeta = metadata.get(left.legacySourceId);
+  const rightMeta = metadata.get(right.legacySourceId);
+  if (leftMeta?.duplicateMarker !== rightMeta?.duplicateMarker) {
+    return leftMeta?.duplicateMarker === true ? 1 : -1;
+  }
+  const leftFinal = hasFinalMarker(left.legacySourceId);
+  const rightFinal = hasFinalMarker(right.legacySourceId);
+  if (leftFinal !== rightFinal) return leftFinal ? -1 : 1;
+  const leftVersion = versionNumberOf(left.legacySourceId);
+  const rightVersion = versionNumberOf(right.legacySourceId);
+  if (leftVersion !== rightVersion) return rightVersion - leftVersion;
+  const leftDate = sourceDateScore(left.legacySourceId);
+  const rightDate = sourceDateScore(right.legacySourceId);
+  if (leftDate !== rightDate) return rightDate - leftDate;
+  if (left.wordCount !== right.wordCount) return right.wordCount - left.wordCount;
+  if (left.plainText.length !== right.plainText.length) {
+    return right.plainText.length - left.plainText.length;
+  }
+  const leftMedia = left.mediaSourceIds.length + (leftMeta?.embeddedMediaCount ?? 0);
+  const rightMedia = right.mediaSourceIds.length + (rightMeta?.embeddedMediaCount ?? 0);
+  if (leftMedia !== rightMedia) return rightMedia - leftMedia;
+  return left.legacySourceId.localeCompare(right.legacySourceId, "en");
+}
+
+function duplicateRejectionReason(
+  rejected: BundleWork,
+  canonical: BundleWork,
+  metadata: ReadonlyMap<string, WorkVersionMetadata>,
+): BundleDuplicateSelection["reason"] {
+  const rejectedMeta = metadata.get(rejected.legacySourceId);
+  const canonicalMeta = metadata.get(canonical.legacySourceId);
+  if (rejectedMeta?.duplicateMarker === true && canonicalMeta?.duplicateMarker !== true) {
+    return "duplicate_title_marker";
+  }
+  if (hasFinalMarker(canonical.legacySourceId) !== hasFinalMarker(rejected.legacySourceId)) {
+    return "older_version";
+  }
+  if (versionNumberOf(canonical.legacySourceId) !== versionNumberOf(rejected.legacySourceId)) {
+    return "older_version";
+  }
+  if (sourceDateScore(canonical.legacySourceId) !== sourceDateScore(rejected.legacySourceId)) {
+    return "older_version";
+  }
+  if (
+    canonical.wordCount > rejected.wordCount ||
+    canonical.plainText.length > rejected.plainText.length
+  ) {
+    return "less_complete_content";
+  }
+  const rejectedMedia = rejected.mediaSourceIds.length + (rejectedMeta?.embeddedMediaCount ?? 0);
+  const canonicalMedia = canonical.mediaSourceIds.length + (canonicalMeta?.embeddedMediaCount ?? 0);
+  if (canonicalMedia > rejectedMedia) return "less_complete_media";
+  return "duplicate_title";
+}
+
+function sourceVersionKind(sourceId: string): "original" | "rewrite" | "" {
+  if (/改写|重写|修订版|修正版/u.test(sourceId)) return "rewrite";
+  if (/原稿|原文/u.test(sourceId)) return "original";
+  return "";
+}
+
+function sourceContextCompatible(left: BundleWork, right: BundleWork): boolean {
+  if ((left.trackId ?? "") !== (right.trackId ?? "")) return false;
+  const leftVersion = sourceVersionKind(left.legacySourceId);
+  const rightVersion = sourceVersionKind(right.legacySourceId);
+  if (leftVersion === rightVersion) return true;
+  return hasFinalMarker(left.legacySourceId) || hasFinalMarker(right.legacySourceId);
+}
+
+function sourceDisambiguationLabel(sourceId: string): string {
+  const year = /(?:19|20)\d{2}/u.exec(sourceId)?.[0] ?? "";
+  const activity =
+    /写作组夏活|写作组冬活|冬季活动|夏日活动|夏季活动|冬活|夏活|友谊赛|人月计划|舒适圈|虚构写作|中秋活动|疯狂写作实验室/u.exec(
+      sourceId,
+    )?.[0] ?? "";
+  if (year.length > 0 && activity.length > 0) return `${year}${activity}`;
+  if (year.length > 0) return year;
+  if (activity.length > 0) return activity;
+  return `来源${shortHash8(sourceId)}`;
+}
+
+function stableAnonymousSlot(
+  label: string,
+  sourceId: string,
+  sheetName: string,
+  cellKey: string,
+): number {
+  const explicit =
+    /(?:匿名)?(?:评议人|评委|评审|评论人|审核人)[\s_-]*(\d+)/u.exec(label) ??
+    /^(\d+)$/u.exec(label.trim());
+  if (explicit?.[1] !== undefined && Number(explicit[1]) > 0) return Number(explicit[1]);
+  const generic = /^(?:匿名)?(?:评议人|评委|评审|评论人|审核人|评议员)?\d*$/u.test(label.trim());
+  const cell = /R(\d+)C(\d+)/u.exec(cellKey);
+  const context = generic ? `${label}\u0000${sourceId}\u0000${sheetName}` : label;
+  void cell;
+  return (Number.parseInt(sha256Hex(context).slice(0, 8), 16) % 1_000_000) + 1;
+}
+
 export async function buildBundle(options: BuildBundleOptions): Promise<BundleBuildResult> {
   const root = resolve(options.root);
   const outDir = resolve(options.outDir);
   const inventory = sortInventory(options.inventory);
+  const overrides = await loadLegacyOverrides(options.overridesPath ?? DEFAULT_OVERRIDES_PATH);
   const catalog = buildCatalog(inventory);
   const events: BundleEvent[] = [...catalog.events];
   const authors: BundleAuthor[] = [];
@@ -201,7 +414,9 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const mediaBytes = new Map<string, Uint8Array>();
   const mediaPaths = new Map<string, BundleMedia>();
   const workTexts: ClockWork[] = [];
-  const seenContentHashes = new Set<string>();
+  const workVersionMetadata = new Map<string, WorkVersionMetadata>();
+  const workClassByWorkId = new Map<string, string>();
+  const originalTitleByWorkId = new Map<string, string>();
   const seenWorkIds = new Set<string>();
   const reviewTitles = new Set<string>();
   const rawReviewSheets: {
@@ -322,6 +537,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     edition: number | null;
     trackHint: string | null;
     title: string;
+    subtitleHook: string;
     wordCount: number;
     layoutPreset: BundleWork["layoutPreset"];
     html: string;
@@ -338,7 +554,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       trackId: null,
       slug: `legacy-${edition}-${shortHash8(input.sourceId)}`,
       title: input.title,
-      subtitleHook: "",
+      subtitleHook: input.subtitleHook,
       contentHtmlPath: `html/${workId}.html`,
       plainText: input.text,
       wordCount: input.wordCount,
@@ -351,7 +567,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       mediaSourceIds: input.mediaSourceIds,
     };
     const event =
-      input.edition === null ? null : (catalog.eventByEdition.get(input.edition) ?? null);
+      input.edition === null ? null : resolveEventForSource(catalog, input.edition, input.sourceId);
     const track =
       input.edition === null
         ? null
@@ -363,6 +579,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     };
     works.push(resolved);
     seenWorkIds.add(workId);
+    originalTitleByWorkId.set(workId, input.title);
     htmlByWorkId.set(workId, input.html);
     workAuthors.push({
       id: deterministicId("work_author", `${workId}:${input.authorId}`),
@@ -381,7 +598,15 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       limitReached = true;
       return false;
     }
-    if (seenContentHashes.has(candidate.bytesHash)) {
+    const override = overrides.works[candidate.sourceId];
+    if (override?.skipReason !== undefined) {
+      if (!candidate.synthetic) markSkipped(candidate.sourceId, override.skipReason);
+      return false;
+    }
+    if (
+      override?.canonicalSourceId !== undefined &&
+      override.canonicalSourceId !== candidate.sourceId
+    ) {
       if (!candidate.synthetic) markSkipped(candidate.sourceId, "duplicate_work");
       return false;
     }
@@ -393,7 +618,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         fileName: candidate.fileName,
         extension: candidate.extension,
         buffer: candidate.buffer,
-        fallbackTitle: extractWorkTitle(candidate.fileName),
+        fallbackTitle: override?.title ?? extractWorkTitle(candidate.fileName),
       });
     } catch (error) {
       if (isConversionError(error)) {
@@ -420,6 +645,28 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     addReport(document.report);
 
     if (!candidate.synthetic && isReviewFileName(candidate.fileName)) {
+      const entries = (
+        document.reviewEntries ??
+        extractTxtReviewEntries(document.text, candidate.sourceId, candidate.fileName)
+      ).map((entry) => {
+        const redacted = redactPii(entry.text, candidate.sourceId);
+        addReport(redacted.report);
+        return {
+          ...entry,
+          workTitle: redactPii(entry.workTitle, candidate.sourceId).text,
+          reviewerLabel: redactPii(entry.reviewerLabel, candidate.sourceId).text,
+          text: redacted.text,
+        };
+      });
+      if (entries.length > 0) {
+        rawReviewSheets.push({
+          sourceId: candidate.sourceId,
+          fileName: candidate.fileName,
+          edition: candidate.edition,
+          trackHint: candidate.trackHint,
+          entries,
+        });
+      }
       markSkipped(candidate.sourceId, "converted_source");
       return false;
     }
@@ -430,26 +677,30 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       return false;
     }
 
-    const contentHash = text.length > 0 ? sha256Hex(text) : candidate.bytesHash;
-    if (seenContentHashes.has(contentHash)) {
-      if (!candidate.synthetic) markSkipped(candidate.sourceId, "duplicate_work");
-      return false;
-    }
-    seenContentHashes.add(candidate.bytesHash);
-    seenContentHashes.add(contentHash);
+    const sourceOrder = convertedWorkFiles;
     convertedWorkFiles += 1;
 
     const titleRedaction = redactPii(
-      document.title.trim() || extractWorkTitle(candidate.fileName),
+      override?.title ?? (document.title.trim() || extractWorkTitle(candidate.fileName)),
       candidate.sourceId,
     );
     const title = titleRedaction.text.slice(0, 120);
-    const authorRaw = guessAuthorName(candidate.fileName) ?? ANONYMOUS_AUTHOR_NAME;
+    const bodyText =
+      title.length > 0 && document.text.startsWith(title)
+        ? document.text.slice(title.length).trim()
+        : document.text;
+    const contentHash = bodyText.length > 0 ? sha256Hex(bodyText) : candidate.bytesHash;
+    const subtitleHook = redactPii(override?.subtitleHook ?? "", candidate.sourceId).text.slice(
+      0,
+      120,
+    );
+    const authorRaw =
+      override?.authorName ?? guessAuthorName(candidate.fileName) ?? ANONYMOUS_AUTHOR_NAME;
     const authorName = redactPii(authorRaw, candidate.sourceId).text.slice(0, 60);
     const owner = buildOwnerAuthor(candidate.edition ?? 0, candidate.sourceId, authorName);
     addAuthor(owner);
 
-    let mediaSourceIds: readonly string[] = [];
+    const mediaSourceIds: string[] = [];
     if (candidate.extension === "pdf") {
       const item = registerMedia({
         sourceId: candidate.sourceId,
@@ -460,19 +711,75 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         extension: "pdf",
         isBright: false,
       });
-      mediaSourceIds = [item.legacySourceId];
+      mediaSourceIds.push(item.legacySourceId);
     }
+    const inlineMediaByHash = new Map<string, BundleMedia>();
+    for (const image of document.inlineImages ?? []) {
+      const extension = image.fileName.split(".").pop()?.toLowerCase() ?? "bin";
+      const item = registerMedia({
+        sourceId: `${candidate.sourceId}:inline:${image.sha256}`,
+        ownerId: deterministicId("work", candidate.sourceId),
+        fileName: image.fileName,
+        buffer: image.data,
+        bytesHash: image.sha256,
+        extension,
+        isBright: false,
+      });
+      inlineMediaByHash.set(image.sha256, item);
+      mediaSourceIds.push(item.legacySourceId);
+    }
+    for (const match of document.html.matchAll(
+      /data:(image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)["']/giu,
+    )) {
+      const mimeType = match[1]?.toLowerCase();
+      const base64 = match[2]?.replace(/\s+/gu, "");
+      if (mimeType === undefined || base64 === undefined || base64.length === 0) continue;
+      const data = new Uint8Array(Buffer.from(base64, "base64"));
+      if (data.byteLength === 0) continue;
+      const sha256 = sha256Hex(data);
+      if (inlineMediaByHash.has(sha256)) continue;
+      const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.slice("image/".length);
+      const item = registerMedia({
+        sourceId: `${candidate.sourceId}:inline:${sha256}`,
+        ownerId: deterministicId("work", candidate.sourceId),
+        fileName: `inline-${sha256.slice(0, 12)}.${extension}`,
+        buffer: data,
+        bytesHash: sha256,
+        extension,
+        isBright: false,
+      });
+      inlineMediaByHash.set(sha256, item);
+      mediaSourceIds.push(item.legacySourceId);
+    }
+    let bodyHtml = document.html;
+    if (inlineMediaByHash.size > 0) {
+      bodyHtml = bodyHtml.replace(
+        /<img\b[^>]*\bsrc\s*=\s*["']data:(image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)["'][^>]*>/giu,
+        (tag: string, _mimeType: string, base64: string) => {
+          const item = inlineMediaByHash.get(
+            sha256Hex(Buffer.from(base64.replace(/\s+/gu, ""), "base64")),
+          );
+          if (item === undefined) return tag;
+          const withoutSrc = tag.replace(/\s+src\s*=\s*["'][^"']*["']/iu, "");
+          return withoutSrc.replace(/<img\b/iu, `<img data-media-id="${escapeHtml(item.id)}"`);
+        },
+      );
+    }
+    bodyHtml = bodyHtml.replace(/<img\b[^>]*>/giu, (tag: string) =>
+      tag.replace(/\s+src\s*=\s*["']data:image\/[^"']*["']/iu, ""),
+    );
 
     const html =
       document.layoutPreset === "pdf_spread"
         ? ""
-        : workHtml(title.length > 0 ? title : "未命名稿件", document.html);
+        : workHtml(title.length > 0 ? title : "未命名稿件", bodyHtml);
     const work = addWork({
       sourceId: candidate.sourceId,
       fileName: candidate.fileName,
       edition: candidate.edition,
       trackHint: candidate.trackHint,
       title: title.length > 0 ? title : "未命名稿件",
+      subtitleHook,
       wordCount: document.wordCount,
       layoutPreset: document.layoutPreset,
       html,
@@ -480,6 +787,15 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       authorId: owner.id,
       mediaSourceIds,
     });
+    workVersionMetadata.set(candidate.sourceId, {
+      bytesHash: candidate.bytesHash,
+      contentHash,
+      duplicateMarker: isDuplicateMarker(candidate.sourceId),
+      embeddedMediaCount: embeddedMediaCount(candidate.buffer, candidate.extension),
+      sourceOrder,
+      extension: candidate.extension,
+    });
+    workClassByWorkId.set(work.id, candidate.extension);
 
     if (document.text.trim().length > 0) {
       workTexts.push({
@@ -566,12 +882,21 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       edition,
       trackHint: "外场",
       title,
+      subtitleHook: "",
       wordCount: 0,
       layoutPreset: "long_gallery",
-      html: galleryHtml(title, galleryMedia, `legacy-${edition}-${shortHash8(first.sourceId)}`),
+      html: galleryHtml(title, galleryMedia),
       text: "",
       authorId: official.id,
       mediaSourceIds: galleryMedia.map((item) => item.legacySourceId),
+    });
+    workVersionMetadata.set(first.sourceId, {
+      bytesHash: first.sha256 ?? "",
+      contentHash: `gallery:${edition}:${first.sourceId}`,
+      duplicateMarker: false,
+      embeddedMediaCount: galleryMedia.length,
+      sourceOrder: convertedWorkFiles,
+      extension: "gallery",
     });
   }
 
@@ -644,7 +969,252 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     markSkipped(entry.sourceId, newContent ? "converted_source" : "duplicate_package");
   }
 
-  // 4) WXR（源目录当前缺失 → 空数组）。
+  // 4) 版本择一与跨届精确去重：先完成全部转换，再按确定性规则剔除。
+  const versionSelections: BundleDuplicateSelection[] = [];
+  const contentHashSelections: BundleDuplicateSelection[] = [];
+  const titleDisambiguations: BundleTitleDisambiguation[] = [];
+  const similarTitleGroups: BundleSimilarTitleGroup[] = [];
+  const inventorySourceIds = new Set(inventory.map((entry) => entry.sourceId));
+
+  const removeWorks = (removedWorkIds: ReadonlySet<string>): void => {
+    if (removedWorkIds.size === 0) return;
+    for (let index = works.length - 1; index >= 0; index -= 1) {
+      const work = works[index];
+      if (work !== undefined && removedWorkIds.has(work.id)) works.splice(index, 1);
+    }
+    for (let index = workAuthors.length - 1; index >= 0; index -= 1) {
+      const link = workAuthors[index];
+      if (link !== undefined && removedWorkIds.has(link.workId)) workAuthors.splice(index, 1);
+    }
+    for (let index = submissions.length - 1; index >= 0; index -= 1) {
+      const submission = submissions[index];
+      if (submission !== undefined && removedWorkIds.has(submission.workId)) {
+        submissions.splice(index, 1);
+      }
+    }
+    for (let index = workTexts.length - 1; index >= 0; index -= 1) {
+      const work = workTexts[index];
+      if (work !== undefined && removedWorkIds.has(work.id)) workTexts.splice(index, 1);
+    }
+    for (const workId of removedWorkIds) htmlByWorkId.delete(workId);
+    for (let index = media.length - 1; index >= 0; index -= 1) {
+      const item = media[index];
+      if (item === undefined || !removedWorkIds.has(item.ownerId)) continue;
+      const remainingOwner = works.find((work) =>
+        work.mediaSourceIds.includes(item.legacySourceId),
+      );
+      if (remainingOwner !== undefined) {
+        const reassigned = { ...item, ownerId: remainingOwner.id };
+        media[index] = reassigned;
+        mediaPaths.set(item.bundlePath, reassigned);
+      } else {
+        media.splice(index, 1);
+        mediaPaths.delete(item.bundlePath);
+        mediaBytes.delete(item.bundlePath);
+      }
+    }
+    for (let index = authors.length - 1; index >= 0; index -= 1) {
+      const author = authors[index];
+      if (
+        author !== undefined &&
+        author.legacySourceId.startsWith("owner:") &&
+        !workAuthors.some((link) => link.authorId === author.id)
+      ) {
+        authors.splice(index, 1);
+        authorIds.delete(author.id);
+      }
+    }
+    for (const [workId, extension] of workClassByWorkId) {
+      if (!removedWorkIds.has(workId)) continue;
+      workClassByWorkId.delete(workId);
+      const next = (workClasses[extension] ?? 1) - 1;
+      if (next <= 0) delete workClasses[extension];
+      else workClasses[extension] = next;
+    }
+  };
+
+  const titleGroups = new Map<string, BundleWork[]>();
+  for (const work of works) {
+    if (work.eventId === null) continue;
+    const normalized = normalizeTitle(work.title);
+    if (normalized.length === 0) continue;
+    const key = `${work.eventId}:${normalized}`;
+    const bucket = titleGroups.get(key) ?? [];
+    bucket.push(work);
+    titleGroups.set(key, bucket);
+  }
+  for (const group of titleGroups.values()) {
+    if (group.length < 2) continue;
+    const ranked = [...group].sort((left, right) =>
+      compareWorkVersions(left, right, workVersionMetadata),
+    );
+    const kept: BundleWork[] = [];
+    const removed = new Set<string>();
+    for (const candidate of ranked) {
+      const candidateHash = workVersionMetadata.get(candidate.legacySourceId)?.contentHash ?? "";
+      const duplicate = kept.find((canonical) => {
+        if (!sourceContextCompatible(candidate, canonical)) return false;
+        const canonicalHash = workVersionMetadata.get(canonical.legacySourceId)?.contentHash ?? "";
+        if (candidateHash.length > 0 && candidateHash === canonicalHash) return true;
+        const hasVersionEvidence =
+          hasExplicitVersionEvidence(candidate.legacySourceId) ||
+          hasExplicitVersionEvidence(canonical.legacySourceId);
+        return (
+          hasVersionEvidence && contentSimilarity(candidate.plainText, canonical.plainText) >= 0.8
+        );
+      });
+      if (duplicate === undefined) {
+        kept.push(candidate);
+        continue;
+      }
+      removed.add(candidate.id);
+      versionSelections.push({
+        sourceId: candidate.legacySourceId,
+        canonicalSourceId: duplicate.legacySourceId,
+        eventId: candidate.eventId,
+        normalizedTitle: normalizeTitle(candidate.title),
+        contentHash: candidateHash,
+        reason:
+          candidateHash.length > 0 &&
+          candidateHash === (workVersionMetadata.get(duplicate.legacySourceId)?.contentHash ?? "")
+            ? "duplicate_content_hash"
+            : duplicateRejectionReason(candidate, duplicate, workVersionMetadata),
+      });
+      if (inventorySourceIds.has(candidate.legacySourceId)) {
+        markSkipped(candidate.legacySourceId, "duplicate_work");
+      }
+    }
+    removeWorks(removed);
+    if (kept.length < 2) continue;
+    const usedLabels = new Set<string>();
+    for (const work of kept) {
+      const originalTitle = originalTitleByWorkId.get(work.id) ?? work.title;
+      const baseLabel = sourceDisambiguationLabel(work.legacySourceId);
+      let label = baseLabel;
+      if (usedLabels.has(label)) label = `${baseLabel}-${shortHash8(work.legacySourceId)}`;
+      usedLabels.add(label);
+      const displayTitle = `${originalTitle}（${label}）`;
+      const index = works.findIndex((item) => item.id === work.id);
+      if (index >= 0) works[index] = { ...work, title: displayTitle };
+      const textIndex = workTexts.findIndex((item) => item.id === work.id);
+      if (textIndex >= 0 && workTexts[textIndex] !== undefined) {
+        workTexts[textIndex] = { ...workTexts[textIndex]!, title: displayTitle };
+      }
+      titleDisambiguations.push({
+        sourceId: work.legacySourceId,
+        eventId: work.eventId,
+        originalTitle,
+        displayTitle,
+        reason: sourceContextCompatible(kept[0]!, work)
+          ? "same_title_distinct_content"
+          : "same_title_distinct_context",
+      });
+    }
+  }
+
+  const contentGroups = new Map<string, BundleWork[]>();
+  for (const work of works) {
+    if (work.eventId === null) continue;
+    const contentHash = workVersionMetadata.get(work.legacySourceId)?.contentHash ?? "";
+    if (contentHash.length === 0) continue;
+    const bucket = contentGroups.get(contentHash) ?? [];
+    bucket.push(work);
+    contentGroups.set(contentHash, bucket);
+  }
+  for (const group of contentGroups.values()) {
+    if (group.length < 2 || new Set(group.map((work) => work.eventId)).size < 2) continue;
+    const ranked = [...group].sort((left, right) =>
+      compareWorkVersions(left, right, workVersionMetadata),
+    );
+    const canonical = ranked[0];
+    if (canonical === undefined) continue;
+    for (const rejected of ranked.slice(1)) {
+      contentHashSelections.push({
+        sourceId: rejected.legacySourceId,
+        canonicalSourceId: canonical.legacySourceId,
+        eventId: rejected.eventId,
+        normalizedTitle: normalizeTitle(rejected.title),
+        contentHash: workVersionMetadata.get(rejected.legacySourceId)?.contentHash ?? "",
+        reason: "duplicate_content_hash",
+      });
+    }
+  }
+
+  const similarParents = works.map((_, index) => index);
+  const findParent = (index: number): number => {
+    let current = index;
+    while (similarParents[current] !== current) {
+      current = similarParents[current] ?? current;
+    }
+    return current;
+  };
+  const union = (left: number, right: number): void => {
+    const leftParent = findParent(left);
+    const rightParent = findParent(right);
+    if (leftParent !== rightParent) similarParents[rightParent] = leftParent;
+  };
+  for (let leftIndex = 0; leftIndex < works.length; leftIndex += 1) {
+    const left = works[leftIndex];
+    if (left === undefined || left.eventId === null) continue;
+    const leftTitle = normalizeTitle(left.title);
+    if (leftTitle.length < 4) continue;
+    for (let rightIndex = leftIndex + 1; rightIndex < works.length; rightIndex += 1) {
+      const right = works[rightIndex];
+      if (right === undefined || right.eventId === null || right.eventId === left.eventId) {
+        continue;
+      }
+      const rightTitle = normalizeTitle(right.title);
+      if (rightTitle.length < 4) continue;
+      if (titleSimilarity(leftTitle, rightTitle) >= 0.9) union(leftIndex, rightIndex);
+    }
+  }
+  const similarBuckets = new Map<number, BundleWork[]>();
+  for (const [index, work] of works.entries()) {
+    const parent = findParent(index);
+    const bucket = similarBuckets.get(parent) ?? [];
+    bucket.push(work);
+    similarBuckets.set(parent, bucket);
+  }
+  for (const bucket of similarBuckets.values()) {
+    if (bucket.length < 2) continue;
+    const sorted = [...bucket].sort((left, right) =>
+      left.legacySourceId.localeCompare(right.legacySourceId, "en"),
+    );
+    let similarity = 1;
+    for (let leftIndex = 0; leftIndex < sorted.length; leftIndex += 1) {
+      for (let rightIndex = leftIndex + 1; rightIndex < sorted.length; rightIndex += 1) {
+        const left = sorted[leftIndex];
+        const right = sorted[rightIndex];
+        if (left === undefined || right === undefined) continue;
+        similarity = Math.min(
+          similarity,
+          titleSimilarity(normalizeTitle(left.title), normalizeTitle(right.title)),
+        );
+      }
+    }
+    similarTitleGroups.push({
+      similarity,
+      works: sorted.map((work) => ({
+        sourceId: work.legacySourceId,
+        eventId: work.eventId,
+        title: work.title,
+      })),
+    });
+  }
+  similarTitleGroups.sort((left, right) =>
+    (left.works[0]?.sourceId ?? "").localeCompare(right.works[0]?.sourceId ?? "", "en"),
+  );
+  versionSelections.sort((left, right) =>
+    `${left.eventId}:${left.sourceId}`.localeCompare(`${right.eventId}:${right.sourceId}`, "en"),
+  );
+  contentHashSelections.sort((left, right) =>
+    `${left.eventId}:${left.sourceId}`.localeCompare(`${right.eventId}:${right.sourceId}`, "en"),
+  );
+  titleDisambiguations.sort((left, right) =>
+    `${left.eventId}:${left.sourceId}`.localeCompare(`${right.eventId}:${right.sourceId}`, "en"),
+  );
+
+  // 5) WXR（源目录当前缺失 → 空数组）。
   const wxrEntry = inventory.find(
     (entry) => entry.extension === "xml" && /网站残骸/u.test(entry.sourceId),
   );
@@ -681,99 +1251,429 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     if (wxrEntry) markSkipped(wxrEntry.sourceId, "converted_source");
   }
 
-  // 4.5) 历史评议：在全部作品/投稿落定后做标题映射，保持 deterministic id。
-  const reviews: BundleReview[] = [];
-  const workByTitle = new Map<string, BundleWork>();
-  const normalizeTitle = (title: string): string =>
-    title
-      .replace(/[《》〈〉「」『』“”"'’‘\s　·・.,，。!！?？:：;；—\-–_()（）\[\]【】]/gu, "")
-      .toLowerCase();
+  // 4.5) 历史评议：在全部作品/投稿落定后做同届标题映射，保持 deterministic id。
+  const reviewRows: BundleReview[] = [];
+  const reviewPostscripts: BundleReviewPostscript[] = [];
+  const eventJudges: BundleEventJudge[] = [];
+  const unresolvedReviews: BundleUnresolvedReview[] = [];
+  const pendingAuthorReplies: {
+    sourceId: string;
+    entry: SheetReviewEntry;
+    work: BundleWork;
+    event: BundleEvent;
+    track: { id: string; slug: string };
+  }[] = [];
+  const eventJudgeByKey = new Map<string, BundleEventJudge>();
+  const reviewTitleKeys = (title: string): string[] => {
+    const cleaned = extractWorkTitle(title).replace(
+      /^(?:原名|原题|作品名|题目|篇名)\s*[:：]\s*/u,
+      "",
+    );
+    const forms = [
+      cleaned,
+      ...cleaned.split(/(?:又名|原名|原题|别名|[\/／])/u).map((part) => part.trim()),
+    ];
+    return [...new Set(forms.map(normalizeTitle).filter((key) => key.length > 0))];
+  };
+  const isSubstantiveReviewText = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (trimmed.length < 8) return false;
+    if (
+      /^(?:作品|题目|篇名)[\/／\s]*(?:评委|评议人|评论人)/u.test(trimmed) ||
+      /^(?:说明|规则|备注|评分|投票|晋级|组别|分组|作品|题目|篇名|评委|评议人|评论人|编号|序号|名单|结果|总分|票数|名次|奖项|一等奖|二等奖|三等奖|优秀奖|原作|原稿|改写稿|改编作)(?:[:：]|$)/u.test(
+        trimmed,
+      ) ||
+      /^(?:\d+(?:\.\d+)?分?|通过|不通过|晋级|淘汰|弃权|[★☆]+)$/u.test(trimmed)
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const uniqueWorks = (buckets: readonly (BundleWork | readonly BundleWork[])[]): BundleWork[] => {
+    const byId = new Map<string, BundleWork>();
+    for (const bucket of buckets) {
+      const items = Array.isArray(bucket) ? bucket : [bucket];
+      for (const work of items) byId.set(work.id, work);
+    }
+    return [...byId.values()];
+  };
+  const worksByEventTitle = new Map<string, BundleWork[]>();
+  const worksByTitle = new Map<string, BundleWork[]>();
   for (const work of works) {
-    const key = normalizeTitle(work.title);
-    if (key.length > 0 && !workByTitle.has(key)) workByTitle.set(key, work);
+    const titles = new Set([work.title, originalTitleByWorkId.get(work.id) ?? work.title]);
+    const keys = new Set([...titles].flatMap(reviewTitleKeys));
+    for (const key of keys) {
+      if (key.length === 0) continue;
+      const globalBucket = worksByTitle.get(key) ?? [];
+      globalBucket.push(work);
+      worksByTitle.set(key, globalBucket);
+      if (work.eventId === null) continue;
+      const eventKey = `${work.eventId}:${key}`;
+      const eventBucket = worksByEventTitle.get(eventKey) ?? [];
+      eventBucket.push(work);
+      worksByEventTitle.set(eventKey, eventBucket);
+    }
   }
-  const findWorkByTitle = (title: string): BundleWork | null => {
-    const key = normalizeTitle(title);
-    if (key.length === 0) return null;
-    const exact = workByTitle.get(key);
-    if (exact) return exact;
-    if (key.length < 2) return null;
-    let best: BundleWork | null = null;
+  const workTitleKeys = (work: BundleWork): string[] =>
+    reviewTitleKeys(work.title).concat(
+      reviewTitleKeys(originalTitleByWorkId.get(work.id) ?? work.title),
+    );
+  const findWorkByTitle = (
+    title: string,
+    eventId: string,
+    trackHint?: string | null,
+  ): BundleWork | null => {
+    const keys = reviewTitleKeys(title);
+    if (keys.length === 0) return null;
+    const exact = uniqueWorks(keys.map((key) => worksByEventTitle.get(`${eventId}:${key}`) ?? []));
+    if (exact.length === 1) return exact[0] ?? null;
+    if (exact.length > 1) {
+      if (trackHint === undefined || trackHint === null) return null;
+      const event = catalog.eventById.get(eventId);
+      const byHint = exact.filter((work) => {
+        if (event === undefined) return false;
+        const hintedTrack = resolveTrackForSource(
+          catalog,
+          event.editionNumber ?? 0,
+          work.legacySourceId,
+          trackHint,
+        );
+        return hintedTrack?.slug === work.trackId;
+      });
+      return byHint.length === 1 ? (byHint[0] ?? null) : null;
+    }
+    const globalExact = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? []));
+    if (globalExact.length === 1) return globalExact[0] ?? null;
+    if (globalExact.length > 1) return null;
+    if (keys.some((key) => key.length < 4)) return null;
+    let candidates = works.filter((work) => work.eventId === eventId);
+    if (trackHint !== undefined && trackHint !== null) {
+      const event = catalog.eventById.get(eventId);
+      const hinted = candidates.filter((work) => {
+        if (event === undefined) return false;
+        return (
+          resolveTrackForSource(catalog, event.editionNumber ?? 0, work.legacySourceId, trackHint)
+            ?.slug === work.trackId
+        );
+      });
+      if (hinted.length > 0) candidates = hinted;
+    }
     let bestDelta = Number.POSITIVE_INFINITY;
-    for (const work of works) {
-      const candidate = normalizeTitle(work.title);
-      if (candidate.length === 0) continue;
-      if (candidate.includes(key) || key.includes(candidate)) {
-        const delta = Math.abs(candidate.length - key.length);
-        if (delta < bestDelta) {
-          best = work;
-          bestDelta = delta;
-        }
+    let best: BundleWork[] = [];
+    for (const work of candidates) {
+      const deltas = workTitleKeys(work).flatMap((candidate) =>
+        keys.flatMap((key) => {
+          if (candidate.length === 0 || key.length === 0) return [];
+          if (!candidate.includes(key) && !key.includes(candidate)) return [];
+          const shortest = Math.min(candidate.length, key.length);
+          const longest = Math.max(candidate.length, key.length);
+          if (shortest < 4 || shortest / longest < 0.6) return [];
+          return [Math.abs(candidate.length - key.length)];
+        }),
+      );
+      if (deltas.length === 0) continue;
+      const delta = Math.min(...deltas);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = [work];
+      } else if (delta === bestDelta) {
+        best.push(work);
       }
     }
-    return best;
+    return best.length === 1 ? (best[0] ?? null) : null;
+  };
+  const findUniqueWorkByTitle = (title: string): BundleWork | null => {
+    const matches = uniqueWorks(reviewTitleKeys(title).map((key) => worksByTitle.get(key) ?? []));
+    return matches.length === 1 ? (matches[0] ?? null) : null;
+  };
+  const titleCandidateAudit = (
+    title: string,
+    eventId: string,
+  ): { exactEvent: BundleWork[]; exactGlobal: BundleWork[]; substring: BundleWork[] } => {
+    const keys = reviewTitleKeys(title);
+    const exactEvent = uniqueWorks(
+      keys.map((key) => worksByEventTitle.get(`${eventId}:${key}`) ?? []),
+    );
+    const exactGlobal = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? []));
+    const substring = uniqueWorks(
+      keys.length === 0
+        ? []
+        : works
+            .filter((work) => work.eventId === eventId)
+            .filter((work) =>
+              workTitleKeys(work).some((candidate) =>
+                keys.some(
+                  (key) =>
+                    candidate.length > 0 &&
+                    key.length > 0 &&
+                    (candidate.includes(key) || key.includes(candidate)),
+                ),
+              ),
+            ),
+    );
+    return { exactEvent, exactGlobal, substring };
   };
   const submissionByWorkId = new Map(
     submissions.map((submission) => [submission.workId, submission]),
   );
-  const anonymousSlots = new Map<string, Map<string, number>>();
-  const anonymousJudgeName = (eventId: string, label: string): string => {
-    let slots = anonymousSlots.get(eventId);
-    if (!slots) {
-      slots = new Map();
-      anonymousSlots.set(eventId, slots);
+  const judgeFor = (
+    event: BundleEvent,
+    label: string,
+    anonymous: boolean,
+    sourceId: string,
+    sheetName: string,
+    cellKey: string,
+  ): BundleEventJudge => {
+    let legacySourceId: string;
+    let judgePersonaAlias: string;
+    if (anonymous) {
+      const slot = stableAnonymousSlot(label, sourceId, sheetName, cellKey);
+      legacySourceId = `${event.slug}:anon_judge:${slot}`;
+      judgePersonaAlias = `匿名校验员${String(slot).padStart(2, "0")}`;
+    } else {
+      judgePersonaAlias = label.trim().length > 0 ? label.trim() : "评议人";
+      legacySourceId = `${event.slug}:judge:${judgePersonaAlias}`;
     }
-    const key = label.length > 0 ? label : "默认评议位";
-    let slot = slots.get(key);
-    if (slot === undefined) {
-      slot = slots.size + 1;
-      slots.set(key, slot);
-    }
-    return `匿名校验员${String(slot).padStart(2, "0")}`;
+    const mapKey = `${event.id}:${legacySourceId}`;
+    const existing = eventJudgeByKey.get(mapKey);
+    if (existing) return existing;
+    const judge: BundleEventJudge = {
+      id: deterministicId("event_judge", legacySourceId),
+      eventId: event.id,
+      legacySourceId,
+      judgePersonaAlias,
+      legacyReviewerLabel: label,
+      sortOrder: eventJudges.length + 1,
+    };
+    eventJudges.push(judge);
+    eventJudgeByKey.set(mapKey, judge);
+    return judge;
   };
   for (const raw of rawReviewSheets) {
     if (raw.edition === null) continue;
-    const event = catalog.eventByEdition.get(raw.edition) ?? null;
-    if (event === null) continue;
+    const localEvent =
+      resolveEventForSource(catalog, raw.edition, raw.sourceId) ??
+      catalog.eventByEdition.get(raw.edition) ??
+      null;
+    if (localEvent === null) continue;
     for (const entry of raw.entries) {
-      const work = findWorkByTitle(entry.workTitle);
-      const sheetHint = /外场/u.test(entry.sheetName) ? "外场" : raw.trackHint;
+      if (!isSubstantiveReviewText(entry.text)) continue;
+      const sheetTrackHint = /科幻组/u.test(entry.sheetName)
+        ? "科幻组"
+        : /奇幻组/u.test(entry.sheetName)
+          ? "奇幻组"
+          : /文学组/u.test(entry.sheetName)
+            ? "文学组"
+            : /友谊赛/u.test(entry.sheetName)
+              ? "友谊赛"
+              : null;
+      const sheetHint = /外场/u.test(entry.sheetName) ? "外场" : (sheetTrackHint ?? raw.trackHint);
+      const work =
+        findWorkByTitle(entry.workTitle, localEvent.id, sheetHint) ??
+        findUniqueWorkByTitle(entry.workTitle);
+      if (work === null) {
+        const audit = titleCandidateAudit(entry.workTitle, localEvent.id);
+        const candidates = uniqueWorks([audit.exactEvent, audit.exactGlobal, audit.substring]);
+        const ambiguous =
+          audit.exactEvent.length > 1 || audit.exactGlobal.length > 1 || audit.substring.length > 1;
+        const normalizedBody = entry.text.trim();
+        unresolvedReviews.push({
+          sourceId: raw.sourceId,
+          sheetName: entry.sheetName,
+          cellKey: entry.cellKey,
+          workTitle: entry.workTitle,
+          reason: ambiguous ? "ambiguous_title" : "unmatched_title",
+          bodyExcerpt: normalizedBody.slice(0, 240),
+          bodyText: normalizedBody,
+          bodySha256: sha256Hex(normalizedBody),
+          eventId: localEvent.id,
+          trackHint: sheetHint,
+          candidateCount: candidates.length,
+          candidateTitles: candidates.slice(0, 12).map((candidate) => candidate.title),
+          detail: `event_exact=${audit.exactEvent.length};global_exact=${audit.exactGlobal.length};event_substring=${audit.substring.length};keys=${reviewTitleKeys(entry.workTitle).join("|")}`,
+        });
+      }
+      const event =
+        (work?.eventId !== null && work?.eventId !== undefined
+          ? catalog.eventById.get(work.eventId)
+          : null) ?? localEvent;
       const workTrack =
         work?.trackId !== null && work?.trackId !== undefined
           ? (catalog.trackById.get(work.trackId) ?? null)
           : null;
-      // Title matching may hit a work from another edition with the same title;
-      // never let that drag a review onto a track from the wrong event.
       const track =
-        (workTrack !== null && workTrack.slug.startsWith(`legacy-${raw.edition}-`)
-          ? workTrack
-          : null) ?? resolveTrackForSource(catalog, raw.edition, raw.sourceId, sheetHint);
-      if (track === null) continue;
-      const judgeDisplayName =
-        raw.edition <= 3
-          ? anonymousJudgeName(event.id, entry.reviewerLabel)
-          : entry.reviewerLabel.length > 0
-            ? entry.reviewerLabel
-            : "评议人";
-      reviews.push({
-        id: deterministicId("review", `${raw.sourceId}:${entry.sheetName}:${entry.cellKey}`),
-        legacySourceId: `${raw.sourceId}::${entry.sheetName}::${entry.cellKey}`,
+        workTrack ??
+        resolveTrackForSource(catalog, event.editionNumber ?? 0, raw.sourceId, sheetHint) ??
+        catalog.tracksByEvent.get(event.id)?.[0];
+      if (track === null || track === undefined) continue;
+      if (entry.isWorkAuthorReply === true) {
+        if (work !== null)
+          pendingAuthorReplies.push({ sourceId: raw.sourceId, entry, work, event, track });
+        continue;
+      }
+      const split = splitReviewPostscripts(entry.text);
+      const freeSignature = /^(?:原作者|作者|原作)评议$/u.test(entry.reviewerLabel.trim());
+      const judge = freeSignature
+        ? null
+        : judgeFor(
+            event,
+            entry.reviewerLabel,
+            (event.editionNumber ?? 0) <= 3,
+            raw.sourceId,
+            entry.sheetName,
+            entry.cellKey,
+          );
+      const reviewId = deterministicId(
+        "review",
+        `${raw.sourceId}:${entry.sheetName}:${entry.cellKey}`,
+      );
+      const legacySourceId = `${raw.sourceId}::${entry.sheetName}::${entry.cellKey}`;
+      const submissionId = work ? (submissionByWorkId.get(work.id)?.id ?? null) : null;
+      const judgeKey = judge?.id ?? `free:${entry.reviewerLabel.trim()}`;
+      const importDedupHash = sha256Hex(
+        submissionId !== null
+          ? `${event.id}\u0000${track.slug}\u0000${work?.id ?? ""}\u0000${judgeKey}\u0000${judge === null ? split.body : ""}`
+          : `${event.id}\u0000${track.slug}\u0000${judgeKey}\u0000${split.body}`,
+      );
+      const publishedDateLabel = `${2016 + (event.editionNumber ?? 0)}-01-01`;
+      reviewRows.push({
+        id: reviewId,
+        legacySourceId,
         eventId: event.id,
         trackId: track.slug,
-        submissionId: work ? (submissionByWorkId.get(work.id)?.id ?? null) : null,
-        judgeDisplayName,
-        bodyMarkdown: entry.text,
+        submissionId,
+        judgeId: judge?.id ?? null,
+        judgeDisplayName: judge?.judgePersonaAlias ?? entry.reviewerLabel.trim(),
+        bodyMarkdown: split.body,
         passVote: null,
-        isLongReview: countWords(entry.text) >= 240 ? 1 : 0,
-        importDedupHash: sha256Hex(
-          `${raw.sourceId}\u0000${entry.sheetName}\u0000${entry.cellKey}\u0000${entry.text}`,
-        ),
+        isLongReview: countWords(split.body) >= 240 ? 1 : 0,
+        importDedupHash,
         reviewerUserId: null,
-        publishedDateLabel: `${2016 + raw.edition}-01-01`,
+        publishedDateLabel,
         secondsCount: 0,
       });
+      for (const [index, postscript] of split.postscripts.entries()) {
+        reviewPostscripts.push({
+          id: deterministicId(
+            "review_postscript",
+            `${reviewId}:${index}:${postscript.displayAlias}`,
+          ),
+          reviewId,
+          legacySourceId: `${legacySourceId}::postscript:${index}`,
+          displayAlias: postscript.displayAlias,
+          contentText: postscript.contentText,
+          isWorkAuthor: 0,
+          createdAt: `${publishedDateLabel}T00:00:00.000Z`,
+        });
+      }
     }
   }
+  const reviewDedupGroups = new Map<string, BundleReview[]>();
+  for (const review of reviewRows) {
+    const bucket = reviewDedupGroups.get(review.importDedupHash) ?? [];
+    bucket.push(review);
+    reviewDedupGroups.set(review.importDedupHash, bucket);
+  }
+  const discardedReviewIds = new Set<string>();
+  for (const bucket of reviewDedupGroups.values()) {
+    if (bucket.length < 2) continue;
+    const ranked = [...bucket].sort(
+      (left, right) =>
+        right.bodyMarkdown.length - left.bodyMarkdown.length ||
+        left.legacySourceId.localeCompare(right.legacySourceId, "en"),
+    );
+    for (const duplicate of ranked.slice(1)) discardedReviewIds.add(duplicate.id);
+  }
+  if (discardedReviewIds.size > 0) {
+    for (let index = reviewRows.length - 1; index >= 0; index -= 1) {
+      const review = reviewRows[index];
+      if (review !== undefined && discardedReviewIds.has(review.id)) reviewRows.splice(index, 1);
+    }
+    for (let index = reviewPostscripts.length - 1; index >= 0; index -= 1) {
+      const postscript = reviewPostscripts[index];
+      if (postscript !== undefined && discardedReviewIds.has(postscript.reviewId)) {
+        reviewPostscripts.splice(index, 1);
+      }
+    }
+  }
+  const reviewsBySubmission = new Map<string, BundleReview[]>();
+  for (const review of reviewRows) {
+    if (review.submissionId === null) continue;
+    const bucket = reviewsBySubmission.get(review.submissionId) ?? [];
+    bucket.push(review);
+    reviewsBySubmission.set(review.submissionId, bucket);
+  }
+  for (const pending of pendingAuthorReplies) {
+    const submissionId = submissionByWorkId.get(pending.work.id)?.id ?? null;
+    const candidates = submissionId === null ? [] : (reviewsBySubmission.get(submissionId) ?? []);
+    const target = [...candidates].sort(
+      (left, right) =>
+        right.bodyMarkdown.length - left.bodyMarkdown.length ||
+        left.legacySourceId.localeCompare(right.legacySourceId, "en"),
+    )[0];
+    const publishedDateLabel = `${2016 + (pending.event.editionNumber ?? 0)}-01-01`;
+    if (target === undefined) {
+      const normalizedBody = pending.entry.text.trim();
+      unresolvedReviews.push({
+        sourceId: pending.sourceId,
+        sheetName: pending.entry.sheetName,
+        cellKey: pending.entry.cellKey,
+        workTitle: pending.entry.workTitle,
+        reason: "no_target_review",
+        bodyExcerpt: normalizedBody.slice(0, 240),
+        bodyText: normalizedBody,
+        bodySha256: sha256Hex(normalizedBody),
+        eventId: pending.event.id,
+        trackHint: pending.track.slug,
+        candidateCount: 0,
+        candidateTitles: [pending.work.title],
+        detail: "matched_work_but_no_review",
+      });
+      continue;
+    }
+    reviewPostscripts.push({
+      id: deterministicId(
+        "review_postscript",
+        `${pending.sourceId}:${pending.entry.sheetName}:${pending.entry.cellKey}:work-author`,
+      ),
+      reviewId: target.id,
+      legacySourceId: `${pending.sourceId}::${pending.entry.sheetName}::${pending.entry.cellKey}::work-author`,
+      displayAlias: pending.entry.reviewerLabel.trim() || "原作者",
+      isWorkAuthor: 1,
+      contentText: pending.entry.text,
+      createdAt: `${publishedDateLabel}T00:00:00.000Z`,
+    });
+  }
+  eventJudges.sort(
+    (left, right) =>
+      left.eventId.localeCompare(right.eventId, "en") ||
+      left.legacySourceId.localeCompare(right.legacySourceId, "en", { numeric: true }),
+  );
+  for (const [index, judge] of eventJudges.entries()) {
+    eventJudges[index] = { ...judge, sortOrder: index + 1 };
+  }
+  const topQuarterReviewIds = new Set<string>();
+  const reviewsByRound = new Map<string, BundleReview[]>();
+  for (const review of reviewRows) {
+    const key = `${review.eventId}:${review.trackId}`;
+    const bucket = reviewsByRound.get(key) ?? [];
+    bucket.push(review);
+    reviewsByRound.set(key, bucket);
+  }
+  for (const bucket of reviewsByRound.values()) {
+    const topCount = Math.ceil(bucket.length * 0.25);
+    const ranked = [...bucket].sort(
+      (left, right) =>
+        countWords(right.bodyMarkdown) - countWords(left.bodyMarkdown) ||
+        left.id.localeCompare(right.id),
+    );
+    for (const review of ranked.slice(0, topCount)) topQuarterReviewIds.add(review.id);
+  }
+  const reviews: BundleReview[] = reviewRows.map((review) => ({
+    ...review,
+    isLongReview:
+      countWords(review.bodyMarkdown) >= 240 || topQuarterReviewIds.has(review.id) ? 1 : 0,
+  }));
 
   // 5) 文学时钟。
   const literaryClock: LiteraryClockEntry[] = mineLiteraryClock(workTexts);
@@ -821,6 +1721,13 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     workAuthors,
     submissions,
     reviews,
+    eventJudges,
+    reviewPostscripts,
+    versionSelections,
+    contentHashSelections,
+    titleDisambiguations,
+    similarTitleGroups,
+    unresolvedReviews,
     comments,
     salonPosts,
     redirects,
@@ -865,6 +1772,11 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       workAuthors: workAuthors.length,
       submissions: submissions.length,
       reviews: reviews.length,
+      unresolvedReviews: unresolvedReviews.length,
+      versionSelections: versionSelections.length,
+      contentHashSelections: contentHashSelections.length,
+      titleDisambiguations: titleDisambiguations.length,
+      similarTitleGroups: similarTitleGroups.length,
       comments: comments.length,
       salonPosts: salonPosts.length,
       redirects: redirects.length,

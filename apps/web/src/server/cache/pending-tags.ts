@@ -14,7 +14,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { isCacheTag, type CacheTag } from "../../../../../packages/contracts/src/cache-tags";
+import { isCacheTag, type CacheTag } from "@powlshaw/contracts";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { withWriteTransaction } from "../auth/identity.ts";
 

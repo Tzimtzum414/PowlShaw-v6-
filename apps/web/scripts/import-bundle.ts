@@ -28,7 +28,7 @@ import { getDatabase, type LibsqlClient } from "../../../packages/db/src/client.
 import { getStorageProvider, type StorageProvider } from "../src/server/storage/index.ts";
 import { sanitizeWorkHtml } from "../src/lib/server/workskin-sandbox.ts";
 import { plainText } from "../src/server/works/adjacent.ts";
-import { buildSegmentedColumns } from "../src/lib/server/search-segmenter.ts";
+import { SENTENCE_SENTINEL, buildSegmentedColumns } from "../src/lib/server/search-segmenter.ts";
 import { renderReviewBodyHtml } from "../src/lib/server/review-body-html.ts";
 import type {
   BundleManifest,
@@ -255,6 +255,44 @@ async function importAuthors(
   }
 }
 
+function attachmentKeysForWork(manifest: BundleManifest, workId: string): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const media of manifest.media) {
+    if (media.ownerType !== "work" || media.ownerId !== workId) continue;
+    const fileName = media.fileName.trim();
+    if (
+      fileName.length === 0 ||
+      fileName.length > 160 ||
+      fileName.includes("..") ||
+      seen.has(fileName)
+    ) {
+      continue;
+    }
+    seen.add(fileName);
+    keys.push(fileName);
+    if (keys.length >= 8) break;
+  }
+  return keys;
+}
+
+async function backfillWorkAttachmentKeys(
+  client: LibsqlClient,
+  workId: string,
+  keys: readonly string[],
+): Promise<void> {
+  if (keys.length === 0) return;
+  // A non-empty value belongs to the operator. Historical imports created `[]` even for
+  // PDF/gallery works, so only converge the known-empty shape and leave later edits intact.
+  await client.execute({
+    sql: `UPDATE works
+             SET attachment_keys_json = ?
+           WHERE id = ?
+             AND COALESCE(attachment_keys_json, '') IN ('', '[]')`,
+    args: [JSON.stringify(keys), workId],
+  });
+}
+
 async function importWorks(
   deps: ImportDeps,
   manifest: BundleManifest,
@@ -293,31 +331,72 @@ async function importWorks(
         deps.nowIso,
       ],
     );
+    await backfillWorkAttachmentKeys(
+      deps.client,
+      work.id,
+      attachmentKeysForWork(manifest, work.id),
+    );
     // A work already present in the target database may predate indexing (or have lost
     // its FTS row), so every manifest work — inserted or skipped — converges on one
-    // canonical public document plus its rowid-aligned FTS row. Operator edits to an
-    // existing work's content are the indexing truth; the bundle HTML stands in when the
-    // stored content is empty, and the bundle `plainText` fallback is used only when no
-    // usable stored HTML exists (e.g. the row this run just created).
-    const storedHtml = inserted ? "" : await readStoredWorkHtml(deps.client, work.id);
-    const indexHtml = storedHtml.length > 0 ? storedHtml : contentHtml;
-    await ensureImportedWorkSearchIndex(deps, work, indexHtml, storedHtml.length === 0);
+    // canonical document plus its rowid-aligned FTS row. The database row is the indexing
+    // truth: an operator rename or visibility change wins over the bundle's stale
+    // snapshot. The sanitized bundle HTML stands in only when the stored content is empty
+    // (e.g. the row this run just created), and the bundled `plainText` fallback is used
+    // only when no stored HTML is indexed.
+    const stored = await readStoredWorkIndexRow(deps.client, work.id);
+    // A manifest slug already owned by an operator row makes `INSERT OR IGNORE` skip this
+    // work, so reading the manifest id back yields no row. That is a per-work skip, not a
+    // fatal one: the remaining manifest works must still import (the works counter already
+    // records the skip above). Aborting would silently drop every later work.
+    if (stored === null) continue;
+    const storedContentIsTruth = !inserted && stored.contentHtml.length > 0;
+    await ensureImportedWorkSearchIndex(deps, {
+      workId: work.id,
+      title: stored.title,
+      subtitleHook: stored.subtitleHook,
+      visibility: stored.visibility,
+      contentHtml: storedContentIsTruth ? stored.contentHtml : contentHtml,
+      bundledPlainText:
+        !storedContentIsTruth && typeof work.plainText === "string" ? work.plainText : "",
+    });
   }
 }
 
-async function readStoredWorkHtml(client: LibsqlClient, workId: string): Promise<string> {
+interface StoredWorkIndexRow {
+  readonly title: string;
+  readonly subtitleHook: string;
+  readonly visibility: string;
+  readonly contentHtml: string;
+}
+
+async function readStoredWorkIndexRow(
+  client: LibsqlClient,
+  workId: string,
+): Promise<StoredWorkIndexRow | null> {
   const result = await client.execute({
-    sql: "SELECT content_html FROM works WHERE id = ? LIMIT 1",
+    sql: "SELECT title, subtitle_hook, visibility, content_html FROM works WHERE id = ? LIMIT 1",
     args: [workId],
   });
-  const value = result.rows[0]?.["content_html"];
-  return typeof value === "string" ? value : "";
+  const row = result.rows[0];
+  if (row === undefined) return null;
+  const title = row["title"];
+  const subtitleHook = row["subtitle_hook"];
+  const visibility = row["visibility"];
+  const contentHtml = row["content_html"];
+  return {
+    title: typeof title === "string" ? title : "",
+    subtitleHook: typeof subtitleHook === "string" ? subtitleHook : "",
+    visibility: typeof visibility === "string" ? visibility : "",
+    contentHtml: typeof contentHtml === "string" ? contentHtml : "",
+  };
 }
 
 type ImportedWorkSearchPayload = {
   readonly excerpt: string;
   readonly titleSegTokens: string;
   readonly titleBigramTokens: string;
+  readonly titleWithHookSegTokens: string;
+  readonly titleWithHookBigramTokens: string;
   readonly bodySegTokens: string;
   readonly bodyBigramTokens: string;
 };
@@ -325,57 +404,139 @@ type ImportedWorkSearchPayload = {
 /**
  * Archived works must be searchable from day one (10 §R1 "抽纯文本建 FTS5").
  * `plainText` is the PDF/scan fallback; HTML works derive text from content.
- * Legacy manifests may omit `plainText` entirely, so never assume it is a string, and
- * an already-imported work indexes its stored HTML (operator edits) rather than the
- * bundle's `plainText`.
  *
- * The importer writes the title and body token sets into both FTS column pairs, matching
- * the original P3 import convention; query code builds per-column tokens when writing
- * documents directly (see `buildSegmentedColumns`), so both shapes stay searchable.
+ * The title always comes from the database's current `works.title` — never the bundle
+ * snapshot — so an operator rename cannot leave the index stuck on a legacy title.
+ * Columns follow the canonical shape used by the reveal reindex path
+ * (`apps/web/src/server/events/cron.ts`), which tokenizes `title + subtitle_hook`; the
+ * payload therefore carries both the title-only shape and the hook-inclusive shape so a
+ * healthy row written by either path is recognized and left byte-identical.
  */
 function buildImportedWorkSearchPayload(
-  work: BundleManifest["works"][number],
+  title: string,
+  subtitleHook: string,
   contentHtml: string,
-  allowBundledPlainText: boolean,
+  bundledPlainText: string,
 ): ImportedWorkSearchPayload | null {
-  const bundledPlain =
-    allowBundledPlainText && typeof work.plainText === "string" ? work.plainText : "";
-  const body = plainText(bundledPlain.length > 0 ? bundledPlain : contentHtml);
-  if (body.length === 0 && work.title.length === 0) return null;
-  const columns = buildSegmentedColumns(`${work.title}
-${body}`);
+  const body = plainText(bundledPlainText.length > 0 ? bundledPlainText : contentHtml);
+  if (body.length === 0 && title.length === 0) return null;
+  const titleColumns = buildSegmentedColumns(title);
+  const titleWithHookColumns = buildSegmentedColumns(`${title} ${subtitleHook}`.trim());
+  const bodyColumns = buildSegmentedColumns(body);
   return {
     excerpt: body.slice(0, 200),
-    titleSegTokens: columns.segTokens,
-    titleBigramTokens: columns.bigramTokens,
-    bodySegTokens: columns.segTokens,
-    bodyBigramTokens: columns.bigramTokens,
+    titleSegTokens: titleColumns.segTokens,
+    titleBigramTokens: titleColumns.bigramTokens,
+    titleWithHookSegTokens: titleWithHookColumns.segTokens,
+    titleWithHookBigramTokens: titleWithHookColumns.bigramTokens,
+    bodySegTokens: bodyColumns.segTokens,
+    bodyBigramTokens: bodyColumns.bigramTokens,
   };
 }
 
+interface SegmentedTitleShape {
+  readonly segTokens: string;
+  readonly bigramTokens: string;
+}
+
 /**
- * Converges one work onto the canonical index shape without rebuilding valid rows:
- * a missing document is inserted (`related_work_id = NULL`, `visibility_scope = 'public'`),
- * a legacy `'published'` scope is narrowed back to `'public'`, and only a missing FTS row
- * is filled in against the document's own rowid. Any other existing scope is an operator
- * edit and is preserved; a present public document/FTS pair is left byte-identical.
+ * True when the stored FTS title columns already index exactly the work's current title.
  *
- * A document inserted by this call always rebuilds its FTS row, even if a row with that
- * rowid happened to exist: rowids are reused after deletes, and trusting the old payload
- * would index another work's tokens under this work.
+ * Two canonical shapes must stay byte-identical on a healthy row: the import writes the
+ * title alone, while the reveal reindex (`cron.ts`) writes `title + subtitle_hook`. The
+ * original P3 importer instead stored the combined `title + body` document in BOTH column
+ * pairs; that legacy row is healthy only when a non-empty current title prefixes the column
+ * followed by the sentence separator. A tokenless current title cannot validate a legacy
+ * combined row, because its old title tokens are indistinguishable from body tokens.
+ *
+ * A token-subset check is not enough: `verifysurplusx verifieranchorx` contains
+ * `verifieranchorx`, yet search would still surface the pre-rename title. Exact shape
+ * equality keeps healthy rows untouched without accepting a stale one.
+ */
+function storedTitleIsCurrent(
+  storedSeg: unknown,
+  storedBigram: unknown,
+  storedBodySeg: unknown,
+  storedBodyBigram: unknown,
+  title: SegmentedTitleShape,
+  titleWithHook: SegmentedTitleShape,
+): boolean {
+  if (typeof storedSeg !== "string" || typeof storedBigram !== "string") return false;
+  if (storedSeg === title.segTokens && storedBigram === title.bigramTokens) return true;
+  if (storedSeg === titleWithHook.segTokens && storedBigram === titleWithHook.bigramTokens) {
+    return true;
+  }
+  if (storedSeg !== storedBodySeg || storedBigram !== storedBodyBigram) return false;
+  const separator = ` ${SENTENCE_SENTINEL} `;
+  return [title, titleWithHook].some(
+    (shape) =>
+      shape.segTokens.length > 0 &&
+      storedSeg.startsWith(`${shape.segTokens}${separator}`) &&
+      storedBigram.startsWith(`${shape.bigramTokens}${separator}`),
+  );
+}
+
+/**
+ * Query-side visibility (`apps/web/src/server/queries/search.ts`) matches only `'public'`
+ * for guests and `'public' | 'members_only'` for signed-in readers, while the works join
+ * additionally gates on `works.visibility`. Map the work's current visibility onto that
+ * same vocabulary; every non-readable state (`draft`, `pending_review`,
+ * `submitted_sealed`) has no search document at all — exactly the state the withdraw /
+ * reveal reindex path converges to.
+ */
+function searchScopeForWorkVisibility(visibility: string): "public" | "members_only" | null {
+  if (visibility === "published") return "public";
+  if (visibility === "members_only") return "members_only";
+  return null;
+}
+
+interface ImportedWorkIndexInput {
+  readonly workId: string;
+  readonly title: string;
+  readonly subtitleHook: string;
+  readonly visibility: string;
+  readonly contentHtml: string;
+  readonly bundledPlainText: string;
+}
+
+/**
+ * Converges one work onto the canonical index shape without rebuilding healthy rows.
+ *
+ * The document row is created only for a searchable work and always carries the work's
+ * real scope (`published` -> `public`, `members_only` -> `members_only`). A work an
+ * operator moved to `draft` / `pending_review` / `submitted_sealed` is not (re)indexed:
+ * the query side cannot surface it, and the withdraw path already removes its document.
+ *
+ * An existing document is repaired only where converging cannot destroy operator intent:
+ * the invalid legacy `'published'` scope becomes the real scope, and a `'public'`
+ * document behind a `members_only` work is narrowed. A `'members_only'` document is never
+ * widened back to `'public'` — that narrowing is an operator decision.
+ *
+ * A present, tokenful FTS row is left byte-identical when its title columns already equal
+ * one of the current title shapes (see `storedTitleIsCurrent`); only a missing/tokenless
+ * row or a row carrying a stale title is rebuilt. A document inserted by this call always rebuilds its FTS row, even if a row
+ * with that rowid happened to exist: rowids are reused after deletes, and trusting the
+ * old payload would index another work's tokens under this work.
  */
 async function ensureImportedWorkSearchIndex(
   deps: ImportDeps,
-  work: BundleManifest["works"][number],
-  contentHtml: string,
-  allowBundledPlainText: boolean,
+  input: ImportedWorkIndexInput,
 ): Promise<void> {
-  const payload = buildImportedWorkSearchPayload(work, contentHtml, allowBundledPlainText);
+  const scope = searchScopeForWorkVisibility(input.visibility);
+  // Non-readable works are outside the searchable vocabulary: never create or resurrect
+  // a document for them, and leave any operator-managed row alone.
+  if (scope === null) return;
+  const payload = buildImportedWorkSearchPayload(
+    input.title,
+    input.subtitleHook,
+    input.contentHtml,
+    input.bundledPlainText,
+  );
   if (payload === null) return;
 
   const existing = await deps.client.execute({
     sql: "SELECT rowid, visibility_scope FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
-    args: [work.id],
+    args: [input.workId],
   });
   let rowid = Number(existing.rows[0]?.["rowid"] ?? 0);
   let documentInserted = false;
@@ -384,27 +545,32 @@ async function ensureImportedWorkSearchIndex(
       sql: `INSERT OR IGNORE INTO search_documents
              (doc_type, entity_id, related_work_id, visibility_scope, is_spoiler_zone,
               plain_excerpt_text, updated_at)
-           VALUES ('work', ?, NULL, 'public', 0, ?, ?)`,
-      args: [work.id, payload.excerpt, deps.nowIso],
+           VALUES ('work', ?, NULL, ?, 0, ?, ?)`,
+      args: [input.workId, scope, payload.excerpt, deps.nowIso],
     });
     const insertedRow = await deps.client.execute({
       sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
-      args: [work.id],
+      args: [input.workId],
     });
     rowid = Number(insertedRow.rows[0]?.["rowid"] ?? 0);
     if (rowid === 0) return;
     documentInserted = true;
-  } else if (existing.rows[0]?.["visibility_scope"] === "published") {
-    await deps.client.execute({
-      sql: `UPDATE search_documents
-               SET visibility_scope = 'public', updated_at = ?
-             WHERE rowid = ? AND visibility_scope = 'published'`,
-      args: [deps.nowIso, rowid],
-    });
+  } else {
+    const existingScope = existing.rows[0]?.["visibility_scope"];
+    const shouldConverge =
+      existingScope === "published" || (existingScope === "public" && scope === "members_only");
+    if (shouldConverge) {
+      await deps.client.execute({
+        sql: `UPDATE search_documents
+                 SET visibility_scope = ?, updated_at = ?
+               WHERE rowid = ?`,
+        args: [scope, deps.nowIso, rowid],
+      });
+    }
   }
 
   const ftsRow = await deps.client.execute({
-    sql: `SELECT title_seg_tokens, body_seg_tokens
+    sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
             FROM search_documents_fts WHERE rowid = ? LIMIT 1`,
     args: [rowid],
   });
@@ -413,8 +579,21 @@ async function ensureImportedWorkSearchIndex(
     existingFts !== undefined &&
     (String(existingFts["title_seg_tokens"] ?? "").length > 0 ||
       String(existingFts["body_seg_tokens"] ?? "").length > 0);
-  if (hasTokens && !documentInserted) return;
-  // Missing or tokenless rows are rebuilt; a populated row was returned above untouched.
+  const titleCurrent =
+    existingFts !== undefined &&
+    storedTitleIsCurrent(
+      existingFts["title_seg_tokens"],
+      existingFts["title_bigram_tokens"],
+      existingFts["body_seg_tokens"],
+      existingFts["body_bigram_tokens"],
+      { segTokens: payload.titleSegTokens, bigramTokens: payload.titleBigramTokens },
+      {
+        segTokens: payload.titleWithHookSegTokens,
+        bigramTokens: payload.titleWithHookBigramTokens,
+      },
+    );
+  if (hasTokens && titleCurrent && !documentInserted) return;
+  // Missing, tokenless or stale-title rows are rebuilt; a healthy row was returned above.
   await deps.client.execute({
     sql: `INSERT OR REPLACE INTO search_documents_fts
             (rowid, title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens)
@@ -619,9 +798,10 @@ export async function runImportWorks(deps: ImportDeps): Promise<ImportPhaseResul
 /**
  * Runs the `reviews` import phase (10 §R1, 06 §R2). Legacy reviews attach to the
  * already-imported works phase: events, tracks, works and submissions must exist.
- * `reviewer_user_id` stays NULL and `judge_id` stays NULL for every historical row;
- * the pen name lives only in `judge_display_name`. Re-running the phase is a no-op
- * because ids, dedup hashes and partial unique indexes all collide.
+ * `reviewer_user_id` stays NULL for every historical row. Fixed historical judges
+ * are imported into `event_judges` and linked through nullable `judge_id`; anonymous
+ * slots use deterministic event-scoped ids. Re-running the phase is a no-op because
+ * ids, dedup hashes and partial unique indexes all collide.
  */
 export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseResult> {
   await assertPhaseNotFrozen(deps.client, "reviews");
@@ -639,6 +819,24 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
   const submissionRows = await deps.client.execute("SELECT id FROM event_submissions");
   const submissionIds = new Set(submissionRows.rows.map((row) => String(row.id)));
 
+  for (const judge of manifest.eventJudges ?? []) {
+    if (!eventIds.has(judge.eventId)) {
+      counters["event_judges"] ??= emptyCounter();
+      counters["event_judges"].skipped += 1;
+      continue;
+    }
+    await insertOrSkip(
+      deps.client,
+      (counters["event_judges"] ??= emptyCounter()),
+      `INSERT OR IGNORE INTO event_judges
+         (id, event_id, user_id, author_id, judge_persona_alias, sort_order, created_at)
+       VALUES (?, ?, NULL, NULL, ?, ?, ?)`,
+      [judge.id, judge.eventId, judge.judgePersonaAlias, judge.sortOrder, nowIso],
+    );
+  }
+  const judgeRows = await deps.client.execute("SELECT id FROM event_judges");
+  const judgeIds = new Set(judgeRows.rows.map((row) => String(row.id)));
+
   for (const review of manifest.reviews ?? []) {
     const resolvedTrackId = trackIds.has(review.trackId)
       ? review.trackId
@@ -652,6 +850,7 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
       review.submissionId !== null && submissionIds.has(review.submissionId)
         ? review.submissionId
         : null;
+    const judgeId = review.judgeId !== null && judgeIds.has(review.judgeId) ? review.judgeId : null;
     const createdAt =
       review.publishedDateLabel !== null && /^\d{4}-\d{2}-\d{2}$/u.test(review.publishedDateLabel)
         ? `${review.publishedDateLabel}T00:00:00.000Z`
@@ -663,12 +862,13 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
          (id, event_id, track_id, submission_id, judge_id, judge_display_name,
           reviewer_user_id, body_markdown, body_html, pass_vote, is_long_review,
           import_dedup_hash, version, updated_at, created_at)
-       VALUES (?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?)`,
       [
         review.id,
         review.eventId,
         resolvedTrackId,
         submissionId,
+        judgeId,
         review.judgeDisplayName,
         review.bodyMarkdown,
         renderReviewBodyHtml(review.bodyMarkdown),
@@ -677,6 +877,31 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
         review.importDedupHash,
         createdAt,
         createdAt,
+      ],
+    );
+  }
+
+  const reviewRows = await deps.client.execute("SELECT id FROM reviews");
+  const reviewIds = new Set(reviewRows.rows.map((row) => String(row.id)));
+  for (const postscript of manifest.reviewPostscripts ?? []) {
+    if (!reviewIds.has(postscript.reviewId)) {
+      counters["review_postscripts"] ??= emptyCounter();
+      counters["review_postscripts"].skipped += 1;
+      continue;
+    }
+    await insertOrSkip(
+      deps.client,
+      (counters["review_postscripts"] ??= emptyCounter()),
+      `INSERT OR IGNORE INTO review_postscripts
+         (id, review_id, user_id, author_id, display_alias, is_work_author, content_text, created_at)
+       VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)`,
+      [
+        postscript.id,
+        postscript.reviewId,
+        postscript.displayAlias,
+        postscript.isWorkAuthor ? 1 : 0,
+        postscript.contentText,
+        postscript.createdAt,
       ],
     );
   }

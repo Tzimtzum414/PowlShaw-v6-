@@ -7,8 +7,10 @@
 import { unzipSync } from "fflate";
 import mammoth from "mammoth";
 import { ConversionError } from "../errors.js";
+import { deterministicId, sha256Hex } from "../ids.js";
 import {
   applyParagraphLanguages,
+  decodeHtmlEntities,
   escapeHtml,
   htmlToPlainText,
   realNameFinding,
@@ -16,7 +18,7 @@ import {
   sanitizeHtml,
   type PiiFinding,
 } from "../pii.js";
-import { countWords, normalizeWhitespace, truncateChars } from "../text.js";
+import { cleanExtractedText, countWords, normalizeWhitespace, truncateChars } from "../text.js";
 import type { LayoutPreset, PiiReport } from "../types.js";
 import {
   childNamed,
@@ -28,6 +30,17 @@ import {
   parseOrderedXml,
   type XmlNode,
 } from "../xml.js";
+import type { SheetReviewEntry } from "./xlsx.js";
+import { extractDocxTextReviewEntries } from "./review-text.js";
+
+export interface DocxInlineImage {
+  readonly id: string;
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly data: Uint8Array;
+}
 
 export interface ConvertedDocument {
   readonly html: string;
@@ -37,6 +50,10 @@ export interface ConvertedDocument {
   readonly piiFindings: readonly PiiFinding[];
   readonly text: string;
   readonly report: PiiReport;
+  /** DOCX 评议表或正文分节中抽取的历史评议；普通作品为空数组。 */
+  readonly reviewEntries?: readonly SheetReviewEntry[];
+  /** DOCX 内联图片的原始字节与稳定元数据，供 bundle 注册媒体。 */
+  readonly inlineImages?: readonly DocxInlineImage[];
 }
 
 interface RawParagraph {
@@ -131,6 +148,7 @@ function parseParagraph(paragraph: XmlNode, textbox: boolean): RawParagraph {
 function collectParagraphs(nodes: readonly XmlNode[]): {
   body: RawParagraph[];
   textboxes: RawParagraph[];
+  nonTable: RawParagraph[];
 } {
   const textboxNodes = new Set<XmlNode>();
   for (const holder of findAll(nodes, "w:txbxContent")) {
@@ -138,17 +156,114 @@ function collectParagraphs(nodes: readonly XmlNode[]): {
       textboxNodes.add(paragraph);
     }
   }
+  const tableParagraphNodes = new Set<XmlNode>();
+  for (const table of findAll(nodes, "w:tbl")) {
+    for (const paragraph of findAll(nodeChildren(table), "w:p")) {
+      tableParagraphNodes.add(paragraph);
+    }
+  }
 
   const body: RawParagraph[] = [];
   const textboxes: RawParagraph[] = [];
+  const nonTable: RawParagraph[] = [];
   for (const paragraph of findAll(nodes, "w:p")) {
     const isTextbox = textboxNodes.has(paragraph);
     const parsed = parseParagraph(paragraph, isTextbox);
     if (parsed.text.length === 0) continue;
     if (isTextbox) textboxes.push(parsed);
-    else body.push(parsed);
+    else {
+      body.push(parsed);
+      if (!tableParagraphNodes.has(paragraph)) nonTable.push(parsed);
+    }
   }
-  return { body, textboxes };
+  return { body, textboxes, nonTable };
+}
+
+const REVIEW_DOCX_PATTERN = /评议|评论|评审|投票理由|评语|审稿/iu;
+const REVIEW_TABLE_HEADERS = new Set(["作品", "作品名", "文章名", "题目", "评议", "评论", "评语"]);
+
+function extractDocxReviewEntries(
+  nodes: readonly XmlNode[],
+  sourceId: string,
+  nonTableParagraphs: readonly RawParagraph[],
+): SheetReviewEntry[] {
+  if (!REVIEW_DOCX_PATTERN.test(sourceId)) return [];
+  const entries: SheetReviewEntry[] = [];
+  const tables = findAll(nodes, "w:tbl");
+  for (const [tableIndex, table] of tables.entries()) {
+    const rows = findAll(nodeChildren(table), "w:tr");
+    for (const [rowIndex, row] of rows.entries()) {
+      const cells = findAll(nodeChildren(row), "w:tc").map((cell) =>
+        normalizeWhitespace(nodeText(cell)),
+      );
+      let titleIndex: number;
+      let commentIndex: number;
+      if (cells.length >= 4) {
+        titleIndex = 2;
+        commentIndex = 3;
+      } else if (cells.length === 3) {
+        titleIndex = 1;
+        commentIndex = 2;
+      } else if (cells.length === 2) {
+        titleIndex = 0;
+        commentIndex = 1;
+      } else {
+        continue;
+      }
+      const workTitle = cells[titleIndex]?.trim() ?? "";
+      const text = cells[commentIndex]?.trim() ?? "";
+      if (workTitle.length === 0 || text.length === 0) continue;
+      if (REVIEW_TABLE_HEADERS.has(workTitle) || REVIEW_TABLE_HEADERS.has(text)) continue;
+      entries.push({
+        sheetName: "DOCX评议",
+        cellKey: `table:${tableIndex}:row:${rowIndex}:col:${commentIndex}`,
+        workTitle,
+        reviewerLabel: /投票理由/u.test(sourceId) ? "评审投票理由" : "DOCX评议",
+        text,
+      });
+    }
+  }
+  entries.push(
+    ...extractDocxTextReviewEntries(nonTableParagraphs.map((paragraph) => paragraph.text)),
+  );
+  return entries;
+}
+
+const INLINE_IMAGE_DATA_URI =
+  /data:(image\/(?:png|jpe?g|gif|webp|bmp));base64,([A-Za-z0-9+/=]+)/giu;
+
+function imageExtension(mimeType: string): string {
+  switch (mimeType) {
+    case "image/jpeg":
+    case "image/jpg":
+      return "jpg";
+    default:
+      return mimeType.slice("image/".length);
+  }
+}
+
+function extractInlineImages(html: string, sourceId: string): DocxInlineImage[] {
+  const images: DocxInlineImage[] = [];
+  const seenHashes = new Set<string>();
+  for (const match of html.matchAll(INLINE_IMAGE_DATA_URI)) {
+    const mimeType = match[1]?.toLowerCase();
+    const base64 = match[2];
+    if (mimeType === undefined || base64 === undefined) continue;
+    const data = new Uint8Array(Buffer.from(base64, "base64"));
+    if (data.byteLength === 0) continue;
+    const sha256 = sha256Hex(data);
+    if (seenHashes.has(sha256)) continue;
+    seenHashes.add(sha256);
+    images.push({
+      id: deterministicId("inline_media", `${sourceId}:${images.length}:${sha256}`),
+      fileName: `inline-${sha256.slice(0, 12)}.${imageExtension(mimeType)}`,
+      mimeType,
+      byteSize: data.byteLength,
+      sha256,
+      data,
+    });
+  }
+  return images;
 }
 
 function collectFootnotes(zip: Record<string, Uint8Array>): string[] {
@@ -201,6 +316,34 @@ async function mammothHtml(buffer: Uint8Array): Promise<string> {
   }
 }
 
+const POLLUTED_FIELD_HREF = /(?:&quot;|")(?:\s|\\t)+(?:&quot;|")/iu;
+const ANCHOR_TAG = /<a\b([^>]*)>([\s\S]*?)<\/a>/giu;
+const HREF_ATTRIBUTE = /(^|\s)href\s*=\s*("([^"]*)"|'([^']*)')/iu;
+
+function repairMammothHyperlinks(html: string): string {
+  return html.replace(ANCHOR_TAG, (full, attrs: string, inner: string) => {
+    const href = HREF_ATTRIBUTE.exec(attrs);
+    if (href === null) return full;
+    const rawHref = href[3] ?? href[4] ?? "";
+    if (!POLLUTED_FIELD_HREF.test(rawHref)) return full;
+
+    const firstUrl = rawHref.split(/(?:&quot;|")/u, 1)[0]?.trim() ?? "";
+    let url: URL;
+    try {
+      url = new URL(decodeHtmlEntities(firstUrl));
+    } catch {
+      return full;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return full;
+
+    const remainingAttrs = attrs
+      .replace(href[0], "")
+      .replace(/(^|\s)target\s*=\s*(?:"[^"]*"|'[^']*')/giu, "$1")
+      .replace(/(^|\s)rel\s*=\s*(?:"[^"]*"|'[^']*')/giu, "$1");
+    return `<a${remainingAttrs} href="${escapeHtml(url.toString())}" target="_blank" rel="noopener noreferrer nofollow">${inner}</a>`;
+  });
+}
+
 export interface DocxOptions {
   readonly sourceId: string;
   readonly fallbackTitle: string;
@@ -217,9 +360,17 @@ export async function convertDocx(
   }
 
   const parsed = parseOrderedXml(documentXml);
-  const { body, textboxes } = collectParagraphs(parsed.nodes);
+  const { body, textboxes, nonTable } = collectParagraphs(parsed.nodes);
   const footnotes = collectFootnotes(zip);
   const metadataFindings = coreMetadataFindings(zip, options.sourceId);
+  const reviewEntries = extractDocxReviewEntries(parsed.nodes, options.sourceId, nonTable).map(
+    (entry) => {
+      const workTitle = redactPii(entry.workTitle, options.sourceId).text;
+      const reviewerLabel = redactPii(entry.reviewerLabel, options.sourceId).text;
+      const text = redactPii(entry.text, options.sourceId).text;
+      return { ...entry, workTitle, reviewerLabel, text };
+    },
+  );
 
   const rawText = normalizeWhitespace(
     [
@@ -233,7 +384,9 @@ export async function convertDocx(
   }
 
   const textRedaction = redactPii(rawText, options.sourceId);
-  const baseHtmlRaw = sanitizeHtml(applyParagraphLanguages(await mammothHtml(buffer)));
+  const baseHtmlRaw = sanitizeHtml(
+    applyParagraphLanguages(cleanExtractedText(repairMammothHyperlinks(await mammothHtml(buffer)))),
+  );
   const baseRedaction = redactPii(baseHtmlRaw, options.sourceId);
   const baseHtml = baseRedaction.text;
 
@@ -302,5 +455,7 @@ export async function convertDocx(
     piiFindings: report.findings,
     text: textRedaction.text,
     report,
+    reviewEntries,
+    inlineImages: extractInlineImages(baseHtmlRaw, options.sourceId),
   };
 }

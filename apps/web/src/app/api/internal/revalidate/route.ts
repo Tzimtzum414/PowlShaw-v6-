@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
-import { isCacheTag, type CacheTag } from "../../../../../../../packages/contracts/src/cache-tags";
+import { isCacheTag, type CacheTag } from "@powlshaw/contracts";
 import { getDatabase } from "../../../../../../../packages/db/src/client";
 import { drainPendingTags, PendingTagsCapacityError } from "../../../../server/cache/pending-tags";
 

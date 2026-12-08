@@ -18,7 +18,7 @@ import {
   type UpsertReviewInput,
 } from "@powlshaw/contracts";
 
-import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count";
+import { extractVisibleText } from "./queries.ts";
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import { renderReviewBodyHtml } from "../../lib/server/review-body-html.ts";

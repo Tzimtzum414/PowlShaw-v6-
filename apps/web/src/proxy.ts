@@ -18,6 +18,7 @@ import {
   stripInternalHeaders,
   verifyInternalRewrite,
 } from "./server/proxy/internal-signature";
+import { buildCspPolicy, createCspNonce, shouldApplyHtmlNonceCsp } from "./lib/server/csp";
 
 export const SESSION_COOKIE_NAME = "ps_session";
 
@@ -54,6 +55,35 @@ function signUserHeader(secret: string, actor: ProxyActor, nowSeconds: number): 
   });
 }
 
+const SPECIMEN_WHEEL_EDITION_PATH = /^\/specimen\/wheel\/([^/]+)\/?$/;
+
+/**
+ * `(editorial)/specimen/wheel/[edition]` clamps any edition to 1..10 and the
+ * build only prerenders `/specimen/wheel/1` … `/specimen/wheel/10`. Next 16.4
+ * treats the other editions as on-demand static (dynamicRoutes with a null
+ * fallback), so its internal route cache can replay a body rendered for an
+ * earlier request — with that request's nonce and runtime Flight scripts that
+ * the build-time hash allowlist cannot cover. Rewriting to the canonical
+ * prerendered edition keeps the URL and the gate decision, but the render now
+ * comes from the static shell with a hash-only CSP. This mirrors the page's
+ * own parseInt/clamp so `/specimen/wheel/11`, `/specimen/wheel/01`, `1abc` and
+ * `/specimen/wheel/foo` behave exactly as before.
+ */
+export function canonicalSpecimenWheelPath(pathname: string): string | null {
+  const match = SPECIMEN_WHEEL_EDITION_PATH.exec(pathname);
+  if (!match) return null;
+  let edition: string;
+  try {
+    edition = decodeURIComponent(match[1] ?? "");
+  } catch {
+    return null;
+  }
+  const parsed = Number.parseInt(edition, 10);
+  const clamped = Number.isFinite(parsed) && parsed >= 1 && parsed <= 10 ? parsed : 10;
+  const canonical = "/specimen/wheel/" + clamped;
+  return pathname === canonical ? null : canonical;
+}
+
 function nextWithHeaders(
   request: NextRequest,
   decision: Extract<ProxyDecision, { kind: "pass" }>,
@@ -61,12 +91,47 @@ function nextWithHeaders(
 ): NextResponse {
   const headers = new Headers(request.headers);
   stripInternalHeaders(headers);
+  const canonicalPath = canonicalSpecimenWheelPath(request.nextUrl.pathname);
+  // Judge the CSP against the route that will actually render. The canonical
+  // edition is a build-time prerendered route, so it must stay hash-only and
+  // must not receive a nonce that its cached shell cannot carry.
+  const effectivePathname = canonicalPath ?? request.nextUrl.pathname;
+  const csp = shouldApplyHtmlNonceCsp({
+    method: request.method,
+    pathname: effectivePathname,
+    search: request.nextUrl.search,
+    headers: request.headers,
+  })
+    ? buildCspPolicy(createCspNonce())
+    : null;
+  // Next only stamps the nonce onto per-request scripts when it finds the
+  // policy on the *request* headers it is about to render.
+  if (csp) headers.set("Content-Security-Policy", csp);
   const nowSeconds = Math.floor(Date.now() / 1000);
   if (decision.actor && secret) {
     headers.set(INTERNAL_USER_HEADER, signUserHeader(secret, decision.actor, nowSeconds));
   }
-  const response = NextResponse.next({ request: { headers } });
+  const response = canonicalPath
+    ? NextResponse.rewrite(new URL(canonicalPath + request.nextUrl.search, request.url), {
+        request: { headers },
+      })
+    : NextResponse.next({ request: { headers } });
   applyDecisionHeaders(response, decision);
+  // Same policy on the response so the browser also hashes the static shell and
+  // accepts the nonce-bearing dynamic scripts. This overwrites the frozen
+  // next.config header for navigations.
+  if (csp) {
+    response.headers.set("Content-Security-Policy", csp);
+    // A per-request nonce must never be shared through a cache. Dynamic routes
+    // already render `private, no-store`; pin it here too so a route that later
+    // becomes cacheable cannot leak one request's nonce to another.
+    response.headers.set("Cache-Control", "private, no-store");
+    // Defence in depth: if a route is ever served from an ISR/route cache while
+    // carrying a nonce, the cache-state headers must not advertise it as
+    // shareable. (The poisoned route-cache regression is covered by the tests.)
+    response.headers.delete("x-nextjs-cache");
+    response.headers.delete("x-vercel-cache");
+  }
   return response;
 }
 

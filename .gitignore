@@ -67,3 +67,6 @@ playwright-report/
 test-results/
 .env*
 !.env.example
+
+# AgentTeams runtime state (untracked)
+.agent-teams/

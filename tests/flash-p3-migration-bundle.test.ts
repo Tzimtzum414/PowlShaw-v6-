@@ -1,21 +1,53 @@
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import ExcelJS from "../tools/legacy-migration/node_modules/exceljs";
+import { strToU8, zipSync } from "../tools/legacy-migration/node_modules/fflate/esm/index.mjs";
 import { buildXlsxFixture, buildZipFixture } from "../tools/legacy-migration/src/fixtures.js";
 import { buildBundle } from "../tools/legacy-migration/src/bundle.js";
 import { scanSource } from "../tools/legacy-migration/src/scan.js";
 
 function minimalDocx(text: string): Uint8Array {
+  return minimalDocxTitled(
+    text,
+    "这是一段足够长的中文正文，用于测试 bundle 的 html 落盘与文学时钟合成逻辑。",
+  );
+}
+
+function minimalDocxTitled(title: string, body: string): Uint8Array {
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>
-<w:p><w:r><w:t>这是一段足够长的中文正文，用于测试 bundle 的 html 落盘与文学时钟合成逻辑。</w:t></w:r></w:p>
+<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${title}</w:t></w:r></w:p>
+<w:p><w:r><w:t>${body}</w:t></w:r></w:p>
 <w:sectPr/></w:body></w:document>`;
   return buildZipFixture({
     "[Content_Types].xml":
       '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
     "word/document.xml": document,
+  });
+}
+
+function minimalDocxWithInlineImage(title: string): Uint8Array {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${title}</w:t></w:r></w:p>
+<w:p><w:r><w:t>带内联图的正文。</w:t></w:r></w:p>
+<w:p><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="图片 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9525" cy="9525"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+<w:sectPr/></w:body></w:document>`;
+  return zipSync({
+    "[Content_Types].xml": strToU8(
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    ),
+    "word/document.xml": strToU8(document),
+    "word/_rels/document.xml.rels": strToU8(
+      '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>',
+    ),
+    "word/media/image1.png": png,
   });
 }
 
@@ -41,6 +73,17 @@ function wordFrequencyWorkbook(): Promise<Uint8Array> {
     ],
     "词频",
   );
+}
+
+async function buildMultiSheetXlsxFixture(
+  sheets: Readonly<Record<string, readonly (readonly (string | number | null)[])[]>>,
+): Promise<Uint8Array> {
+  const workbook = new ExcelJS.Workbook();
+  for (const [sheetName, rows] of Object.entries(sheets)) {
+    const sheet = workbook.addWorksheet(sheetName);
+    for (const row of rows) sheet.addRow([...row]);
+  }
+  return new Uint8Array(await workbook.xlsx.writeBuffer());
 }
 
 const PNG_BYTES = new Uint8Array([
@@ -77,7 +120,7 @@ describe("bundle assembly", () => {
 
   it("writes manifest.html/media and reconciles skipped sheets", async () => {
     const scanned = await scanSource({ root });
-    const result = await buildBundle({ root, outDir, inventory: scanned.entries, clockPath });
+    const result = await buildBundle({ root, outDir, inventory: scanned.entries, clockPath, overridesPath });
     const manifest = result.manifest;
 
     expect(manifest.version).toBe(1);
@@ -121,6 +164,65 @@ describe("bundle assembly", () => {
     expect(clockJson.entries.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("applies reviewed title, subtitle and author overrides by source id", async () => {
+    const scanned = await scanSource({ root });
+    const overridesPath = join(outDir, "overrides.yaml");
+    await writeFile(
+      overridesPath,
+      JSON.stringify({
+        version: 1,
+        works: {
+          "1.第一届破晓/张三-《北方》.docx": {
+            title: "校正后的标题",
+            subtitleHook: "校正副题",
+            authorName: "校正作者",
+          },
+        },
+      }),
+      "utf8",
+    );
+    const result = await buildBundle({
+      root,
+      outDir: join(outDir, "overridden"),
+      inventory: scanned.entries,
+      clockPath: join(outDir, "clock-overridden.json"),
+      overridesPath,
+      write: false,
+    });
+    const work = result.manifest.works.find((item) => item.legacySourceId.includes("《北方》"));
+    expect(work?.title).toBe("校正后的标题");
+    expect(work?.subtitleHook).toBe("校正副题");
+    const author = result.manifest.authors.find((item) =>
+      result.manifest.workAuthors.some(
+        (link) => link.workId === work?.id && link.authorId === item.id,
+      ),
+    );
+    expect(author?.displayName).toBe("校正作者");
+  });
+
+  it("registers DOCX inline images as media ids instead of data or proxy URLs", async () => {
+    const editionDir = join(root, "4.第四届破晓");
+    await mkdir(editionDir, { recursive: true });
+    await writeFile(join(editionDir, "内联图.docx"), minimalDocxWithInlineImage("内联图"));
+    const scanned = await scanSource({ root });
+    const result = await buildBundle({
+      root,
+      outDir: join(outDir, "inline-image"),
+      inventory: scanned.entries,
+      clockPath: join(outDir, "clock-inline-image.json"),
+      overridesPath,
+    });
+
+    const work = result.manifest.works.find((item) => item.title === "内联图");
+    const inlineMedia = result.manifest.media.filter((item) => item.ownerId === work?.id);
+    expect(inlineMedia).toHaveLength(1);
+    expect(work?.mediaSourceIds).toEqual([inlineMedia[0]?.legacySourceId]);
+    const html = result.htmlByWorkId.get(work?.id ?? "") ?? "";
+    expect(html).toContain(`data-media-id="${inlineMedia[0]?.id}"`);
+    expect(html).not.toContain("data:image/");
+    expect(html).not.toContain("/api/media/");
+  });
+
   it("is reproducible across builds (ids, generatedAt, source hash)", async () => {
     const scanned = await scanSource({ root });
     const first = await buildBundle({
@@ -128,6 +230,7 @@ describe("bundle assembly", () => {
       outDir: join(outDir, "second"),
       inventory: scanned.entries,
       clockPath: join(outDir, "clock-second.json"),
+      overridesPath,
       write: false,
     });
     const second = await buildBundle({
@@ -135,6 +238,7 @@ describe("bundle assembly", () => {
       outDir: join(outDir, "third"),
       inventory: [...scanned.entries].reverse(),
       clockPath: join(outDir, "clock-third.json"),
+      overridesPath,
       write: false,
     });
     expect(first.manifest.works.map((work) => work.id)).toEqual(
@@ -143,5 +247,565 @@ describe("bundle assembly", () => {
     expect(first.manifest.generatedAt).toBe(second.manifest.generatedAt);
     expect(first.manifest.sourceRootHash).toBe(second.manifest.sourceRootHash);
     expect(first.stats.pii.highRiskFindings).toBe(0);
+  });
+});
+
+describe("bundle deduplication and review identity", () => {
+  let root = "";
+  let outDir = "";
+  let overridesPath = "";
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "flash-p3-bundle-dedup-src-"));
+    outDir = await mkdtemp(join(tmpdir(), "flash-p3-bundle-dedup-out-"));
+    overridesPath = join(outDir, "empty-overrides.json");
+    await writeFile(overridesPath, JSON.stringify({ version: 1, works: {}, root: {} }), "utf8");
+  });
+
+  afterEach(async () => {
+    if (root.length > 0) await rm(root, { recursive: true, force: true });
+    if (outDir.length > 0) await rm(outDir, { recursive: true, force: true });
+  });
+
+  async function put(rel: string, content: Uint8Array | string): Promise<void> {
+    const absolute = join(root, rel);
+    await mkdir(join(absolute, ".."), { recursive: true });
+    if (typeof content === "string") await writeFile(absolute, content, "utf8");
+    else await writeFile(absolute, content);
+  }
+
+  async function build(name: string, reverse = false) {
+    const scanned = await scanSource({ root });
+    return buildBundle({
+      root,
+      outDir: join(outDir, name),
+      inventory: reverse ? [...scanned.entries].reverse() : scanned.entries,
+      clockPath: join(outDir, `${name}-clock.json`),
+      overridesPath,
+      write: false,
+    });
+  }
+
+  it("selects the highest numbered same-event title version and records the rejection", async () => {
+    await put(
+      "6.第六届破晓/2023年冬季活动/归树.docx",
+      minimalDocxTitled("归树", "归树修改版，正文明显更长，应当作为保留版本。".repeat(6)),
+    );
+    await put(
+      "6.第六届破晓/2023年冬季活动/归树 (2).docx",
+      minimalDocxTitled("归树", "归树修改版，正文明显更长，应当作为保留版本。".repeat(12)),
+    );
+
+    const result = await build("version-selection");
+    const works = result.manifest.works.filter((work) => work.title === "归树");
+    expect(works).toHaveLength(1);
+    expect(works[0]?.legacySourceId).toContain("归树 (2).docx");
+    expect(result.manifest.versionSelections).toEqual([
+      expect.objectContaining({
+        sourceId: "6.第六届破晓/2023年冬季活动/归树.docx",
+        canonicalSourceId: "6.第六届破晓/2023年冬季活动/归树 (2).docx",
+        reason: "older_version",
+      }),
+    ]);
+    expect(
+      result.manifest.inventory.find((entry) => entry.sourceId.endsWith("/归树.docx"))?.skipReason,
+    ).toBe("duplicate_work");
+  });
+
+  it("prioritizes a final manuscript over a longer original draft", async () => {
+    await put(
+      "6.第六届破晓/2023年冬季活动/原稿/优先级测试.docx",
+      minimalDocxTitled("优先级测试", "同一份评议正文。".repeat(80)),
+    );
+    await put(
+      "6.第六届破晓/2023年冬季活动/终稿/优先级测试.docx",
+      minimalDocxTitled("优先级测试", "同一份评议正文。".repeat(70)),
+    );
+
+    const result = await build("final-priority");
+    const works = result.manifest.works.filter((work) => work.title.startsWith("优先级测试"));
+    expect(works).toHaveLength(1);
+    expect(works[0]?.legacySourceId).toContain("终稿/优先级测试.docx");
+    expect(result.manifest.versionSelections).toEqual([
+      expect.objectContaining({ reason: "older_version" }),
+    ]);
+  });
+
+  it("keeps same-title works with distinct content when there is no version evidence", async () => {
+    await put(
+      "4.第四届破晓/合法同名.docx",
+      minimalDocxTitled("合法同名", "这是甲作者独立创作的正文内容。".repeat(30)),
+    );
+    await put(
+      "4.第四届破晓/合法同名-另一篇.docx",
+      minimalDocxTitled("合法同名", "这是乙作者完全不同的另一篇正文。".repeat(30)),
+    );
+
+    const result = await build("same-title-distinct-content");
+    const works = result.manifest.works.filter((work) => work.title.startsWith("合法同名"));
+    expect(works).toHaveLength(2);
+    expect(new Set(works.map((work) => work.title)).size).toBe(2);
+    expect(result.manifest.titleDisambiguations).toEqual([
+      expect.objectContaining({ originalTitle: "合法同名", reason: "same_title_distinct_content" }),
+      expect.objectContaining({ originalTitle: "合法同名", reason: "same_title_distinct_content" }),
+    ]);
+  });
+
+  it("uses the reviewed canonical source for the dirty 时停魔法 draft", async () => {
+    await put(
+      "3.第三届破晓/2020冬活/时停魔法.docx",
+      minimalDocxTitled("时停魔法", "正文末尾附有作者自评与创作谈，不适合作为定稿。".repeat(20)),
+    );
+    await put(
+      "3.第三届破晓/奇幻组预赛/时停魔法.docx",
+      minimalDocxTitled("时停魔法", "干净完整的预赛正文。".repeat(30)),
+    );
+
+    const result = await build("canonical-source-override");
+    expect(result.manifest.works).toHaveLength(1);
+    expect(result.manifest.works[0]?.legacySourceId).toBe("3.第三届破晓/奇幻组预赛/时停魔法.docx");
+    expect(result.manifest.works[0]?.title).toBe("时停魔法");
+    expect(
+      result.manifest.inventory.find(
+        (entry) => entry.sourceId === "3.第三届破晓/2020冬活/时停魔法.docx",
+      )?.skipReason,
+    ).toBe("duplicate_work");
+  });
+
+  it("uses reviewed canonical sources for suffixed duplicate manuscripts", async () => {
+    await put(
+      "3.第三届破晓/2020冬活/墙外人.docx",
+      minimalDocxTitled("墙外人", "干净正文".repeat(30)),
+    );
+    await put(
+      "3.第三届破晓/2020冬活/墙外人（附后记版）.docx",
+      minimalDocxTitled("墙外人", "干净正文".repeat(30) + "附后记"),
+    );
+    await put(
+      "7.第七届破晓/2024冬活原稿/海米妮的生日礼物（短篇）.docx",
+      minimalDocxTitled("海米妮的生日礼物", "干净短篇正文".repeat(30)),
+    );
+    await put(
+      "7.第七届破晓/2024冬活原稿/2024冬活原稿/海米妮的生日礼物.docx",
+      minimalDocxTitled("海米妮的生日礼物", "干净短篇正文".repeat(30) + "写作指令"),
+    );
+
+    const result = await build("suffixed-canonical-sources");
+    expect(result.manifest.works.map((work) => work.title).sort()).toEqual([
+      "墙外人",
+      "海米妮的生日礼物",
+    ]);
+    expect(
+      result.manifest.inventory
+        .filter(
+          (entry) =>
+            entry.sourceId.includes("墙外人（附后记版）") ||
+            entry.sourceId.includes("2024冬活原稿/2024冬活原稿/海米妮"),
+        )
+        .map((entry) => entry.skipReason),
+    ).toEqual(["duplicate_work", "duplicate_work"]);
+  });
+
+  it("uses the historically reviewed Japanese title as canonical", async () => {
+    await put(
+      "3.第三届破晓/科幻组第二轮/いのちのシェイプ (生命的形状）.docx",
+      minimalDocxTitled("いのちのシェイプ", "同一份正文".repeat(30)),
+    );
+    await put(
+      "3.第三届破晓/科幻组第二轮/命のシェイプ (生命的形状）.docx",
+      minimalDocxTitled("命のシェイプ", "同一份正文".repeat(30)),
+    );
+
+    const result = await build("japanese-title-canonical");
+    expect(result.manifest.works).toHaveLength(1);
+    expect(result.manifest.works[0]?.title).toBe("いのちのシェイプ (生命的形状）");
+    expect(result.manifest.works[0]?.legacySourceId).toContain("いのちのシェイプ");
+  });
+
+  it("reports exact content across editions without deleting legitimate entries", async () => {
+    const exactBody = "跨届精确重复的正文".repeat(20);
+    await put("1.第一届破晓/甲.docx", minimalDocxTitled("甲", exactBody));
+    await put("2.第二届破晓/乙.docx", minimalDocxTitled("乙", exactBody));
+    await put(
+      "3.第三届破晓/相似的标题.docx",
+      minimalDocxTitled("相似的标题", "第三届独立正文".repeat(20)),
+    );
+    await put("4.第四届破晓/相似的标题.txt", "第四届独立正文，内容不同，不应自动删除。".repeat(20));
+
+    const result = await build("hash-and-similarity");
+    expect(
+      result.manifest.works.filter((work) => work.title === "甲" || work.title === "乙"),
+    ).toHaveLength(2);
+    expect(result.manifest.contentHashSelections).toHaveLength(1);
+    expect(result.manifest.works.filter((work) => work.title === "相似的标题")).toHaveLength(2);
+    expect(result.manifest.similarTitleGroups).toEqual([
+      expect.objectContaining({ similarity: 1 }),
+    ]);
+  });
+
+  it("maps activity works and reviews to explicit special events", async () => {
+    await put(
+      "4.第四届破晓/2020夏活/活动映射测试.docx",
+      minimalDocxTitled("活动映射测试", "活动映射测试".repeat(30)),
+    );
+    const review = await buildXlsxFixture(
+      [
+        ["作品", "评议人1"],
+        ["《活动映射测试》", "这是一条足够长的活动评议，用于验证 submission 映射到活动赛事。"],
+      ],
+      "评议",
+    );
+    await put("4.第四届破晓/2020夏活/评议.xlsx", review);
+
+    const result = await build("activity-event");
+    const work = result.manifest.works.find((item) => item.title === "活动映射测试");
+    const event = result.manifest.events.find((item) => item.id === work?.eventId);
+    expect(event?.category).toBe("special_event");
+    expect(event?.slug).toBe("legacy-4-summer-2020");
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]?.eventId).toBe(work?.eventId);
+    expect(result.manifest.reviews?.[0]?.submissionId).toBe(
+      result.manifest.submissions.find((item) => item.workId === work?.id)?.id,
+    );
+  });
+
+  it("uses global unique title fallback and keeps identical reviews for different works", async () => {
+    await put("2.第二届破晓/全局回退.docx", minimalDocx("全局回退"));
+    await put("4.第四届破晓/甲.docx", minimalDocxTitled("甲", "甲正文".repeat(20)));
+    await put("4.第四届破晓/乙.docx", minimalDocxTitled("乙", "乙正文".repeat(20)));
+    const sameBody = "相同评议正文必须按作品身份保留为两条评议记录。";
+    const review = await buildXlsxFixture(
+      [
+        ["作品", "评议人1"],
+        ["《全局回退》", "这是一条跨届回退评议，用于验证全局唯一标题映射。"],
+        ["《甲》", sameBody],
+        ["《乙》", sameBody],
+      ],
+      "评议",
+    );
+    await put("4.第四届破晓/评议.xlsx", review);
+
+    const result = await build("review-mapping");
+    const fallback = result.manifest.reviews?.find((item) =>
+      item.bodyMarkdown.includes("跨届回退"),
+    );
+    const target = result.manifest.works.find((work) => work.title === "全局回退");
+    expect(fallback?.eventId).toBe(target?.eventId);
+    expect(fallback?.submissionId).toBe(
+      result.manifest.submissions.find((item) => item.workId === target?.id)?.id,
+    );
+    expect(result.manifest.reviews?.filter((item) => item.bodyMarkdown === sameBody)).toHaveLength(
+      2,
+    );
+  });
+
+  it("keeps anonymous judge slots stable by label instead of encounter order", async () => {
+    await put("2.第二届破晓/匿名作品.docx", minimalDocxTitled("匿名作品", "匿名作品".repeat(20)));
+    const review = await buildXlsxFixture(
+      [
+        ["作品", "评议人2", "评议人1"],
+        [
+          "《匿名作品》",
+          "二号评议人的完整评议正文，用于验证稳定槽位。",
+          "一号评议人的完整评议正文，用于验证稳定槽位。",
+        ],
+      ],
+      "匿名评议",
+    );
+    await put("2.第二届破晓/匿名评议.xlsx", review);
+
+    const first = await build("anonymous-first");
+    const second = await build("anonymous-second", true);
+    expect(first.manifest.eventJudges?.map((judge) => judge.legacySourceId)).toEqual([
+      "legacy-2:anon_judge:1",
+      "legacy-2:anon_judge:2",
+    ]);
+    expect(first.manifest.eventJudges?.map((judge) => judge.legacyReviewerLabel)).toEqual([
+      "评议人1",
+      "评议人2",
+    ]);
+    expect(second.manifest.eventJudges).toEqual(first.manifest.eventJudges);
+  });
+
+  it("uses one anonymous judge slot for ten generic labels in the same sheet", async () => {
+    const rows = [
+      ["作品", "评议人"],
+      ...Array.from({ length: 10 }, (_, index) => [
+        `《泛化匿名作品${index + 1}》`,
+        `第${index + 1}条独立评议正文，用于验证同一 sheet 的泛化匿名槽稳定性。`,
+      ]),
+    ];
+    for (let index = 1; index <= 10; index += 1) {
+      await put(`2.第二届破晓/泛化匿名作品${index}.docx`, minimalDocx(`泛化匿名作品${index}`));
+    }
+    await put("2.第二届破晓/泛化匿名评议.xlsx", await buildXlsxFixture(rows, "匿名评议"));
+
+    const result = await build("generic-anonymous");
+    expect(result.manifest.reviews).toHaveLength(10);
+    expect(result.manifest.eventJudges).toHaveLength(1);
+    expect(result.manifest.eventJudges?.[0]?.judgePersonaAlias).toMatch(/^匿名校验员\d+$/u);
+  });
+
+  it("does not guess a submission when the same event has ambiguous titles without a track hint", async () => {
+    await put(
+      "4.第四届破晓/奇幻组/同题.docx",
+      minimalDocxTitled("同题", "奇幻组独立正文。".repeat(20)),
+    );
+    await put(
+      "4.第四届破晓/科幻组/同题.docx",
+      minimalDocxTitled("同题", "科幻组独立正文。".repeat(20)),
+    );
+    await put(
+      "4.第四届破晓/评议.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "评议人1"],
+          ["《同题》", "无法唯一归属的评议正文。"],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("ambiguous-title");
+    expect(result.manifest.works.filter((work) => work.title.startsWith("同题"))).toHaveLength(2);
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]?.submissionId).toBeNull();
+  });
+
+  it("records an unresolved review when substring candidates tie", async () => {
+    await put(
+      "4.第四届破晓/substring甲.docx",
+      minimalDocxTitled("同题前缀甲", "甲正文".repeat(30)),
+    );
+    await put(
+      "4.第四届破晓/substring乙.docx",
+      minimalDocxTitled("同题前缀乙", "乙正文".repeat(30)),
+    );
+    await put(
+      "4.第四届破晓/评议.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "评议人1"],
+          ["《同题前缀》", "无法唯一映射的评议正文。".repeat(10)],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("substring-tie");
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]?.submissionId).toBeNull();
+    expect(result.manifest.unresolvedReviews).toEqual([
+      expect.objectContaining({ workTitle: "同题前缀", reason: "ambiguous_title" }),
+    ]);
+  });
+
+  it("falls back to the source track when a review work is unmatched", async () => {
+    await put(
+      "4.第四届破晓/科幻组评议.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "评议人1"],
+          ["《不存在》", "未匹配作品的科幻组评议正文。"],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("review-track-fallback");
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]?.submissionId).toBeNull();
+    expect(result.manifest.reviews?.[0]?.trackId).toBe("legacy-4-scifi");
+  });
+
+  it("marks the top quarter of each event-track review bucket as long", async () => {
+    const bodies = [
+      "这是一条很短的评议。",
+      "稍长一些的评议二。",
+      "这是第三条评议，长度介于两者之间。",
+      "这是本场最长的一条评议正文，应当进入前四分之一并被标记为长评议。",
+    ];
+    for (const index of bodies.keys()) {
+      await put(
+        `4.第四届破晓/长篇测试${index + 1}.docx`,
+        minimalDocxTitled(`长篇测试${index + 1}`, `独立正文${index + 1}。`.repeat(20)),
+      );
+    }
+    await put(
+      "4.第四届破晓/长篇评议.xlsx",
+      await buildXlsxFixture(
+        [["作品", "评议人1"], ...bodies.map((body, index) => [`《长篇测试${index + 1}》`, body])],
+        "评议",
+      ),
+    );
+
+    const result = await build("long-review-quarter");
+    expect(result.manifest.reviews).toHaveLength(4);
+    expect(result.manifest.reviews?.filter((review) => review.isLongReview === 1)).toHaveLength(1);
+    expect(
+      result.manifest.reviews?.find((review) => review.isLongReview === 1)?.bodyMarkdown,
+    ).toContain("最长");
+  });
+
+  it("uses each review sheet track before the source folder track", async () => {
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/科幻作品.docx",
+      minimalDocxTitled(
+        "科幻作品",
+        "这是科幻组作品的独立正文内容，用于验证跨轨评议映射。".repeat(10),
+      ),
+    );
+    await put(
+      "6.第六届破晓/第六届破晓第一轮奇幻组/奇幻作品.docx",
+      minimalDocxTitled(
+        "奇幻作品",
+        "这是奇幻组作品的独立正文内容，用于验证跨轨评议映射。".repeat(10),
+      ),
+    );
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/第六届破晓第一轮评议表.xlsx",
+      await buildMultiSheetXlsxFixture({
+        科幻组: [
+          ["作品", "评委甲"],
+          ["《科幻作品》", "这是科幻组作品的真实评议正文，应该映射到科幻组投稿。"],
+        ],
+        奇幻组: [
+          ["作品", "评委甲"],
+          ["《奇幻作品》", "这是奇幻组作品的真实评议正文，应该映射到奇幻组投稿。"],
+        ],
+      }),
+    );
+
+    const result = await build("sheet-track-mapping");
+    const scifiWork = result.manifest.works.find((work) => work.title === "科幻作品");
+    const fantasyWork = result.manifest.works.find((work) => work.title === "奇幻作品");
+    const scifiReview = result.manifest.reviews?.find(
+      (review) => review.trackId === "legacy-6-scifi",
+    );
+    const fantasyReview = result.manifest.reviews?.find(
+      (review) => review.trackId === "legacy-6-fantasy",
+    );
+
+    expect(scifiReview?.submissionId).toBe(
+      result.manifest.submissions.find((submission) => submission.workId === scifiWork?.id)?.id,
+    );
+    expect(fantasyReview?.submissionId).toBe(
+      result.manifest.submissions.find((submission) => submission.workId === fantasyWork?.id)?.id,
+    );
+    expect(result.manifest.unresolvedReviews).toHaveLength(0);
+  });
+
+  it("keeps original-author reviews as free-signature reviews", async () => {
+    await put(
+      "7.第七届破晓/2024冬活改写后稿/改编甲.docx",
+      minimalDocxTitled(
+        "改编甲",
+        "这是改编作品的独立正文内容，用于验证原作者自由署名评议。".repeat(10),
+      ),
+    );
+    await put(
+      "7.第七届破晓/2024冬活改写后稿/2024写作组冬日活动表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["编号", "改写后文章", "原文章", "原作者评议", "评委甲"],
+          [
+            "1",
+            "《改编甲》",
+            "《原作甲》",
+            "这是原作者对改编作品的评议正文，应该保持自由署名评议。",
+            "这是评委对改编作品的真实评议正文，应该保持为评委评议。",
+          ],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("author-free-signature");
+    expect(result.manifest.reviews).toHaveLength(2);
+    const authorReview = result.manifest.reviews?.find(
+      (review) => review.judgeDisplayName === "原作者评议",
+    );
+    expect(authorReview?.judgeId).toBeNull();
+    expect(authorReview?.submissionId).not.toBeNull();
+    expect(result.manifest.reviewPostscripts).toHaveLength(0);
+    expect(
+      result.manifest.eventJudges?.some((judge) => judge.judgePersonaAlias === "原作者评议"),
+    ).toBe(false);
+  });
+
+  it("routes only explicit author replies to work-author postscripts", async () => {
+    await put(
+      "7.第七届破晓/2024冬活改写后稿/改编甲.docx",
+      minimalDocxTitled(
+        "改编甲",
+        "这是改编作品的独立正文内容，用于验证原作者明确回复附言。".repeat(10),
+      ),
+    );
+    await put(
+      "7.第七届破晓/2024冬活改写后稿/2024写作组冬日活动表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["编号", "改写后文章", "原文章", "原作者回复", "评委甲"],
+          [
+            "1",
+            "《改编甲》",
+            "《原作甲》",
+            "这是原作者对改编作品的明确回复正文，应该落为作者附言。",
+            "这是评委对改编作品的真实评议正文，应该保持为评议。",
+          ],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("author-reply-postscript");
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]?.judgeDisplayName).not.toBe("原作者回复");
+    expect(result.manifest.reviewPostscripts).toHaveLength(1);
+    expect(result.manifest.reviewPostscripts?.[0]).toEqual(
+      expect.objectContaining({
+        reviewId: result.manifest.reviews?.[0]?.id,
+        displayAlias: "原作者回复",
+        isWorkAuthor: 1,
+        contentText: expect.stringContaining("原作者对改编作品的明确回复"),
+      }),
+    );
+  });
+
+  it("keeps only substantive unmatched reviews with an auditable body hash", async () => {
+    await put(
+      "4.第四届破晓/已知作品.docx",
+      minimalDocxTitled(
+        "已知作品",
+        "这是已知作品的独立正文内容，用于验证评议噪声过滤。".repeat(10),
+      ),
+    );
+    await put(
+      "4.第四届破晓/评议.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "评议人1"],
+          ["《未命名稿件》", "这是一条足够长的未命名稿件说明，不应该进入评议或未匹配审计。"],
+          ["《不存在》", "这是一条真实但无法匹配的评议正文，应该保留在 unresolved 审计中。"],
+          ["《已知作品》", "说明：这是一条足够长的说明文字，不应该成为评议正文。"],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("unresolved-audit");
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]?.submissionId).toBeNull();
+    expect(result.manifest.unresolvedReviews).toHaveLength(1);
+    expect(result.manifest.unresolvedReviews?.[0]).toEqual(
+      expect.objectContaining({
+        workTitle: "不存在",
+        reason: "unmatched_title",
+        candidateCount: 0,
+        bodySha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+        bodyExcerpt: expect.stringContaining("真实但无法匹配"),
+        detail: expect.stringContaining("event_exact=0"),
+      }),
+    );
   });
 });

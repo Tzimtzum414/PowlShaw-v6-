@@ -7,7 +7,7 @@
  * review event into talk: the reveal stays a human decision.
  */
 import { cacheTag, type CacheTag } from "@powlshaw/contracts";
-import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count";
+import { extractVisibleText } from "../reviews/queries.ts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";

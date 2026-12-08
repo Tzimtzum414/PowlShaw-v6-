@@ -38,7 +38,7 @@ export async function convertSource(input: ConvertSourceInput): Promise<SourceCo
     case "txt":
       return { kind: "work", document: convertTxt(input.buffer, common) };
     case "pdf":
-      return { kind: "work", document: convertPdf(input.buffer, common) };
+      return { kind: "work", document: await convertPdf(input.buffer, common) };
     case "xlsx":
       return {
         kind: "sheet",

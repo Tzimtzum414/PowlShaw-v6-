@@ -336,8 +336,8 @@ describe("P3 hardening — WXR redaction and PDF text", () => {
     expect(result.salonPosts).toHaveLength(1);
   });
 
-  it("keeps PDF text as the FTS source while rendering no HTML body", () => {
-    const document = convertPdf(
+  it("keeps PDF text as the FTS source while rendering no HTML body", async () => {
+    const document = await convertPdf(
       new Uint8Array([1, 2, 3]),
       {
         sourceId: "2.第二届破晓/Amplification.pdf",
