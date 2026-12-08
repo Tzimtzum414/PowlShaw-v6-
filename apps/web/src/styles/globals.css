@@ -43,6 +43,20 @@ body {
   color: var(--ink-primary);
 }
 
+select {
+  line-height: normal;
+  vertical-align: middle;
+}
+
+.ps-hide-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ps-hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 ::selection {
   background-color: var(--sel-bg);
   color: inherit;
@@ -950,15 +964,8 @@ dialog.ps-paper-drawer[open] {
   }
   .ps-pierced-rule-2px {
     height: 2px;
-    background: linear-gradient(
-      to left,
-      var(--ink-primary) 0,
-      var(--ink-primary) max(0px, calc(var(--spire-x-right) - 24px)),
-      transparent max(0px, calc(var(--spire-x-right) - 24px)),
-      transparent calc(var(--spire-x-right) + 24px),
-      var(--ink-primary) calc(var(--spire-x-right) + 24px),
-      var(--ink-primary) 100%
-    );
+    width: calc(100% - var(--track-mr));
+    background-color: var(--ink-primary);
   }
 }
 

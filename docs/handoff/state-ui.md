@@ -228,3 +228,24 @@ Status: approved (2026-12-09)
 2. **章节尾花 5 款定稿落地（`<Fleuron />`）**：
    - `apps/web/src/components/primitives/Fleuron.tsx` 与 `primitives/index.ts` 正式上线 Round 2 定稿 5 款带对称延伸细线的章节尾花（`cjk-rings` 东亚古典三连零 `〇〇〇`、`feather` 破晓白鸟孤羽、`twig` 东亚折枝新芽、`eclipse-phases` 日蚀三阶微相、`arch-portal` 微雕石拱门印），响应式宽 `180px`（mobile）/ `220px`（`>= 640px`）自适应书籍栏宽并继承 `--ink-muted` 昼夜变色；正面下线旧款 `floral`/`asterism` SVG 源码（内部仅保留对只读 `@powlshaw/contracts` `FLEURON_STYLES` 枚举 `"ivy" | "asterism" | "triple_zero"` 与 `"floral"` 的安全回退映射）；`/specimen` 与 `SpecimenBookReader` 同步展示全部 5 款。
    - **契约同步备忘**：`packages/contracts/src/dto/views.ts` 内的 `FLEURON_STYLES` 目前仍为只读契约旧三枚枚举，后续随主仓契约窗口同步扩充或切换至上述 5 键即可。
+
+---
+
+### 【P6 + 全站视觉重构与色彩治理（Wave 3 & Wave 4）】 — **DONE（2026-12-09）**
+
+1. **Wave 3：讨论室 P6 全套界面、实验室静态总厅 `/lab`、退役 `/specimen*` 与清零 CSP 悬空路由**：
+   - 接入主仓 `main`（`3f1772e`，含 P6 后端、R2 鉴权加固、每请求 CSP Nonce 与洁净 `v6-clean.db`）；
+   - 新建公共讨论室 4 路由 + 服务端胶水 + 写 Actions（全部直调 `getSessionActor()`）：`/salon`（5+7 纯白青瓷双舱，`1px dashed` 青瓷顶眉 `◇ NOTES` + `2px solid` 青瓷顶梁 `THREADS`，零绿底铺色）、`/salon/notes`（9+3 无标题轻动态流 + 月度刻度轨 + 单层短评）、`/salon/threads`（智能视图下划线筛选 + 排序 + 发起长谈）、`/salon/threads/[id]`（`max-w-[680px]` 居中书页、`#01/#02` 楼号、`只看楼主`、划词引用、30 分钟修订/删除、单篇朱砂作品微匣、`>= 3` 篇一键入订书机）；
+   - 新建 `/lab` 纯静态 7 项不可点击编目总厅（消费 `getLabHallViewCached()`，0 DB、0 `<a>` 链接、0 `/lab/*` 子路由，100% 通过 `flash-p6-d73-static-audit` 18/18）；
+   - 按用户审批 A4 退役 `/specimen`、`/_specimen`、`/%5Fspecimen`、`/specimen/wheel/[edition]`、`/specimen-book` 生产路由及 `SpecimenInteractiveLab` / `SpecimenBookReader` / `SPECIMEN_COPY`；为 `/login`、`/register`、`/reset-password` 补齐 `await connection()` + `export const instant = false`，彻底清空 `PENDING_UI_HANDOFF` 悬空清单。
+2. **Wave 4：全站色彩调和、三阶暗色表面阶梯、五色区动态联动与重点页面重构**：
+   - `tokens.css`：统一 `--brand-accent` 至朱砂红系（日 `#B2342C` / 夜 `#CC6258`），重塑 `--bg-panel` 昼夜三阶表面阶梯（暗色 `#141311 → #1C1A18 → #22201D`），提高 `--bg-header-frost` 至 `96%` 消除东京塔透色晕染；
+   - `EditorialZoneScope.tsx` + `(editorial)/layout.tsx` + `EditorialHeader.tsx`：激活 `resolveZoneForPathname` 挂载五色区 `data-zone`（顶栏活动下划线随讨论室青瓷 / 空房间墨银 / 核心朱砂自动变色），抽取共享 `useAuthCookie` 与 `downloadBlob`；
+   - `PaperSchemePopover.tsx`：升级为 2×2 具象中文纸名（宣白月晕 / 冷素瓷白 / 破晓玉白 / 极白画廊）与双层色块预览；
+   - `HomeEditorialExperience.tsx` + `globals.css`：东京塔贴顶 `top-0` 不侵入顶栏、去除刺穿塔身的横线、十年合轴编年表与公告放宽至全幅、收紧移动端首屏空白；
+   - `EventVolumeClient.tsx` + `EditionStrip.tsx` + `reviews/page.tsx` + `SilkLayer.tsx`：接入特活六色 `data-event-accent`、将行尾 `评议 ↗` 退红至 `--ink-secondary`、统一页眉按钮文法、隐藏移动端 `EditionStrip` 原生灰滚动条、去除 `/reviews` 重复届次与重复重评标、加固 `SilkLayer` `MutationObserver` + 稳定 `trailsKey`；
+   - `BookShellFrame.tsx` + `WorkReadingClient.tsx`：移除冗余 5 链副导航栏收归单层 34px 眉栏、将 `<Colophon />` 移出书页为全幅页脚、清理硬编码文案至 `P6_UI_COPY`；
+   - `EmptyRoomClient.tsx` + `SearchDirectoryClient.tsx` + `ReadingHallClient.tsx`：空房间收为单主钮 `ArictiaButton` 彻底消除十字准星撞车、回收银灰区泄漏红调并加入克制空画布引导语；修复检索 `<select>` 垂直居中；修正共读总厅期号排序。
+3. **生产实机终验（`next start` @ `http://127.0.0.1:3022`，隔离副本 `v6-clean.db` 694 作品 / 3,549 评议）**：
+   - 核对 `BROWSER_HOST_FACTS` 与 9 份实机截屏：**全站 0 控制台报错、0 Pageerror、0 CSP 违规、0 水合错误**，11/11 核验项全绿；
+   - `node apps/web/scripts/verify-tokens-contrast.mjs`：**520/520 对比度检查 0 违例**（358 源码文件 / 4 素纸 / 5 色区）；`pnpm build` 退出码 `0`。

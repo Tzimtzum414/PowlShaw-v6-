@@ -14,7 +14,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
@@ -27,11 +26,11 @@ import {
   type WorkReadingViewDto,
   type WorkTypographyConfigDto,
 } from "@powlshaw/contracts";
-import { formatSiteCopy, P2_UI_COPY, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
-import { Colophon } from "@/components/editorial/Colophon";
+import { formatSiteCopy, P2_UI_COPY, P5_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { Fleuron, Icon, MarginBubbleDrop, PaperButton, PaperDrawer } from "@/components/primitives";
 import { BubbleNotesDrawer } from "@/components/reading/BubbleNotesDrawer";
 import { SelectionFloatBar } from "@/components/reading/SelectionFloatBar";
+import { useAuthCookie } from "@/lib/ui/auth-cookie";
 import { useRegisterBookShellOverrides } from "@/lib/ui/book-shell-context";
 import {
   applyBubbleQuoteHighlights,
@@ -64,21 +63,6 @@ const MEASURE_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["measureWidth"], 
   wide_44: "min(100%, 44em)",
 };
 
-function subscribeAuthCookie(onStoreChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  window.addEventListener("focus", onStoreChange);
-  window.addEventListener("ps-auth-change", onStoreChange);
-  return () => {
-    window.removeEventListener("focus", onStoreChange);
-    window.removeEventListener("ps-auth-change", onStoreChange);
-  };
-}
-
-function readLoggedInCookieClient(): boolean {
-  if (typeof document === "undefined") return false;
-  return /(?:^|;\s*)ps_logged_in=1(?:;|$)/.test(document.cookie);
-}
-
 export interface WorkReadingClientProps {
   view: WorkReadingViewDto;
 }
@@ -86,13 +70,10 @@ export interface WorkReadingClientProps {
 export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
   const workCopy = SITE_COPY.pages.work;
   const p2Work = P2_UI_COPY.work;
+  const p6Work = P6_UI_COPY.work;
   const readerBar = SITE_COPY.chrome.readerBar;
 
-  const isLoggedIn = useSyncExternalStore(
-    subscribeAuthCookie,
-    readLoggedInCookieClient,
-    () => false,
-  );
+  const isLoggedIn = useAuthCookie();
   const { effectiveStandardPaper, globalStandardPaper } = useReaderPrefs(view.work.slug);
 
   const [viewerState, setViewerState] = useState<PrivateWorkViewerStateDto | null>(null);
@@ -435,9 +416,13 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
                 <button
                   type="button"
                   onClick={() => setGlobalStandardPaper(!globalStandardPaper)}
-                  className="min-h-[36px] cursor-pointer border-0 bg-transparent px-1 text-[var(--ink-muted)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+                  className="min-h-[36px] cursor-pointer border-0 bg-transparent px-1 text-[var(--ink-muted)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
                 >
-                  [ {globalStandardPaper ? "取消全站标准纸本" : p2Work.standardPaperScopeGlobal} ]
+                  [{" "}
+                  {globalStandardPaper
+                    ? p6Work.cancelGlobalStandardPaper
+                    : p2Work.standardPaperScopeGlobal}{" "}
+                  ]
                 </button>
               </>
             )}
@@ -608,7 +593,9 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
               .map((au) => (
                 <div key={au.slug} className="mb-3 last:mb-0">
                   <p className="m-0 mb-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                    作者附言 · {au.displayName}
+                    {formatSiteCopy(p6Work.authorPostscriptPrefixTemplate, {
+                      name: au.displayName,
+                    })}
                   </p>
                   <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.92rem] leading-[1.8] whitespace-pre-wrap text-[var(--ink-secondary)]">
                     {au.postscriptMarkdown}
@@ -677,11 +664,6 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
         />
       </div>
 
-      {/* End-of-Book Colophon */}
-      <div className="mt-[var(--spacing-2)]">
-        <Colophon />
-      </div>
-
       {/* Track 1 Single-Work Margin Bubble Droplets, Selection Bar & Overlay Drawer (Logged-in ONLY, Default OFF) */}
       {isLoggedIn &&
         workBubblesEnabled &&
@@ -691,9 +673,12 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
               key={entry.paragraphIndex}
               count={entry.count}
               active={workNotesOpen && focusedBubbleParagraph === entry.paragraphIndex}
-              ariaLabel={`${formatSiteCopy(P5_UI_COPY.reading.quoteParagraphLabelTemplate, {
-                paragraph: entry.paragraphIndex + 1,
-              })} · ${entry.count} 枚气泡`}
+              ariaLabel={formatSiteCopy(p6Work.bubbleCountLabelTemplate, {
+                paragraph: formatSiteCopy(P5_UI_COPY.reading.quoteParagraphLabelTemplate, {
+                  paragraph: entry.paragraphIndex + 1,
+                }),
+                count: entry.count,
+              })}
               onClick={() => {
                 setFocusedBubbleParagraph(entry.paragraphIndex);
                 setWorkComposeMode("quote");

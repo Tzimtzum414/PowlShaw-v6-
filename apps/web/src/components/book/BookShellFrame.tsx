@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { Colophon } from "@/components/editorial/Colophon";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
 import { Icon } from "@/components/primitives/Icon";
@@ -36,7 +37,7 @@ export interface BookShellFrameProps {
 
 /**
  * V6 `(book)` Immersive Inner-Book Shell (`00 §4.2`, `02 §2.1–2.2`, `07 §3.3`, `D74`):
- * - Strictly scoped to `/works/[slug]*` and `/reading/[slug]/[chapter]` (plus `/specimen-book` verification route).
+ * - Strictly scoped to `/works/[slug]*` and `/reading/[slug]/[chapter]`.
  * - Shares active four-paper `--bg-page` ground and elevated `--bg-sheet` pure-white single-column golden folio
  *   (`--measure-book: min(100%, clamp(32em, 40em, 720px))`) with zero V5 3-column squeeze or dark washi tint.
  * - Uses `position: sticky` + `transform: translateY(-100%)` compositor collapse driven by `data-header-collapsed`
@@ -236,12 +237,19 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
           </div>
         </div>
 
-        {/* Desktop & Tablet >= 640px Pointer-Split Reading Eyebrow + 58px Main Bar */}
+        {/* Desktop & Tablet >= 640px Single-Layer Solid Opaque `.ps-system-ui` Reading Eyebrow (`z-[102]`) */}
         <div className="hidden sm:block">
-          {/* 34px (fine) / 44px (coarse) Solid Opaque `.ps-system-ui` Reading Eyebrow (`z-[102]`) */}
           <div className="ps-system-ui relative z-[102] border-b border-[var(--ws-accent)]">
             <div className="mx-auto flex h-[var(--reader-eyebrow-h)] max-w-[1200px] items-center justify-between gap-3 px-6 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
               <div className="flex min-w-0 items-center gap-3">
+                <Link
+                  href="/home"
+                  aria-label={nav.brandHomeAriaLabel}
+                  className="ps-syzygy-trigger inline-flex min-h-[34px] shrink-0 items-center gap-1.5 text-[var(--ink-primary)] no-underline [@media(pointer:coarse)]:min-h-[44px]"
+                >
+                  <BrandMark size={16} />
+                </Link>
+                <span aria-hidden="true" className="h-3 w-px bg-[var(--border-hair)]" />
                 <Link
                   href={backHref}
                   className="inline-flex min-h-[34px] shrink-0 items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
@@ -356,55 +364,6 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
               </div>
             </div>
           </div>
-
-          {/* 58px Main Bar (`z-[101]`): slides behind the 34px eyebrow on desktop fine scroll */}
-          <div className="ps-book-main-bar relative z-[101] border-b border-[var(--border-hair)] bg-[var(--bg-header-frost)] backdrop-blur-[10px]">
-            <div className="mx-auto flex h-[var(--header-main-h)] max-w-[1200px] items-center justify-between px-6">
-              <Link
-                href="/home"
-                aria-label={nav.brandHomeAriaLabel}
-                className="ps-syzygy-trigger inline-flex min-h-[44px] items-center gap-2 text-[var(--ink-primary)] no-underline"
-              >
-                <BrandMark size={28} showWordmark />
-              </Link>
-
-              <nav
-                aria-label={nav.mobileDrawerTitle}
-                className="flex items-center gap-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]"
-              >
-                <Link
-                  href="/powlshaw"
-                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  {nav.powlshaw}
-                </Link>
-                <Link
-                  href="/reviews"
-                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  {nav.reviews}
-                </Link>
-                <Link
-                  href="/reading"
-                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  {nav.reading}
-                </Link>
-                <Link
-                  href="/search"
-                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  {nav.search}
-                </Link>
-                <Link
-                  href="/desk"
-                  className="inline-flex min-h-[44px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  {topbar.accountMenuUpload}
-                </Link>
-              </nav>
-            </div>
-          </div>
         </div>
       </header>
 
@@ -417,6 +376,8 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
           <div className="mx-auto w-full max-w-[var(--measure-book)]">{children}</div>
         </article>
       </main>
+
+      <Colophon />
 
       {/* Mobile & Coarse-Pointer Persistent Bottom-Edge Escape Badge when Header Collapses */}
       <div

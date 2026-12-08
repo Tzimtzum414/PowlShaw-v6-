@@ -27,7 +27,7 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
             className="ps-work-row group relative flex min-h-[54px] flex-col justify-between gap-2 px-3 py-3 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:flex-row sm:items-baseline sm:gap-4"
           >
             <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
-              {item.displayCode ? (
+              {item.displayCode && !item.eventTitle.startsWith("第") ? (
                 <span className="shrink-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
                   {item.displayCode}
                 </span>
@@ -37,7 +37,7 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
               </span>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-baseline gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+            <div className="flex shrink-0 flex-wrap items-baseline gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
               <span>
                 {formatSiteCopy(P4_UI_COPY.reviews.overviewMetaTemplate, {
                   works: item.workCount,
@@ -45,11 +45,6 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
                   longCount: item.longReviewCount,
                 })}
               </span>
-              {item.longReviewCount > 0 ? (
-                <span className="text-[var(--accent-vermilion-ink)]">
-                  {P4_UI_COPY.reviews.overviewLongBadge}
-                </span>
-              ) : null}
             </div>
           </Link>
         </li>

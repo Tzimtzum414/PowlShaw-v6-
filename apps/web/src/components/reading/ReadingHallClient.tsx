@@ -46,6 +46,13 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
   const [enrolledMap, setEnrolledMap] = useState(privateContext.enrolledBySlug);
   const [enrollBook, setEnrollBook] = useState<PublicReadingBookListItemDto | null>(null);
 
+  const chronologicalOrder = [...books].sort((a, b) =>
+    a.createdDateLabel.localeCompare(b.createdDateLabel),
+  );
+  const issueNumberBySlug = new Map(
+    chronologicalOrder.map((book, index) => [book.slug, index + 1]),
+  );
+
   const featured =
     books.find((book) => book.status === "active") ??
     books.find((book) => book.status === "recruiting") ??
@@ -84,7 +91,7 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
               <div className="flex flex-wrap items-center gap-3">
                 <span className="font-[family-name:var(--font-mono)] text-[12px] tracking-[0.1em] text-[var(--accent-vermilion-ink)] tabular-nums">
                   {formatSiteCopy(p5.issueNumberTemplate, {
-                    num: String(books.length).padStart(2, "0"),
+                    num: String(issueNumberBySlug.get(featured.slug) ?? 1).padStart(2, "0"),
                   })}
                 </span>
                 <Stamp>{statusLabel(featured.status)}</Stamp>
@@ -205,9 +212,9 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
             <section aria-label={p5.catalogEyebrow} className="flex flex-col">
               <SectionRule eyebrow={p5.catalogEyebrow} spacingTop="none" />
               <ol className="m-0 list-none divide-y divide-[var(--border-hair)] border-b border-[var(--border-hair)] bg-[var(--bg-sheet)] p-0">
-                {otherBooks.map((book, idx) => {
+                {otherBooks.map((book) => {
                   const enrollment = enrolledMap[book.slug] ?? null;
-                  const issueNum = Math.max(1, books.length - idx - 1);
+                  const issueNum = issueNumberBySlug.get(book.slug) ?? 1;
                   return (
                     <li key={book.slug} className="ps-work-row relative px-5 py-4 sm:px-7">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-baseline sm:justify-between">

@@ -114,8 +114,8 @@ export function PaperSchemePopover({
   const sizeClass = compact
     ? "h-[44px] w-[44px]"
     : variant === "eyebrow"
-      ? "h-[28px] w-[28px] max-sm:h-[44px] max-sm:w-[44px]"
-      : "h-[34px] w-[34px] max-sm:h-[44px] max-sm:w-[44px]";
+      ? "h-[28px] w-[28px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px]"
+      : "h-[34px] w-[34px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px]";
 
   const iconSizeClass = variant === "eyebrow" ? "h-[15px] w-[15px]" : "h-[19px] w-[19px]";
 
@@ -159,9 +159,12 @@ export function PaperSchemePopover({
         data-anchored={supportsAnchor ? "true" : "false"}
         style={popoverStyle}
         aria-label={prologue.paperSelectorTitle}
-        className="ps-paper-popover w-[228px] max-w-[calc(100vw-24px)]"
+        className="ps-paper-popover w-[276px] max-w-[calc(100vw-24px)]"
       >
-        <div className="grid grid-cols-4 gap-2">
+        <p className="m-0 mb-2.5 border-b border-[var(--border-hair)] pb-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--ink-muted)]">
+          {prologue.paperSelectorTitle}
+        </p>
+        <div className="grid grid-cols-2 gap-2">
           {V6_PAPERS.map((p) => {
             const active = paper === p.key;
             const groundHex = effectiveTheme === "dark" ? p.nightHex : p.dayHex;
@@ -175,61 +178,55 @@ export function PaperSchemePopover({
                 aria-label={p.label}
                 title={p.label}
                 onClick={() => applyPaperToDom(p.key, true)}
-                className={`group flex h-[44px] w-full cursor-pointer items-center justify-center border p-1 transition-colors duration-[140ms] ${
+                className={`group flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 border px-2 py-1.5 text-left transition-colors duration-[140ms] ${
                   active
-                    ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
-                    : "border-[var(--border-control)] bg-transparent hover:border-[var(--ink-primary)]"
+                    ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
+                    : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
-                <svg aria-hidden="true" viewBox="0 0 32 32" className="h-full w-full">
+                <svg aria-hidden="true" viewBox="0 0 28 28" className="h-[26px] w-[26px] shrink-0">
                   <rect
                     x="0.5"
                     y="0.5"
-                    width="31"
-                    height="31"
+                    width="27"
+                    height="27"
                     fill={groundHex}
                     stroke={strokeHex}
-                    strokeOpacity="0.35"
+                    strokeOpacity="0.45"
                     strokeWidth="1"
                   />
                   <rect
-                    x="5.5"
-                    y="5.5"
-                    width="21"
-                    height="21"
+                    x="5"
+                    y="5"
+                    width="18"
+                    height="18"
                     fill={sheetHex}
                     stroke={strokeHex}
-                    strokeOpacity="0.28"
+                    strokeOpacity="0.32"
                     strokeWidth="0.75"
                   />
                   <line
-                    x1="9"
-                    y1="12"
-                    x2="23"
-                    y2="12"
-                    stroke={strokeHex}
-                    strokeOpacity="0.55"
-                    strokeWidth="1.2"
-                  />
-                  <line
-                    x1="9"
-                    y1="16"
+                    x1="8"
+                    y1="11.5"
                     x2="20"
-                    y2="16"
+                    y2="11.5"
                     stroke={strokeHex}
-                    strokeOpacity="0.4"
-                    strokeWidth="1.2"
+                    strokeOpacity="0.6"
+                    strokeWidth="1.15"
                   />
                   <line
-                    x1="9"
-                    y1="20"
+                    x1="8"
+                    y1="15.5"
                     x2="17"
-                    y2="20"
+                    y2="15.5"
                     stroke={strokeHex}
-                    strokeOpacity="0.35"
-                    strokeWidth="1.2"
+                    strokeOpacity="0.42"
+                    strokeWidth="1.15"
                   />
                 </svg>
+                <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                  {p.label}
+                </span>
               </button>
             );
           })}

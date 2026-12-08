@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { SILK_LAYER_RESIZE_DEBOUNCE_MS } from "@powlshaw/contracts";
 
 export interface SilkTrail {
@@ -91,6 +91,15 @@ export function SilkLayer({
   const measureCountRef = useRef(0);
   const [measureCount, setMeasureCount] = useState(0);
 
+  const trailsKey = useMemo(
+    () => trails.map((t) => `${t.id}:${t.anchorIds.join(",")}`).join("|"),
+    [trails],
+  );
+  const trailsRef = useRef(trails);
+  useEffect(() => {
+    trailsRef.current = trails;
+  }, [trails]);
+
   const measureAll = useCallback(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -110,7 +119,7 @@ export function SilkLayer({
     }
 
     const nextSegments: ComputedSegment[] = [];
-    for (const trail of trails) {
+    for (const trail of trailsRef.current) {
       for (let i = 0; i < trail.anchorIds.length - 1; i += 1) {
         const fromId = trail.anchorIds[i];
         const toId = trail.anchorIds[i + 1];
@@ -133,40 +142,44 @@ export function SilkLayer({
     setAnchors(nextAnchors);
     setSegments(nextSegments);
     setMeasureCount(measureCountRef.current);
-  }, [anchorSelector, containerRef, trails]);
+  }, [anchorSelector, containerRef]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     let debounceTimer: number | null = null;
+    const scheduleMeasure = () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        measureAll();
+      }, SILK_LAYER_RESIZE_DEBOUNCE_MS);
+    };
+
     const rafId = window.requestAnimationFrame(() => {
       measureAll();
     });
 
-    const observer =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            if (debounceTimer !== null) {
-              window.clearTimeout(debounceTimer);
-            }
-            debounceTimer = window.setTimeout(() => {
-              debounceTimer = null;
-              measureAll();
-            }, SILK_LAYER_RESIZE_DEBOUNCE_MS);
-          })
-        : null;
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleMeasure) : null;
+    resizeObserver?.observe(container);
 
-    observer?.observe(container);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined" ? new MutationObserver(scheduleMeasure) : null;
+    mutationObserver?.observe(container, { childList: true, subtree: true });
 
     return () => {
       window.cancelAnimationFrame(rafId);
       if (debounceTimer !== null) {
         window.clearTimeout(debounceTimer);
       }
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
     };
-  }, [containerRef, measureAll]);
+  }, [containerRef, measureAll, trailsKey]);
 
   const hasActiveFilter = Boolean(activeTrailIds && activeTrailIds.size > 0);
   const idleSegments = hasActiveFilter

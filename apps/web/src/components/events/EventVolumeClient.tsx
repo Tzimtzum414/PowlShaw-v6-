@@ -72,6 +72,23 @@ function mainEditionRuleNote(
   return powlshawCopy.ruleGen10Plus;
 }
 
+const SPECIAL_EVENT_ACCENTS = [
+  "shiqing",
+  "canglv",
+  "tuorong",
+  "jiangzi",
+  "zheshi",
+  "tenghuang",
+] as const;
+
+function resolveSpecialEventAccent(slug: string): (typeof SPECIAL_EVENT_ACCENTS)[number] {
+  let hash = 0;
+  for (let i = 0; i < slug.length; i += 1) {
+    hash = (hash * 31 + slug.charCodeAt(i)) >>> 0;
+  }
+  return SPECIAL_EVENT_ACCENTS[hash % SPECIAL_EVENT_ACCENTS.length] ?? "shiqing";
+}
+
 function renderManifestoParagraphs(markdown: string): readonly string[] {
   return markdown
     .replace(/\r\n?/g, "\n")
@@ -130,8 +147,10 @@ export function EventVolumeClient({
     });
   };
 
+  const specialAccent = isMain ? undefined : resolveSpecialEventAccent(event.slug);
+
   return (
-    <div data-zone="core" className="flex flex-col gap-6">
+    <div data-zone="core" data-event-accent={specialAccent} className="flex flex-col gap-6">
       <RouteHeadingFocus targetId="event-volume-heading" />
 
       {/* `< 1024px` Independent Horizontal Scrollable EditionStrip (unmounts cleanly on desktop) */}
@@ -154,8 +173,12 @@ export function EventVolumeClient({
           />
         </div>
 
-        {/* Right 9 Cols Elevated Pure-White Continuous Anthology Sheet (`2px` vermilion top rule) */}
-        <article className="relative overflow-x-clip border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10 lg:col-span-9">
+        {/* Right 9 Cols Elevated Pure-White Continuous Anthology Sheet (`2px` vermilion or special-event palette top rule) */}
+        <article
+          className={`relative overflow-x-clip border border-[var(--border-hair)] border-t-2 bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10 lg:col-span-9 ${
+            isMain ? "border-t-[var(--accent-vermilion)]" : "border-t-[var(--ev-accent)]"
+          }`}
+        >
           {/* Subtle Controlled 5-Tone Inverted Tokyo Tower Plate (optional visual emblem) */}
           {event.emblemAssetKey ? (
             <TowerPlate
@@ -173,7 +196,11 @@ export function EventVolumeClient({
             }`.trim()}
           >
             <div className="mb-2 flex flex-wrap items-center gap-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-              <span className="tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
+              <span
+                className={`tracking-[0.14em] ${
+                  isMain ? "text-[var(--accent-vermilion-ink)]" : "text-[var(--ev-accent-ink)]"
+                }`}
+              >
                 {isMain ? powlshawCopy.eyebrow : eventsCopy.eyebrow}
               </span>
               <span aria-hidden="true" className="text-[var(--ink-muted)]">
@@ -245,8 +272,8 @@ export function EventVolumeClient({
               </div>
             ) : null}
 
-            {/* Primary & Secondary Volume Actions */}
-            <div className="mt-6 flex flex-wrap items-center gap-4">
+            {/* Primary & Secondary Volume Actions (1 primary ArictiaButton + quiet spine-underline actions) */}
+            <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
               {reviewsHref ? (
                 <ArictiaButton href={reviewsHref} leadingGlyph="✥">
                   {powlshawCopy.enterReviewsLink}
@@ -261,7 +288,7 @@ export function EventVolumeClient({
                 <button
                   type="button"
                   onClick={handleAddWholeVolume}
-                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-[140ms] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+                  className="ps-spine-action cursor-pointer border-0 bg-transparent"
                 >
                   <Icon name="bookmark" size={14} />
                   <span>
@@ -270,11 +297,11 @@ export function EventVolumeClient({
                 </button>
               ) : null}
 
-              <a
-                href="#askbox"
-                className="inline-flex min-h-[44px] items-center px-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.22em] hover:text-[var(--accent-vermilion-ink)] hover:underline"
-              >
-                {powlshawCopy.enterAskboxLink}
+              <a href="#askbox" className="ps-spine-action">
+                <span>{powlshawCopy.enterAskboxLink}</span>
+                <span aria-hidden="true" className="ps-spine-action__arrow">
+                  →
+                </span>
               </a>
             </div>
 
@@ -358,7 +385,7 @@ export function EventVolumeClient({
                               {entry.reviewsHref ? (
                                 <Link
                                   href={entry.reviewsHref}
-                                  className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] no-underline hover:underline"
+                                  className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:underline"
                                 >
                                   {p4Copy.workReviewLink}
                                 </Link>

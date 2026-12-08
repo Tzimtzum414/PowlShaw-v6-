@@ -16,6 +16,7 @@ import {
   useAppearanceState,
   V6_PAPERS,
 } from "@/lib/ui/appearance";
+import { useAuthCookie } from "@/lib/ui/auth-cookie";
 import { useClientPathname } from "@/lib/ui/client-pathname";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
@@ -40,26 +41,6 @@ interface PrimaryChannel {
 const emptySubscribe = () => () => {};
 const getIsAppleClient = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 const getIsAppleServer = () => false;
-
-function subscribeCookieState(onStoreChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const onFocus = () => onStoreChange();
-  window.addEventListener("focus", onFocus);
-  window.addEventListener("ps-auth-change", onFocus);
-  return () => {
-    window.removeEventListener("focus", onFocus);
-    window.removeEventListener("ps-auth-change", onFocus);
-  };
-}
-
-function getIsLoggedInClient(): boolean {
-  if (typeof document === "undefined") return false;
-  return /(?:^|;\s*)ps_logged_in=1(?:;|$)/.test(document.cookie);
-}
-
-function getIsLoggedInServer(): boolean {
-  return false;
-}
 
 /**
  * V6.0 Single-Layer 58px Sticky Translucent Masthead (`00 §4.2`, `02 §2.1`, `D70`, `D74`):
@@ -104,11 +85,7 @@ export function EditorialHeader({
   };
 
   const isApple = useSyncExternalStore(emptySubscribe, getIsAppleClient, getIsAppleServer);
-  const isLoggedIn = useSyncExternalStore(
-    subscribeCookieState,
-    getIsLoggedInClient,
-    getIsLoggedInServer,
-  );
+  const isLoggedIn = useAuthCookie();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -307,8 +284,8 @@ export function EditorialHeader({
                       onFocus={hasSub ? () => setOpenSubmenuKey(ch.key) : undefined}
                       className={`py-1 whitespace-nowrap no-underline transition-colors duration-[140ms] ${
                         isActive
-                          ? "border-b-2 border-[var(--accent-vermilion)] text-[var(--ink-primary)]"
-                          : "border-b-2 border-transparent text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion-ink)]"
+                          ? "border-b-2 border-[var(--zone-accent)] text-[var(--ink-primary)]"
+                          : "border-b-2 border-transparent text-[var(--ink-secondary)] hover:text-[var(--zone-accent-ink)]"
                       }`}
                     >
                       {ch.label}
@@ -329,7 +306,7 @@ export function EditorialHeader({
                               key={`${ch.key}-${sub.label}`}
                               href={sub.href}
                               onClick={() => setOpenSubmenuKey(null)}
-                              className="flex min-h-[34px] items-center px-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                              className="flex min-h-[34px] items-center px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                             >
                               {sub.label}
                             </Link>
@@ -358,19 +335,19 @@ export function EditorialHeader({
           </div>
 
           {/* Right Fixed Order: Frameless Icon Group (Search · Paper · Day/Night) | Inbox (logged-in) · AccountID▾ / Login · Drawer */}
-          <div className="flex shrink-0 items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
             <div className="flex items-center gap-0.5 sm:gap-1">
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
                 aria-label={searchTriggerLabel}
                 title={searchTriggerLabel}
-                className="ps-icon-action h-[34px] min-w-[34px] gap-1.5 px-1.5 max-sm:h-[44px] max-sm:min-w-[44px]"
+                className="ps-icon-action h-[34px] min-w-[34px] gap-1.5 px-1.5 [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
               >
                 <Icon name="search" size={18} />
                 <kbd
                   lang="en"
-                  className="hidden border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] leading-none text-[var(--ink-muted)] xl:inline-block"
+                  className="hidden border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px] leading-none text-[var(--ink-muted)] xl:inline-block"
                 >
                   {searchShortcut}
                 </kbd>
