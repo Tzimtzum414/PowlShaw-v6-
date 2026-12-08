@@ -2,11 +2,13 @@
 
 import { useMemo, useState } from "react";
 import {
-  FLEURON_STYLES,
+  ACTIVE_FLEURON_STYLES,
   INDENT_MODES,
+  normalizeFleuronStyle,
   SELF_HOSTED_FONTS,
   WORK_CUSTOM_CSS_MAX_BYTES,
   WORK_SKIN_GROUPS,
+  type ActiveFleuronStyle,
   type CssSandboxWarningDto,
   type PublicWorkBgmDto,
   type PublicWorkSidenoteDto,
@@ -451,29 +453,39 @@ export function StudioSkinDrawer({
 
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className="mb-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)]">
-                {studioCopy.typographyFleuron}
+                {editorCopy.fleuronLabel}
               </legend>
-              {FLEURON_STYLES.map((style) => {
-                const active = typography.fleuronStyle === style;
-                return (
-                  <button
-                    key={style}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onTypographyChange({ ...typography, fleuronStyle: style })}
-                    className={`flex min-h-[48px] cursor-pointer flex-col items-center gap-1.5 border p-3 transition-colors duration-[120ms] ${
-                      active
-                        ? "border-[var(--ink-primary)] bg-[var(--bg-whisper)]"
-                        : "border-[var(--border-hair)] bg-transparent hover:border-[var(--border-control)]"
-                    }`}
-                  >
-                    <Fleuron variant={style} />
-                    <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                      {studioCopy.fleuronLabels[style]}
-                    </span>
-                  </button>
-                );
-              })}
+              {(() => {
+                const fleuronLabels: Readonly<Record<ActiveFleuronStyle, string>> = {
+                  cjk_rings: editorCopy.fleuronCjkRings,
+                  feather: editorCopy.fleuronFeather,
+                  twig: editorCopy.fleuronTwig,
+                  eclipse_phases: editorCopy.fleuronEclipsePhases,
+                  arch_portal: editorCopy.fleuronArchPortal,
+                };
+                const selectedFleuron = normalizeFleuronStyle(typography.fleuronStyle);
+                return ACTIVE_FLEURON_STYLES.map((style) => {
+                  const active = selectedFleuron === style;
+                  return (
+                    <button
+                      key={style}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onTypographyChange({ ...typography, fleuronStyle: style })}
+                      className={`flex min-h-[48px] cursor-pointer flex-col items-center gap-1.5 border p-3 transition-colors duration-[120ms] ${
+                        active
+                          ? "border-[var(--ink-primary)] bg-[var(--bg-whisper)]"
+                          : "border-[var(--border-hair)] bg-transparent hover:border-[var(--border-control)]"
+                      }`}
+                    >
+                      <Fleuron variant={style} />
+                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                        {fleuronLabels[style]}
+                      </span>
+                    </button>
+                  );
+                });
+              })()}
             </fieldset>
           </div>
         ) : null}

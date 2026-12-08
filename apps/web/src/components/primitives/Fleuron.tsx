@@ -1,3 +1,9 @@
+import {
+  normalizeFleuronStyle,
+  type ActiveFleuronStyle,
+  type FleuronStyleCompatInput,
+} from "@powlshaw/contracts";
+
 export const FLEURON_VARIANTS = [
   "cjk-rings",
   "feather",
@@ -10,7 +16,7 @@ export type FleuronVariant = (typeof FLEURON_VARIANTS)[number];
 export type LegacyFleuronVariant = "floral" | "asterism" | "ivy" | "triple_zero";
 
 export interface FleuronProps {
-  variant?: FleuronVariant | LegacyFleuronVariant | undefined;
+  variant?: FleuronStyleCompatInput | undefined;
   className?: string | undefined;
 }
 
@@ -22,20 +28,16 @@ export const FLEURON_VARIANT_LABELS: Record<FleuronVariant, string> = {
   "arch-portal": "微雕石拱门印",
 };
 
-function resolveFleuronVariant(
-  variant: FleuronVariant | LegacyFleuronVariant = "cjk-rings",
-): FleuronVariant {
-  switch (variant) {
-    case "triple_zero":
-      return "cjk-rings";
-    case "floral":
-    case "ivy":
-      return "twig";
-    case "asterism":
-      return "eclipse-phases";
-    default:
-      return variant;
-  }
+const ACTIVE_TO_VARIANT: Readonly<Record<ActiveFleuronStyle, FleuronVariant>> = {
+  cjk_rings: "cjk-rings",
+  feather: "feather",
+  twig: "twig",
+  eclipse_phases: "eclipse-phases",
+  arch_portal: "arch-portal",
+};
+
+function resolveFleuronVariant(variant: FleuronStyleCompatInput = "cjk_rings"): FleuronVariant {
+  return ACTIVE_TO_VARIANT[normalizeFleuronStyle(variant)];
 }
 
 function FleuronHairlines({
