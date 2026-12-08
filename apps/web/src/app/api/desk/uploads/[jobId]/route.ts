@@ -1,5 +1,5 @@
-import { NextResponse } from "next/server";
 import { getDatabase } from "../../../../../server/db";
+import { privateJson } from "../../../../../server/http/private-response";
 import { resolveActor } from "../../../../../server/auth/session";
 
 export async function GET(
@@ -9,16 +9,16 @@ export async function GET(
   const { jobId } = await context.params;
   const handle = await getDatabase();
   const actor = await resolveActor(handle.client, request);
-  if (!actor) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (!actor) return privateJson({ error: "unauthorized" }, 401);
 
   const result = await handle.client.execute({
     sql: "SELECT * FROM upload_jobs WHERE id = ? LIMIT 1",
     args: [jobId],
   });
   const row = result.rows[0];
-  if (!row) return NextResponse.json({ error: "not_found" }, { status: 404 });
+  if (!row) return privateJson({ error: "not_found" }, 404);
   if (String(row["uploader_user_id"] ?? "") !== actor.id && actor.role !== "admin") {
-    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    return privateJson({ error: "forbidden" }, 403);
   }
   let payload: unknown = null;
   if (typeof row["result_json"] === "string") {
@@ -28,11 +28,19 @@ export async function GET(
       payload = null;
     }
   }
-  return NextResponse.json({
+  let progress: unknown = null;
+  if (typeof row["progress_json"] === "string") {
+    try {
+      progress = JSON.parse(row["progress_json"] as string);
+    } catch {
+      progress = null;
+    }
+  }
+  return privateJson({
     jobId,
     status: row["status"],
     attemptCount: Number(row["attempt_count"]),
-    progress: row["progress_json"] === null ? null : JSON.parse(String(row["progress_json"])),
+    progress,
     result: payload,
     error: row["error_message"],
     expiresAt: row["expires_at"],

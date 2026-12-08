@@ -237,19 +237,23 @@ async function gateWorks(
 async function gateReading(
   client: LibsqlClient,
   pathname: string,
+  search: string,
   actor: ProxyActor | null,
 ): Promise<ProxyDecision | null> {
   if (!matchesPrefix(pathname, "/reading")) return null;
   const segments = segmentsOf(pathname);
   const slug = segments[1];
+  // V6 `00-master §4.3`: `/reading` hall & `/reading/[slug]` overview (book metadata +
+  // public essays) are public-readable; private progress matrix isolates inside Suspense.
   if (!slug) {
-    if (!actor) return forbidden("reading_index_guest");
     return pass(actor, "reading_index");
   }
-  if (!actor) return forbidden("reading_guest");
 
   const chapterSegment = segments[2];
   if (chapterSegment === undefined || chapterSegment === "essays") {
+    if (chapterSegment === "essays" && segments[3] === "new" && !actor) {
+      return loginRedirect(pathname, search, false);
+    }
     const overview = await client.execute({
       sql: "SELECT status FROM reading_books WHERE slug = ? LIMIT 1",
       args: [slug],
@@ -259,6 +263,7 @@ async function gateReading(
     if (book["status"] === "taken_down") return forbidden("reading_book_taken_down");
     return pass(actor, "reading_overview");
   }
+  if (!actor) return forbidden("reading_guest");
   const chapterIndex =
     chapterSegment && /^\d+$/.test(chapterSegment) ? Number(chapterSegment) : null;
   if (chapterIndex !== null && !Number.isSafeInteger(chapterIndex)) {
@@ -311,7 +316,7 @@ export async function evaluateGate(input: GateInput): Promise<ProxyDecision> {
       return desk;
     }
 
-    const reading = await gateReading(client, pathname, actor);
+    const reading = await gateReading(client, pathname, search, actor);
     if (reading) return { ...reading, clearCookies } as ProxyDecision;
 
     const works = await gateWorks(client, pathname, actor);

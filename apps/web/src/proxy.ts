@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDatabase } from "../../../packages/db/src/client";
-import { evaluateGate, type ProxyActor, type ProxyDecision } from "./server/proxy/gate";
+import { evaluateGate, type ProxyDecision } from "./server/proxy/gate";
 import {
   isRetiredLabSubpath,
   isRetiredLoreMediaPath,
@@ -8,17 +8,16 @@ import {
 } from "./server/proxy/v6-redirects";
 import {
   INTERNAL_REWRITE_HEADER,
-  INTERNAL_USER_HEADER,
   applyNoindex,
   applyPrivateNoStore,
   clearedSessionCookies,
   readRequestCookie,
-  signInternalRewrite,
-  signInternalUser,
   stripInternalHeaders,
   verifyInternalRewrite,
 } from "./server/proxy/internal-signature";
 import { buildCspPolicy, createCspNonce, shouldApplyHtmlNonceCsp } from "./lib/server/csp";
+import { createForbiddenResponse } from "./server/http/forbidden-response";
+import { requestOriginDecision } from "./server/http/origin";
 
 export const SESSION_COOKIE_NAME = "ps_session";
 
@@ -37,22 +36,16 @@ function applyDecisionHeaders(response: NextResponse, decision: ProxyDecision): 
   if (decision.privateNoStore) applyPrivateNoStore(response.headers);
   if ("noindex" in decision && decision.noindex) applyNoindex(response.headers);
   if (decision.clearCookies) {
-    const secure = process.env.NODE_ENV === "production";
+    // Mirror `secureCookies()`: production never downgrades, and a local
+    // `PS_SECURE_COOKIES=1` keeps the cleared cookie attributes in step with
+    // the issued one.
+    const secure =
+      process.env.NODE_ENV === "production" || process.env["PS_SECURE_COOKIES"] === "1";
     for (const { name, ...options } of clearedSessionCookies(secure)) {
       response.cookies.set(name, "", options);
     }
   }
   response.headers.set("x-ps-gate", "1");
-}
-
-function signUserHeader(secret: string, actor: ProxyActor, nowSeconds: number): string {
-  return signInternalUser(secret, {
-    userId: actor.id,
-    role: actor.role,
-    status: actor.status,
-    sessionId: actor.sessionId,
-    ts: nowSeconds,
-  });
 }
 
 const SPECIMEN_WHEEL_EDITION_PATH = /^\/specimen\/wheel\/([^/]+)\/?$/;
@@ -87,7 +80,6 @@ export function canonicalSpecimenWheelPath(pathname: string): string | null {
 function nextWithHeaders(
   request: NextRequest,
   decision: Extract<ProxyDecision, { kind: "pass" }>,
-  secret: string | null,
 ): NextResponse {
   const headers = new Headers(request.headers);
   stripInternalHeaders(headers);
@@ -107,10 +99,6 @@ function nextWithHeaders(
   // Next only stamps the nonce onto per-request scripts when it finds the
   // policy on the *request* headers it is about to render.
   if (csp) headers.set("Content-Security-Policy", csp);
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  if (decision.actor && secret) {
-    headers.set(INTERNAL_USER_HEADER, signUserHeader(secret, decision.actor, nowSeconds));
-  }
   const response = canonicalPath
     ? NextResponse.rewrite(new URL(canonicalPath + request.nextUrl.search, request.url), {
         request: { headers },
@@ -135,29 +123,17 @@ function nextWithHeaders(
   return response;
 }
 
-function rewriteWithSignature(
-  request: NextRequest,
-  targetPath: string,
-  status: 403 | 200,
-  decision: ProxyDecision,
-  secret: string | null,
-): NextResponse {
-  const headers = new Headers(request.headers);
-  stripInternalHeaders(headers);
-  if (secret) {
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    headers.set(INTERNAL_REWRITE_HEADER, signInternalRewrite({ secret, targetPath, nowSeconds }));
-  }
-  const response = NextResponse.rewrite(new URL(targetPath, request.url), {
-    status,
-    request: { headers },
-  });
-  applyDecisionHeaders(response, decision);
-  return response;
-}
-
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
+  // CSRF hardening runs before routing and before any gate query: a browser
+  // request that did not originate here must not reach a write handler.
+  const origin = requestOriginDecision(request);
+  if (!origin.allowed) {
+    const response = plain(403, { "x-ps-gate": "1" });
+    applyPrivateNoStore(response.headers);
+    response.headers.set("x-ps-origin", origin.reason ?? "rejected");
+    return response;
+  }
   const staticRedirect = resolveV6StaticRedirect(pathname, search);
   if (staticRedirect) {
     const response = NextResponse.redirect(new URL(staticRedirect, request.url), 308);
@@ -221,14 +197,22 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
 
   switch (decision.kind) {
     case "pass":
-      return nextWithHeaders(request, decision, secret);
+      return nextWithHeaders(request, decision);
     case "redirect": {
       const response = NextResponse.redirect(new URL(decision.location, request.url), 307);
       applyDecisionHeaders(response, decision);
       return response;
     }
-    case "rewrite":
-      return rewriteWithSignature(request, decision.targetPath, decision.status, decision, secret);
+    case "rewrite": {
+      // Next drops the status of a middleware rewrite (`resolve-routes.js`),
+      // so a rewrite to the forbidden page would answer 200. Return the
+      // script-free forbidden document directly instead; the gate decision
+      // (kind/targetPath/status) still describes the same access rule and is
+      // what the unit tests assert.
+      const response = createForbiddenResponse();
+      applyDecisionHeaders(response, decision);
+      return response;
+    }
     case "deny": {
       const response = plain(decision.status, { "x-ps-gate": "1" });
       applyDecisionHeaders(response, decision);

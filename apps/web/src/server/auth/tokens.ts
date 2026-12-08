@@ -65,12 +65,30 @@ export function generateInboxRssToken(): string {
   return randomUrlSafeToken(INBOX_RSS_TOKEN_BYTES);
 }
 
+/** Raised when the deployment cannot prove where the client IP came from. */
+export const UNTRUSTED_CLIENT_IP = "untrusted";
+/** Stable bucket key for every request whose client IP cannot be trusted. */
+export const UNTRUSTED_IP_HASH = sha256Hex(`ps-ip:${UNTRUSTED_CLIENT_IP}`);
+
 /**
- * IP only comes from Vercel's trusted forwarding headers (01 §4 R5).
+ * M14 — `x-vercel-forwarded-for` / `x-real-ip` are trustworthy only when the
+ * platform itself overwrites them. On Vercel that is `VERCEL=1`; a self-hosted
+ * deployment behind its own proxy can opt in with `PS_TRUST_PROXY_IP=1` only
+ * when that proxy strips client-supplied copies. Everywhere else the headers
+ * are attacker-controlled, so all requests collapse into one honest,
+ * rate-limited bucket instead of granting a fresh bucket per rotated header.
+ */
+export function isPlatformClientIpTrusted(): boolean {
+  return process.env.VERCEL === "1" || process.env.PS_TRUST_PROXY_IP === "1";
+}
+
+/**
+ * IP only comes from trusted platform forwarding headers (01 §4 R5).
  * Anything malformed collapses to a single bucket; the hash keeps addresses
  * out of the limiter table and out of logs.
  */
 export function clientIpFromHeaders(headers: Headers): string {
+  if (!isPlatformClientIpTrusted()) return UNTRUSTED_CLIENT_IP;
   const forwarded = headers.get("x-vercel-forwarded-for") ?? headers.get("x-real-ip");
   if (!forwarded) return "unknown";
   const candidate = (forwarded.split(",")[0] ?? "").trim();

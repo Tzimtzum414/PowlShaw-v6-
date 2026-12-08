@@ -7,7 +7,7 @@
  * derived deterministically from sanitized `content_html`; the draw happens on
  * the client, so the cached pool itself must be random-free and stable.
  */
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 import { connection } from "next/server";
 
 import {
@@ -171,6 +171,7 @@ export async function loadWanderFragments(client: LibsqlClient): Promise<WanderP
 /** `'wander'` is the registered tag for the Empty Room pool (`01 §4`). */
 async function getWanderPoolDataCached(): Promise<WanderPageViewDto> {
   "use cache";
+  cacheLife("hours");
   cacheTag("wander");
   const handle = await getDatabase();
   return loadWanderFragments(handle.client);

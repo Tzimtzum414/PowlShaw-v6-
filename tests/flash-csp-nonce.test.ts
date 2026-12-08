@@ -721,7 +721,14 @@ describe("proxy nonce wiring", () => {
       reason: "forbidden",
     });
     const rewrite = await responseFor("/desk/editor");
-    expect(rewrite.headers.get("content-security-policy")).toBeNull();
+    // The forbidden branch now answers with its own script-free document, so it
+    // carries a frozen CSP instead of the nonce policy. It must never mint a
+    // nonce: the document has no scripts and is never cached.
+    expect(rewrite.status).toBe(403);
+    const rewritePolicy = rewrite.headers.get("content-security-policy") ?? "";
+    expect(rewritePolicy).toContain("default-src 'none'");
+    expect(rewritePolicy).not.toContain("nonce-");
+    expect(rewrite.headers.get("cache-control")).toContain("no-store");
 
     gate.evaluate.mockResolvedValueOnce({
       kind: "deny",
@@ -735,7 +742,7 @@ describe("proxy nonce wiring", () => {
     expect(denied.headers.get("content-security-policy")).toBeNull();
   });
 
-  it("keeps the signed actor header while adding the nonce CSP", async () => {
+  it("adds the nonce CSP without forwarding an internal actor header", async () => {
     useTemplate();
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("INTERNAL_REWRITE_SECRET", SECRET);
@@ -751,9 +758,9 @@ describe("proxy nonce wiring", () => {
     });
     const response = await responseFor("/works/essay");
     expect(response.headers.get("content-security-policy")).not.toBeNull();
-    expect(response.headers.get("x-middleware-request-x-ps-internal-user")).toMatch(
-      /^v1\.\d+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
-    );
+    // r2 retired the signed actor header: it had no consumer, and a cacheable
+    // copy could replay one request's actor into another request's render.
+    expect(response.headers.get("x-middleware-request-x-ps-internal-user")).toBeNull();
   });
 });
 
@@ -768,8 +775,12 @@ const E2E_SECRET = "0123456789abcdef".repeat(4);
  * and `(prologue)`, which the UI worktree owns), so until the UI patch lands their
  * 86400 s ISR regeneration can rewrite the inlined Flight payload exactly like
  * `/home` did. The required UI patch is one of:
- *   - `await connection()` in the page or its data query -> per-request render + nonce, or
- *   - `export const revalidate = false` -> the shell never regenerates.
+ *   - `await connection()` in the page or its data query -> per-request render + nonce.
+ *
+ * `await connection()` is the only valid fix: with `cacheComponents` enabled Next 16
+ * removes the `revalidate` route-segment config, and legacy `revalidate = false` only
+ * blocked time-based regeneration anyway — an on-demand `revalidateTag` of a layout
+ * tag (`site-copy`) would still regenerate the shell and invalidate the build hashes.
  *
  * Handed off in the T6 report so `docs/handoff/state-core.md` can mirror it. A new
  * complete route that is not classified here fails the build-wiring test.

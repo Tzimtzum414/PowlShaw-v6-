@@ -17,6 +17,7 @@ import {
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
+import { realJudgeExistsSql } from "../events/judge-visibility.ts";
 import { renderReviewBodyHtml } from "../reviews/write.ts";
 
 export const ASKBOX_GLOBAL_HOURLY_LIMIT = 10;
@@ -311,8 +312,10 @@ async function canAnswer(
   }
   if (actor.role === "admin" || actor.role === "curator") return true;
   if (item.target_event_id !== null) {
+    // Alias-less `event_judges` rows are the `review_seconds` FK sentinel
+    // created when a member writes or seconds a review; they are not judges.
     const judge = await tx.execute({
-      sql: "SELECT 1 FROM event_judges WHERE event_id = ? AND user_id = ? LIMIT 1",
+      sql: realJudgeExistsSql(),
       args: [item.target_event_id, actor.id],
     });
     if (judge.rows.length > 0) return true;

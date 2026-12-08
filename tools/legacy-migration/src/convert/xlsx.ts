@@ -67,7 +67,10 @@ const NON_REVIEW_SHEET_NAME_PATTERN =
 const NON_REVIEW_SHEET_HEADER_PATTERN =
   /编号|QQ|联系方式|手机|邮箱|收集|猜作者|猜原作|点子|提供者|颁奖|奖励/u;
 const NON_REVIEW_COLUMN_HEADER_PATTERN =
-  /^(?:编号|序号|作品|作品名|文章名|文章题目|题目|改写后文章|原文章|原作|原点子|原稿|改后文章|分组|组别|评议|评论|评语|评审|作者|联系方式|QQ|手机|邮箱|票数|总分|名次|是否晋级|晋级|评分|分数|投票|结果|备注|说明|规则|类型|限制|条目名称|条目效果|赋分值)(?:[→>➜]+)?$/u;
+  /^(?:编号|序号|作品|作品名|文章名|文章题目|题目|改写后文章|原文章|原作|原点子|原稿|改后文章|分组|组别|评议|评论|评语|评审|作者|联系方式|QQ|QQ号|手机|邮箱|票数|总分|名次|排名|是否晋级|晋级|评分|分数|投票|结果|赛况|备注|说明|规则|类型|限制|条目名称|条目效果|赋分值)(?:[→>➜]+)?$/u;
+const ARITHMETIC_FORMULA_REVIEW_PATTERN =
+  /^\s*\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*\d+(?:\.\d+)?)+\s*=\s*\d+(?:\.\d+)?\s*$/u;
+const EXCEL_ERROR_CELL_PATTERN = /^#(?:REF!|VALUE!|NAME\?|N\/A|DIV\/0!|NUM!|NULL!)$/iu;
 const NON_WORK_HEADERS = new Set([
   "分组",
   "作品",
@@ -100,7 +103,7 @@ const PREFERRED_WORK_TITLE_HEADER_PATTERN =
   /^(?:作品|作品名|文章名|文章题目|题目|篇名|改写后文章|改后文章|改编作)$/u;
 const REVIEW_AREA_PATTERN = /评议区|评论区|评语区|评分区|评委名及篇名|作品名及评委/u;
 const METADATA_COLUMN_HEADER_PATTERN =
-  /^(?:编号|序号|分组|组别|作者|联系方式|QQ|手机|邮箱|票数|总分|名次|是否晋级|晋级|评分|分数|投票|结果|备注|说明|规则|类型|限制|条目名称|条目效果|赋分值)(?:[→>➜]+)?$/u;
+  /^(?:编号|序号|分组|组别|作者|联系方式|QQ|手机|邮箱|票数|总分|名次|是否晋级|晋级|评分|分数|投票|结果|赛况|备注|说明|规则|类型|限制|条目名称|条目效果|赋分值)(?:[→>➜]+)?$/u;
 
 interface ReviewHeader {
   readonly index: number;
@@ -460,7 +463,12 @@ function normalizeReviewerLabel(label: string, columnIndex: number): string {
   if (
     NON_WORK_HEADERS.has(trimmed) ||
     WORK_TITLE_HEADER_PATTERN.test(trimmed) ||
-    REVIEW_AREA_PATTERN.test(trimmed)
+    NON_REVIEW_COLUMN_HEADER_PATTERN.test(trimmed) ||
+    METADATA_COLUMN_HEADER_PATTERN.test(trimmed) ||
+    REVIEW_AREA_PATTERN.test(trimmed) ||
+    /^(?:列\d+|Column\d+|Unnamed(?::\d+)?|冬季限定版评议区|评委ID|评委名|评委名及篇名|QQ号|评语|描述|原作|原作者|文章名)$/iu.test(
+      trimmed,
+    )
   ) {
     return `评议人${columnIndex}`;
   }
@@ -526,6 +534,8 @@ export function extractReviewEntries(
     const trimmed = cleanReviewText(rawText);
     if (trimmed.length === 0) return;
     if (
+      ARITHMETIC_FORMULA_REVIEW_PATTERN.test(trimmed) ||
+      EXCEL_ERROR_CELL_PATTERN.test(trimmed) ||
       /^(?:[A-Z]\d+(?:\s+[A-Z]\d+)*\s*)?晋级/u.test(trimmed) ||
       /^(?:胜者组|败者组|四强|半决赛|决赛|三进二|二进一).*(?:总票数|弃权|晋级)/u.test(trimmed) ||
       /^(?:总票数|票数|弃权|晋级|淘汰)(?:[:：]|$)/u.test(trimmed) ||

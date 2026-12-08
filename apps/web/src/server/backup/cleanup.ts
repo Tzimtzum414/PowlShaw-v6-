@@ -1,5 +1,6 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { StorageProvider } from "../storage/types";
+import { runUploadJobGc } from "../uploads/gc";
 import {
   backupDateKey,
   type BackupExpectation,
@@ -263,8 +264,24 @@ export async function runCleanupExpired(input: CleanupInput): Promise<CleanupRes
   deleted["media_objects_staged"] = staged.deleted;
   batches += staged.batches;
 
+  // 01 §R8 platform extension — reclaim abandoned presigned uploads. The row
+  // TTL is 1h while the presigned PUT only lives 15min, so an expired
+  // `pending_upload` can never be committed. Runs before the completion marker
+  // so a failed R2 delete is retried by the next pass instead of being hidden
+  // behind an already-written `backup.last_verified_at`.
+  const uploads = await runUploadJobGc({
+    client: input.client,
+    provider: input.provider,
+    now,
+    batchSize,
+  });
+  deleted["upload_jobs_expired"] = uploads.deletedJobs;
+  deleted["upload_staging_objects_deleted"] = uploads.deletedObjects;
+  batches += uploads.batches;
+
+  const objectErrors = staged.objectErrors + uploads.objectErrors;
   const completedAt = new Date().toISOString();
-  if (staged.objectErrors > 0) {
+  if (objectErrors > 0) {
     // 01 §R8 — a verified backup only authorises a *complete* purge. Leave the
     // "last verified" marker untouched so the next run retries the leftovers.
     await input.client.execute({
@@ -280,7 +297,10 @@ export async function runCleanupExpired(input: CleanupInput): Promise<CleanupRes
       completedAt: null,
       deleted,
       batches,
-      errors: [`${staged.objectErrors} staged media objects could not be removed`],
+      errors: [
+        `${objectErrors} storage objects could not be removed ` +
+          `(staged media: ${staged.objectErrors}, upload staging: ${uploads.objectErrors})`,
+      ],
     };
   }
 

@@ -169,20 +169,42 @@ function collectMatches(text: string): TimeMatch[] {
   return matches;
 }
 
+const SENTENCE_BREAK_BEFORE = /[。！？!?\n]/gu;
+const SENTENCE_BREAK_AFTER = /[。！？!?…」』\n]/u;
+
 function context(text: string, match: TimeMatch): { before: string; after: string } {
-  const chars = Array.from(text);
-  const start = match.start;
-  const end = match.end;
-  const before = chars
-    .slice(Math.max(0, start - 30), start)
-    .join("")
+  const rawBefore = text.slice(Math.max(0, match.start - 56), match.start);
+  let beforeClip = rawBefore;
+  let lastBreak = -1;
+  for (const m of rawBefore.matchAll(SENTENCE_BREAK_BEFORE)) {
+    if (m.index !== undefined) lastBreak = m.index + m[0].length;
+  }
+  if (lastBreak >= 0 && rawBefore.length - lastBreak <= 38) {
+    beforeClip = rawBefore.slice(lastBreak);
+  } else {
+    const chars = Array.from(rawBefore);
+    beforeClip = chars.slice(Math.max(0, chars.length - 30)).join("");
+    const clauseBreak = beforeClip.search(/[，,、；;：:]/u);
+    if (clauseBreak >= 0 && beforeClip.length - clauseBreak - 1 >= 6) {
+      beforeClip = beforeClip.slice(clauseBreak + 1);
+    }
+  }
+  const before = beforeClip
     .replace(/\s+/gu, " ")
+    .replace(/^[，,、；;：:。！？!?…—\s]+/u, "")
     .trim();
-  const after = chars
-    .slice(end, end + 30)
-    .join("")
-    .replace(/\s+/gu, " ")
-    .trim();
+
+  const rawAfter = text.slice(match.end, match.end + 56);
+  const afterChars = Array.from(rawAfter);
+  let afterClip = afterChars.slice(0, 32).join("");
+  const endIdx = rawAfter.search(SENTENCE_BREAK_AFTER);
+  if (endIdx >= 0 && endIdx <= 48) {
+    let end = endIdx + 1;
+    if (rawAfter[endIdx] === "…" && rawAfter[end] === "…") end += 1;
+    if (rawAfter[end] === "」" || rawAfter[end] === "』" || rawAfter[end] === "”") end += 1;
+    afterClip = rawAfter.slice(0, end);
+  }
+  const after = afterClip.replace(/\s+/gu, " ").trim();
   return { before, after };
 }
 

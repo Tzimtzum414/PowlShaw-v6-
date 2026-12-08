@@ -38,6 +38,8 @@ import {
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { SessionActor } from "../auth/session.ts";
 import { getDatabase } from "../db/index.ts";
+import { readingGateSql } from "../reading/permissions.ts";
+import { loadSalonThreadAnthologyBundle } from "../salon/anthology.ts";
 import { loadSalonWorkMicroCards } from "../salon/microcards.ts";
 import { loadSalonQuoteSourcesByWorkIds } from "../salon/quotes.ts";
 import { parseSalonReferenceIds } from "../salon/references.ts";
@@ -151,11 +153,83 @@ function mergeQuoteSnapshot(
  * never get the degraded copy (D22 flips the row to `members_only`; this is the
  * defence-in-depth branch for inconsistent storage).
  */
+const IN_CHUNK = 100;
+
+interface BookChapterQuoteRef {
+  readonly bookId: string | null;
+  readonly bookSlug: string | null;
+  readonly chapterIndex: number;
+}
+
+function parseBookChapterQuoteRef(raw: string | null): BookChapterQuoteRef | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed["targetType"] !== "book_chapter") return null;
+    const chapterIndex = Number(parsed["chapterIndex"]);
+    if (!Number.isInteger(chapterIndex) || chapterIndex < 1) return null;
+    const bookId =
+      typeof parsed["bookId"] === "string" && parsed["bookId"].length > 0 ? parsed["bookId"] : null;
+    const bookSlug =
+      typeof parsed["bookSlug"] === "string" && parsed["bookSlug"].length > 0
+        ? parsed["bookSlug"]
+        : null;
+    if (bookId === null && bookSlug === null) return null;
+    return { bookId, bookSlug, chapterIndex };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * D53 read-path guard (`step-5` P0-2): co-reading book quotes have `source_work_id = null`
+ * and store the book pointer inside `source_ref_json`. Re-verify live book status
+ * (`status <> 'taken_down'`), enrollment and spoiler-lock progression on read so a
+ * taken-down book can never keep leaking excerpts through historical Salon posts.
+ */
+async function loadBlockedBookQuotePostIds(
+  client: LibsqlClient,
+  rows: readonly SalonPostRow[],
+  viewer: SessionActor | null,
+): Promise<Set<string>> {
+  const blocked = new Set<string>();
+  const refs: Array<{ postId: string; ref: BookChapterQuoteRef }> = [];
+  for (const row of rows) {
+    const ref = parseBookChapterQuoteRef(row.source_ref_json);
+    if (ref !== null) refs.push({ postId: row.id, ref });
+  }
+  if (refs.length === 0) return blocked;
+  if (viewer === null) {
+    for (const item of refs) blocked.add(item.postId);
+    return blocked;
+  }
+
+  for (const item of refs) {
+    const byId = item.ref.bookId !== null;
+    const res = await client.execute({
+      sql: `SELECT b.status,
+                   ${readingGateSql("?")} AS can_read
+              FROM reading_books b
+              LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?
+             WHERE ${byId ? "b.id = ?" : "b.slug = ?"}
+             LIMIT 1`,
+      args: [item.ref.chapterIndex, viewer.id, byId ? item.ref.bookId : item.ref.bookSlug],
+    });
+    const r = res.rows[0] as RowRecord | undefined;
+    if (!r || readString(r, "status") === "taken_down" || readNumber(r, "can_read") !== 1) {
+      blocked.add(item.postId);
+    }
+  }
+  return blocked;
+}
+
 function prepareProjection(
   row: SalonPostRow,
   viewer: SessionActor | null,
   source: PublicSalonQuoteSource | undefined,
+  bookQuoteBlocked = false,
 ): PreparedProjection | null {
+  if (bookQuoteBlocked) return null;
   const audienceRow: SalonPostRow =
     row.visibility === "members_only" ? { ...row, visibility: "public" } : row;
   const needsSource =
@@ -243,7 +317,7 @@ function buildListItem(
       row.deleted_at === null &&
       viewer !== null &&
       (viewer.id === row.user_id || viewer.role === "admin"),
-    hasAnthologyBundle: parseSalonReferenceIds(row.referenced_work_ids_json).length >= 3,
+    hasAnthologyBundle: cards.length >= 3,
     replies: buildReplyItems(row, projection, replies, viewer),
   };
 }
@@ -252,22 +326,36 @@ async function loadRepliesForPosts(
   client: LibsqlClient,
   postIds: readonly string[],
   floorLimit: number,
+  onlyOpUserId?: string,
 ): Promise<Map<string, ReplyWithFloor[]>> {
   const grouped = new Map<string, ReplyWithFloor[]>();
   if (postIds.length === 0) return grouped;
-  const result = await client.execute({
-    sql: `SELECT * FROM (
-            SELECT ${REPLY_COLUMNS},
-                   ROW_NUMBER() OVER (
-                     PARTITION BY r.post_id ORDER BY r.created_at ASC, r.id ASC
-                   ) AS floor_number
-              FROM salon_replies r
-             WHERE r.post_id IN (${placeholders(postIds.length)})
-          )
-          WHERE floor_number <= ?
-          ORDER BY post_id ASC, floor_number ASC`,
-    args: [...postIds, floorLimit],
-  });
+  const sql =
+    onlyOpUserId !== undefined
+      ? `SELECT * FROM (
+           SELECT ${REPLY_COLUMNS},
+                  ROW_NUMBER() OVER (
+                    PARTITION BY r.post_id ORDER BY r.created_at ASC, r.id ASC
+                  ) AS floor_number
+             FROM salon_replies r
+            WHERE r.post_id IN (${placeholders(postIds.length)})
+         )
+         WHERE user_id = ?
+         ORDER BY post_id ASC, floor_number ASC
+         LIMIT ?`
+      : `SELECT * FROM (
+           SELECT ${REPLY_COLUMNS},
+                  ROW_NUMBER() OVER (
+                    PARTITION BY r.post_id ORDER BY r.created_at ASC, r.id ASC
+                  ) AS floor_number
+             FROM salon_replies r
+            WHERE r.post_id IN (${placeholders(postIds.length)})
+         )
+         WHERE floor_number <= ?
+         ORDER BY post_id ASC, floor_number ASC`;
+  const args =
+    onlyOpUserId !== undefined ? [...postIds, onlyOpUserId, floorLimit] : [...postIds, floorLimit];
+  const result = await client.execute({ sql, args });
   for (const row of result.rows) {
     const postId = readString(row, "post_id");
     const entry: ReplyWithFloor = {
@@ -306,17 +394,23 @@ async function loadCardsByPost(
   const uniqueIds = [...new Set(allIds)];
   if (uniqueIds.length === 0) return new Map(rows.map((row) => [row.id, []]));
 
-  const [slugIndex, cards] = await Promise.all([
-    client
-      .execute({
-        sql: `SELECT id, slug FROM works WHERE id IN (${placeholders(uniqueIds.length)})`,
-        args: uniqueIds,
-      })
-      .then((result) => {
-        const index = new Map<string, string>();
-        for (const row of result.rows) index.set(readString(row, "id"), readString(row, "slug"));
-        return index;
+  const slugIndex = new Map<string, string>();
+  const slugChunks: string[][] = [];
+  for (let start = 0; start < uniqueIds.length; start += IN_CHUNK) {
+    slugChunks.push(uniqueIds.slice(start, start + IN_CHUNK));
+  }
+  const [, cards] = await Promise.all([
+    Promise.all(
+      slugChunks.map(async (chunk) => {
+        const result = await client.execute({
+          sql: `SELECT id, slug FROM works WHERE id IN (${placeholders(chunk.length)})`,
+          args: chunk,
+        });
+        for (const row of result.rows) {
+          slugIndex.set(readString(row, "id"), readString(row, "slug"));
+        }
       }),
+    ),
     loadSalonWorkMicroCards(client, uniqueIds, { allowMembersOnly: viewer !== null }),
   ]);
   const cardBySlug = new Map(cards.map((card) => [card.slug, card]));
@@ -337,6 +431,7 @@ interface BatchContext {
   readonly sources: Map<string, PublicSalonQuoteSource>;
   readonly cardsByPost: Map<string, SalonWorkMicroCardDto[]>;
   readonly repliesByPost: Map<string, ReplyWithFloor[]>;
+  readonly blockedBookQuotePostIds: Set<string>;
 }
 
 async function loadBatchContext(
@@ -350,7 +445,7 @@ async function loadBatchContext(
       rows.map((row) => row.source_work_id).filter((value): value is string => value !== null),
     ),
   ];
-  const [sources, cardsByPost, repliesByPost] = await Promise.all([
+  const [sources, cardsByPost, repliesByPost, blockedBookQuotePostIds] = await Promise.all([
     sourceIds.length === 0
       ? Promise.resolve(new Map<string, PublicSalonQuoteSource>())
       : loadSalonQuoteSourcesByWorkIds(client, sourceIds),
@@ -360,8 +455,9 @@ async function loadBatchContext(
       rows.map((row) => row.id),
       replyLimit,
     ),
+    loadBlockedBookQuotePostIds(client, rows, viewer),
   ]);
-  return { sources, cardsByPost, repliesByPost };
+  return { sources, cardsByPost, repliesByPost, blockedBookQuotePostIds };
 }
 
 /**
@@ -384,6 +480,7 @@ async function projectRows(
       row,
       viewer,
       row.source_work_id === null ? undefined : context.sources.get(row.source_work_id),
+      context.blockedBookQuotePostIds.has(row.id),
     );
     if (projection === null) continue;
     const cards = context.cardsByPost.get(row.id) ?? [];
@@ -779,33 +876,40 @@ export async function loadSalonThreadDetailView(
   if (row.visibility === "members_only" && viewer === null) return null;
 
   const sourceIds = row.source_work_id === null ? [] : [row.source_work_id];
-  const [sources, cardsByPost, repliesByPost] = await Promise.all([
-    sourceIds.length === 0
-      ? Promise.resolve(new Map<string, PublicSalonQuoteSource>())
-      : loadSalonQuoteSourcesByWorkIds(client, sourceIds),
-    loadCardsByPost(client, [row], viewer),
-    loadRepliesForPosts(client, [row.id], DETAIL_REPLY_LIMIT),
-  ]);
+  const [sources, cardsByPost, repliesByPost, blockedBookQuotePostIds, anthologyBundle] =
+    await Promise.all([
+      sourceIds.length === 0
+        ? Promise.resolve(new Map<string, PublicSalonQuoteSource>())
+        : loadSalonQuoteSourcesByWorkIds(client, sourceIds),
+      loadCardsByPost(client, [row], viewer),
+      loadRepliesForPosts(
+        client,
+        [row.id],
+        DETAIL_REPLY_LIMIT,
+        options.onlyOp === true ? row.user_id : undefined,
+      ),
+      loadBlockedBookQuotePostIds(client, [row], viewer),
+      loadSalonThreadAnthologyBundle(client, row),
+    ]);
   const projection = prepareProjection(
     row,
     viewer,
     row.source_work_id === null ? undefined : sources.get(row.source_work_id),
+    blockedBookQuotePostIds.has(row.id),
   );
   if (projection === null) return null;
   const cards = cardsByPost.get(row.id) ?? [];
   const post = projectPostDto(projection, cards);
   if (post === null) return null;
 
-  const allReplies = repliesByPost.get(row.id) ?? [];
-  const replies =
-    options.onlyOp === true
-      ? allReplies.filter((entry) => entry.reply.user_id === row.user_id)
-      : allReplies;
+  const replies = repliesByPost.get(row.id) ?? [];
+  const publishedSlugSet = new Set(anthologyBundle.works.map((work) => work.slug));
+  const anthologyCards = cards.filter((card) => publishedSlugSet.has(card.slug));
   const item = buildListItem(row, projection, post, cards, replies, viewer, Date.now());
   return {
     item,
     singleWorkCard: cards.length === 1 ? (cards[0] ?? null) : null,
-    anthologyWorks: cards.length >= 3 ? cards : [],
+    anthologyWorks: anthologyCards.length >= 3 ? anthologyCards : [],
   };
 }
 

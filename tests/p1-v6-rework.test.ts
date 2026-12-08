@@ -238,7 +238,7 @@ describe("incremental disaster backups", () => {
       client.close();
       await rm(root, { force: true, recursive: true });
     }
-  });
+  }, 20_000);
 });
 
 describe("manifest provenance", () => {

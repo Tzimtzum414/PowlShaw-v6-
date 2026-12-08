@@ -755,6 +755,42 @@ describe("reading API routes", () => {
     expect(matrix.headers.get("cache-control")).toContain("no-store");
   });
 
+  it("returns only the redacted aggregate to a logged-in non-enrolled member", async () => {
+    const book = await seedBook({ chapters: 2 });
+    const enrolled = await seedMember("pen-enrolled");
+    await enrollReadingBook(
+      handle.client,
+      enrolled.userId,
+      enrollInput(book.slug, { authorSlug: enrolled.slug }),
+    );
+    const outsider = await seedMember("pen-outsider");
+    const headers = await authHeaders(outsider.userId);
+
+    const response = await matrixRoute(
+      new Request(`${BASE}/api/reading/${book.slug}/matrix`, { headers }),
+      routeContext({ slug: book.slug }),
+    );
+    expect(response.status).toBe(200);
+    const payload = (await response.json()) as {
+      myEnrollment: unknown;
+      memberProgressRows: unknown[];
+      aggregate: {
+        enrolledMemberCount: number;
+        completedMemberCount: number;
+        completionRate: number;
+      };
+    };
+    expect(payload.myEnrollment).toBeNull();
+    expect(payload.memberProgressRows).toEqual([]);
+    expect(payload.aggregate.enrolledMemberCount).toBe(1);
+    expect(payload.aggregate.completedMemberCount).toBe(0);
+    expect(payload.aggregate.completionRate).toBe(0);
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain("pen-enrolled");
+    expect(serialized).not.toContain(enrolled.userId);
+    expect(serialized).not.toContain(outsider.userId);
+  });
+
   it("returns a neutral 404 for a taken-down book on every reading route", async () => {
     const book = await seedBook({ chapters: 1, status: "taken_down" });
     const member = await seedMember();

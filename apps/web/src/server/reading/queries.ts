@@ -21,7 +21,12 @@ import {
 
 import type { LibsqlClient } from "../db/index.ts";
 import { sanitizeReadingEssayHtml } from "./essays.ts";
-import { enrollmentFromRow, findEnrollment, findReadingBookBySlug } from "./permissions.ts";
+import {
+  enrollmentFromRow,
+  findEnrollment,
+  findReadingBookBySlug,
+  parseCompletedIndices,
+} from "./permissions.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
 
@@ -225,18 +230,60 @@ export async function loadReadingBookOverview(
 }
 
 /**
+ * 07 §3.2 — the redacted aggregate a non-enrolled member may see: head-count and
+ * completion rate, never a co-reader name or an individual chapter position.
+ */
+export interface ReadingProgressMatrixAggregate {
+  readonly enrolledMemberCount: number;
+  readonly completedMemberCount: number;
+  readonly completionRate: number;
+}
+
+export type ReadingProgressMatrixView =
+  | { readonly kind: "enrolled"; readonly matrix: ReadingProgressMatrixPrivateDto }
+  | { readonly kind: "aggregate"; readonly aggregate: ReadingProgressMatrixAggregate };
+
+/**
  * 07 §3.2 — per-viewer matrix. Callers must never wrap this in a public cache:
  * it contains co-reader display names and chapter progress.
+ *
+ * The private matrix is an enrolled-member view only. A logged-in non-member is
+ * handed the redacted aggregate instead of the roster; returning the roster to
+ * any authenticated account would leak the reading progress of other members.
  */
-export async function loadReadingProgressMatrix(
+export async function loadReadingProgressMatrixView(
   client: LibsqlClient,
   actorId: string,
   bookSlug: string,
-): Promise<ReadingProgressMatrixPrivateDto | null> {
+): Promise<ReadingProgressMatrixView | null> {
   const book = await findReadingBookBySlug(client, bookSlug);
   if (!book || book.status === "taken_down") return null;
 
   const mine = await findEnrollment(client, book.id, actorId);
+  if (!mine) {
+    const counts = await client.execute({
+      sql: `SELECT COUNT(*) AS enrolled_count,
+                   COALESCE(SUM(CASE WHEN ? > 0 AND last_chapter_index >= ? THEN 1 ELSE 0 END), 0)
+                     AS completed_count
+              FROM reading_enrollments
+             WHERE book_id = ?`,
+      args: [book.total_chapters, book.total_chapters, book.id],
+    });
+    const enrolledMemberCount = n(counts.rows[0]?.["enrolled_count"]);
+    const completedMemberCount = n(counts.rows[0]?.["completed_count"]);
+    return {
+      kind: "aggregate",
+      aggregate: {
+        enrolledMemberCount,
+        completedMemberCount,
+        completionRate:
+          enrolledMemberCount === 0
+            ? 0
+            : Math.round((completedMemberCount / enrolledMemberCount) * 10_000) / 10_000,
+      },
+    };
+  }
+
   const rows = await client.execute({
     sql: `SELECT enr.*, u.username AS username,
                  a.slug AS author_slug, a.display_name AS author_display_name
@@ -254,31 +301,33 @@ export async function loadReadingProgressMatrix(
     const authorSlug = row["author_slug"] === null ? null : s(row["author_slug"]);
     const authorName = row["author_display_name"] === null ? null : s(row["author_display_name"]);
     const enrollment: ReadingEnrollmentRow = enrollmentFromRow(row);
-    const completed = JSON.parse(enrollment.completed_chapters_json || "[]") as unknown;
     memberProgressRows.push({
       displayName: authorName ?? s(row["username"]),
       authorSlug,
-      completedChapterIndices: Array.isArray(completed)
-        ? completed.filter((entry): entry is number => typeof entry === "number")
-        : [],
+      completedChapterIndices: parseCompletedIndices(enrollment.completed_chapters_json),
       lastChapterIndex: enrollment.last_chapter_index,
     });
   }
 
-  let myEnrollment: ReadingProgressMatrixPrivateDto["myEnrollment"] = null;
-  if (mine) {
-    const completed = JSON.parse(mine.completed_chapters_json || "[]") as unknown;
-    myEnrollment = {
-      lastChapterIndex: mine.last_chapter_index,
-      lastScrollParagraph: mine.last_scroll_paragraph,
-      completedChapterIndices: Array.isArray(completed)
-        ? completed.filter((entry): entry is number => typeof entry === "number")
-        : [],
-      spoilerLockEnabled: mine.spoiler_lock_enabled === 1,
-    };
-  }
+  const myEnrollment: ReadingProgressMatrixPrivateDto["myEnrollment"] = {
+    lastChapterIndex: mine.last_chapter_index,
+    lastScrollParagraph: mine.last_scroll_paragraph,
+    completedChapterIndices: parseCompletedIndices(mine.completed_chapters_json),
+    spoilerLockEnabled: mine.spoiler_lock_enabled === 1,
+  };
 
-  return { myEnrollment, memberProgressRows };
+  return { kind: "enrolled", matrix: { myEnrollment, memberProgressRows } };
+}
+
+/** The page-level view: an enrolled member gets the roster, everyone else an empty shell. */
+export async function loadReadingProgressMatrix(
+  client: LibsqlClient,
+  actorId: string,
+  bookSlug: string,
+): Promise<ReadingProgressMatrixPrivateDto | null> {
+  const view = await loadReadingProgressMatrixView(client, actorId, bookSlug);
+  if (!view) return null;
+  return view.kind === "enrolled" ? view.matrix : { myEnrollment: null, memberProgressRows: [] };
 }
 
 export interface ReadingChapterShell {
@@ -330,13 +379,12 @@ export async function loadReadingToc(
     wordCount: n(row["word_count"]),
     bubbleCount: n(row["bubble_count"]),
   }));
-  const completed = enrollment ? JSON.parse(enrollment.completed_chapters_json || "[]") : [];
   return maskSpoilerChapterDensity(chapters, {
     isEnrolled: enrollment !== null,
     spoilerLockEnabled: enrollment?.spoiler_lock_enabled === 1,
     lastChapterIndex: enrollment?.last_chapter_index ?? 0,
-    completedChapterIndices: Array.isArray(completed)
-      ? completed.filter((entry): entry is number => typeof entry === "number")
+    completedChapterIndices: enrollment
+      ? parseCompletedIndices(enrollment.completed_chapters_json)
       : [],
   });
 }

@@ -11,6 +11,8 @@ function engagedUsers(scope: typeof EVENT_SCOPE | typeof WORK_SCOPE): string {
   return `WITH scope(event_id, parent_id) AS (${scope}), event_ids(id) AS (
             SELECT event_id FROM scope UNION SELECT parent_id FROM scope WHERE parent_id IS NOT NULL
           ), engaged(user_id) AS (
+            -- Alias-less event_judges rows (the review_seconds FK sentinel written
+            -- by reviewers/seconders) count on purpose: taking part is engagement.
             SELECT ej.user_id FROM event_judges ej WHERE ej.event_id IN (SELECT id FROM event_ids)
             UNION ALL
             SELECT a.claimed_by_user_id FROM event_submissions es

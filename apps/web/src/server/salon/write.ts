@@ -16,18 +16,32 @@ import { withWriteTransaction } from "../auth/identity.ts";
 import { enforceNamedAction } from "../auth/rate-limit.ts";
 import type { SessionActor } from "../auth/session.ts";
 import type { LibsqlClient } from "../db/index.ts";
+import { CLOCK_EXCLUDED_KEY, SALON_D22_RESTRICTION_FIELD } from "../works/audience-restriction.ts";
 import { sanitizeCommentHtml } from "../works/comment-html.ts";
-import { loadAuthorBySlug } from "../works/credits.ts";
+import { ALL_WORK_CREDITS_REVEALED_SQL } from "../works/credits.ts";
 import { insertSalonReplyNotification } from "./notify.ts";
 import { resolveSalonQuoteSource } from "./quotes.ts";
 import type { SalonQuoteErrorCode } from "./quotes.ts";
-import { extractAndResolveSalonReferences, serializeSalonReferenceIds } from "./references.ts";
+import {
+  extractAndResolveSalonReferences,
+  parseSalonReferenceIds,
+  serializeSalonReferenceIds,
+} from "./references.ts";
 
 /** `08 §4 R1` — the author may edit their own post for thirty minutes. */
 export const SALON_EDIT_WINDOW_MS = 30 * 60 * 1000;
 
 /** Reply bodies are capped at 4000 characters (the comment editor ceiling). */
 export const SALON_REPLY_MAX_LENGTH = 4000;
+
+const NESTED_REPLY_FIELDS = [
+  "parentReplyId",
+  "parent_reply_id",
+  "replyToReplyId",
+  "reply_to_reply_id",
+  "parentId",
+  "parent_id",
+] as const;
 
 export type SalonWriteErrorCode =
   | "invalid_input"
@@ -81,6 +95,10 @@ export const salonReplyInputSchema: {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       return { success: false };
     }
+    // A reply targets the enclosing post only. Do not silently flatten a nested request.
+    if (NESTED_REPLY_FIELDS.some((field) => Object.hasOwn(value, field))) {
+      return { success: false };
+    }
     const content = (value as { contentMarkdown?: unknown }).contentMarkdown;
     if (typeof content !== "string") return { success: false };
     if (content.length < 1 || content.length > SALON_REPLY_MAX_LENGTH) return { success: false };
@@ -97,6 +115,7 @@ function fail(
 }
 
 type Row = Record<string, unknown>;
+type SalonReader = Pick<LibsqlClient, "execute">;
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : String(value ?? "");
@@ -107,77 +126,87 @@ function num(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/** Reads `targetType` out of a stored `source_ref_json` snapshot; malformed JSON is null. */
-function sourceTargetType(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length === 0) return null;
+function sourceSnapshot(raw: unknown): Row | null {
+  if (typeof raw !== "string") return null;
   try {
-    const parsed = JSON.parse(raw) as { targetType?: unknown };
-    return typeof parsed.targetType === "string" ? parsed.targetType : null;
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Row)
+      : null;
   } catch {
     return null;
   }
 }
 
-/**
- * Rebuilds a resolver input from a stored §1.3 snapshot, so an edit that only
- * flips `members_only` → `public` still passes the §1.4 visibility gate. Book
- * chapter snapshots are intentionally unsupported: they can never be public.
- */
+/** A stored excerpt is not permission to quote the original again. */
 function quoteSourceFromSnapshot(
-  raw: string,
+  snapshot: Row | null,
 ): NonNullable<CreateSalonPostInput["quoteSource"]> | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null) return null;
-  const snapshot = parsed as Record<string, unknown>;
-  const quoteText = snapshot["quoteText"];
-  if (typeof quoteText !== "string" || quoteText.length === 0) return null;
-  const targetType = snapshot["targetType"];
-  const slug = snapshot["slug"];
+  if (snapshot === null) return null;
+  const { targetType, quoteText, chapterIndex } = snapshot;
+  const slug = targetType === "book_chapter" ? snapshot["bookSlug"] : snapshot["slug"];
   if (typeof slug !== "string" || slug.length === 0) return null;
+  if (typeof quoteText !== "string" || quoteText.length === 0) return null;
   if (targetType === "work") return { targetType, slug, quoteText };
-  const chapterIndex = snapshot["chapterIndex"];
   if (
-    targetType === "work_chapter" &&
+    (targetType === "work_chapter" || targetType === "book_chapter") &&
+    typeof chapterIndex === "number" &&
     Number.isInteger(chapterIndex) &&
-    (chapterIndex as number) >= 1
+    chapterIndex >= 1
   ) {
-    return { targetType, slug, chapterIndex: chapterIndex as number, quoteText };
+    return { targetType, slug, chapterIndex, quoteText };
   }
   return null;
 }
 
-/**
- * §1.2 identity: `authorSlug` is only usable when the actor claimed that author
- * **and** the author is credited on at least one work the post references —
- * same double check as `works/comments.ts` (claimed + credited on the target).
- * A claimed pen name with no referenced credit is rejected, never shown.
- */
-async function requireReferencedOwnedAuthor(
-  client: LibsqlClient,
-  actor: SessionActor,
-  authorSlug: string,
-  workIds: readonly string[],
-): Promise<{ ok: true; authorId: string; displayName: string } | SalonWriteFailure> {
-  const author = await loadAuthorBySlug(client, authorSlug);
-  if (!author || author.claimed_by_user_id !== actor.id) {
-    return fail(403, "author_not_owned");
-  }
-  const unique = Array.from(
-    new Set(workIds.filter((id): id is string => typeof id === "string" && id.length > 0)),
-  );
-  if (unique.length === 0) return fail(403, "author_not_owned");
-  const placeholders = unique.map(() => "?").join(", ");
-  const credited = await client.execute({
-    sql: `SELECT 1 AS hit FROM work_authors WHERE author_id = ? AND work_id IN (${placeholders}) LIMIT 1`,
-    args: [author.id, ...unique],
+/** Candidate IDs are resolved before the write lock; recheck their audience inside it. */
+async function referencesStillVisible(
+  client: SalonReader,
+  idsJson: string,
+  count: number,
+  publicPost: boolean,
+): Promise<boolean> {
+  if (count === 0) return true;
+  const result = await client.execute({
+    sql: `SELECT COUNT(*) AS n FROM works
+           WHERE id IN (SELECT value FROM json_each(?))
+             AND (visibility = 'published' OR (? = 0 AND visibility = 'members_only'))`,
+    args: [idsJson, publicPost ? 1 : 0],
   });
-  if (credited.rows.length === 0) return fail(403, "author_not_owned");
-  return { ok: true, authorId: author.id, displayName: author.display_name };
+  return num(result.rows[0]?.["n"]) === count;
+}
+
+type AuthorLookup = { readonly slug: string } | { readonly id: string };
+
+/** A public byline cannot identify a credited pen on a still-blind cited work. */
+async function requireReferencedOwnedAuthor(
+  client: SalonReader,
+  actorId: string,
+  lookup: AuthorLookup,
+  workIds: readonly string[],
+  publicPost: boolean,
+): Promise<{ ok: true; authorId: string; displayName: string } | SalonWriteFailure> {
+  const unique = [...new Set(workIds)];
+  if (unique.length === 0) return fail(403, "author_not_owned");
+  const credited = await client.execute({
+    sql: `SELECT a.id, a.display_name
+            FROM authors a JOIN work_authors credit ON credit.author_id = a.id
+            JOIN works w ON w.id = credit.work_id
+           WHERE a.claimed_by_user_id = ? AND (a.slug = ? OR a.id = ?)
+             AND credit.work_id IN (${unique.map(() => "?").join(", ")})
+           GROUP BY a.id, a.display_name
+          HAVING (? = 0 OR MIN(${ALL_WORK_CREDITS_REVEALED_SQL}) = 1)`,
+    args: [
+      actorId,
+      "slug" in lookup ? lookup.slug : null,
+      "id" in lookup ? lookup.id : null,
+      ...unique,
+      publicPost ? 1 : 0,
+    ],
+  });
+  const author = credited.rows[0];
+  if (!author) return fail(403, "author_not_owned");
+  return { ok: true, authorId: str(author["id"]), displayName: str(author["display_name"]) };
 }
 
 function titleOrNull(title: string | null | undefined): string | null {
@@ -209,45 +238,56 @@ export async function createSalonPost(
   const body = sanitizeCommentHtml(input.bodyMarkdown);
   if (body.html.trim().length === 0) return fail(400, "invalid_input");
 
-  const references = await extractAndResolveSalonReferences(client, input.bodyMarkdown, {
-    allowMembersOnly: input.visibility === "members_only",
-  });
-
-  let sourceWorkId: string | null = null;
-  let sourceRefJson: string | null = null;
-  let quoteDisplayName: string | null = null;
-  if (input.quoteSource !== null && input.quoteSource !== undefined) {
-    const quote = await resolveSalonQuoteSource(
-      client,
-      params.actor,
-      input.quoteSource,
-      input.visibility,
-    );
-    if (!quote.ok) return fail(quote.status, quote.code);
-    sourceWorkId = quote.value.sourceWorkId;
-    sourceRefJson = quote.value.sourceRefJson;
-    quoteDisplayName = quote.value.displayNameOverride;
-  }
-
-  let authorId: string | null = null;
-  let displayName = params.actor.username;
-  if (input.authorSlug !== null) {
-    const owned = await requireReferencedOwnedAuthor(client, params.actor, input.authorSlug, [
-      ...references.map((reference) => reference.workId),
-      ...(sourceWorkId === null ? [] : [sourceWorkId]),
-    ]);
-    if (!owned.ok) return owned;
-    authorId = owned.authorId;
-    displayName = owned.displayName;
-  }
-  if (quoteDisplayName !== null) displayName = quoteDisplayName;
-
   const id = randomUUID();
   const createdAt = now.toISOString();
   const prefixTag = input.prefixTag ?? null;
   const proposalStatus = prefixTag === "提案" ? "open" : null;
+  const publicPost = input.visibility === "public";
+  const references = await extractAndResolveSalonReferences(client, input.bodyMarkdown, {
+    allowMembersOnly: !publicPost,
+  });
+  const referenceIds = serializeSalonReferenceIds(references);
 
-  await withWriteTransaction(client, async (tx) => {
+  // Serialize source and identity checks with D22, not just the final INSERT.
+  return withWriteTransaction<CreateSalonPostResult>(client, async (tx) => {
+    if (!(await referencesStillVisible(tx, referenceIds, references.length, publicPost))) {
+      return fail(403, "forbidden");
+    }
+
+    let sourceWorkId: string | null = null;
+    let sourceRefJson: string | null = null;
+    let quoteDisplayName: string | null = null;
+    if (input.quoteSource) {
+      const quote = await resolveSalonQuoteSource(
+        tx,
+        params.actor,
+        input.quoteSource,
+        input.visibility,
+      );
+      if (!quote.ok) return fail(quote.status, quote.code);
+      sourceWorkId = quote.value.sourceWorkId;
+      sourceRefJson = quote.value.sourceRefJson;
+      quoteDisplayName = quote.value.displayNameOverride;
+    }
+
+    let authorId: string | null = null;
+    let displayName = params.actor.username;
+    if (input.authorSlug !== null) {
+      const owned = await requireReferencedOwnedAuthor(
+        tx,
+        params.actor.id,
+        { slug: input.authorSlug },
+        [
+          ...references.map((reference) => reference.workId),
+          ...(sourceWorkId === null ? [] : [sourceWorkId]),
+        ],
+        input.visibility === "public",
+      );
+      if (!owned.ok) return owned;
+      authorId = owned.authorId;
+      displayName = owned.displayName;
+    }
+    if (quoteDisplayName !== null) displayName = quoteDisplayName;
     await tx.execute({
       sql: `INSERT INTO salon_posts (
               id, user_id, author_id, display_name, prefix_tag, channel,
@@ -262,7 +302,7 @@ export async function createSalonPost(
         displayName,
         prefixTag,
         input.channel,
-        serializeSalonReferenceIds(references),
+        referenceIds,
         proposalStatus,
         titleOrNull(input.title),
         input.bodyMarkdown,
@@ -274,9 +314,8 @@ export async function createSalonPost(
         createdAt,
       ],
     });
+    return { ok: true, postId: id, postRef: id };
   });
-
-  return { ok: true, postId: id, postRef: id };
 }
 
 export interface UpdateSalonPostParams {
@@ -286,6 +325,46 @@ export interface UpdateSalonPostParams {
   readonly now?: Date;
 }
 
+async function loadEditablePost(
+  client: SalonReader,
+  postId: string,
+  actorId: string,
+  now: Date,
+): Promise<{ ok: true; row: Row } | SalonWriteFailure> {
+  const found = await client.execute({
+    sql: "SELECT * FROM salon_posts WHERE id = ? LIMIT 1",
+    args: [postId],
+  });
+  const row = found.rows[0];
+  if (!row) return fail(404, "post_not_found");
+  if (row["user_id"] !== actorId) return fail(403, "forbidden");
+  if (row["deleted_at"] !== null) return fail(404, "post_not_found");
+
+  const createdAtMs = Date.parse(str(row["created_at"]));
+  if (!Number.isFinite(createdAtMs) || now.getTime() - createdAtMs > SALON_EDIT_WINDOW_MS) {
+    return fail(403, "edit_window_expired");
+  }
+  return { ok: true, row };
+}
+
+/** Recognize older D22 posts that predate the per-post restriction marker. */
+async function hasLegacyD22Citation(client: SalonReader, row: Row): Promise<boolean> {
+  const workIds = parseSalonReferenceIds(str(row["referenced_work_ids_json"]));
+  if (typeof row["source_work_id"] === "string") workIds.push(row["source_work_id"]);
+  if (workIds.length === 0) return false;
+  const result = await client.execute({
+    sql: `SELECT 1
+            FROM site_settings setting
+            CROSS JOIN json_each(CASE WHEN json_valid(setting.value_json)
+                                     THEN setting.value_json ELSE '[]' END) excluded
+           WHERE setting.key = ?
+             AND excluded.value IN (SELECT value FROM json_each(?))
+           LIMIT 1`,
+    args: [CLOCK_EXCLUDED_KEY, JSON.stringify(workIds)],
+  });
+  return result.rows.length > 0;
+}
+
 export async function updateSalonPost(
   client: LibsqlClient,
   params: UpdateSalonPostParams,
@@ -293,116 +372,101 @@ export async function updateSalonPost(
   const parsed = createSalonPostInputSchema.safeParse(params.rawInput);
   if (!parsed.success) return fail(400, "invalid_input");
   const input = parsed.data;
+  const { actor, postId } = params;
   const now = params.now ?? new Date();
 
-  const found = await client.execute({
-    sql: "SELECT * FROM salon_posts WHERE id = ? LIMIT 1",
-    args: [params.postId],
-  });
-  const row = found.rows[0] as Row | undefined;
-  if (!row) return fail(404, "post_not_found");
-  if (str(row["user_id"]) !== params.actor.id) return fail(403, "forbidden");
-  if (row["deleted_at"] !== null) return fail(404, "post_not_found");
-
-  const createdAtMs = Date.parse(str(row["created_at"]));
-  if (!Number.isFinite(createdAtMs) || now.getTime() - createdAtMs > SALON_EDIT_WINDOW_MS) {
-    return fail(403, "edit_window_expired");
-  }
-
-  const limited = await enforceNamedAction(client, "salon_post_update", params.actor.id, now);
+  const preflight = await loadEditablePost(client, postId, actor.id, now);
+  if (!preflight.ok) return preflight;
+  const limited = await enforceNamedAction(client, "salon_post_update", actor.id, now);
   if (!limited.allowed) return fail(429, "rate_limited", limited.retryAfterSeconds);
-
-  if (str(row["channel"]) !== input.channel) return fail(400, "invalid_input");
-  if (input.visibility === "members_only" && params.actor.status !== "active") {
-    return fail(403, "forbidden");
-  }
-
-  // A quote lifted from a co-reading book may never surface on the public stream,
-  // even if a later edit drops the quote: the visibility switch itself is denied.
-  if (
-    input.visibility === "public" &&
-    sourceTargetType(row["source_ref_json"]) === "book_chapter"
-  ) {
-    return fail(403, "reading_book_public_quote_blocked");
-  }
 
   const body = sanitizeCommentHtml(input.bodyMarkdown);
   if (body.html.trim().length === 0) return fail(400, "invalid_input");
 
+  const publicPost = input.visibility === "public";
   const references = await extractAndResolveSalonReferences(client, input.bodyMarkdown, {
-    allowMembersOnly: input.visibility === "members_only",
+    allowMembersOnly: !publicPost,
   });
-
-  let authorId: string | null = null;
-  let displayName = params.actor.username;
-  let quoteOverrodeDisplayName = false;
-
-  let sourceWorkId =
-    typeof row["source_work_id"] === "string" ? (row["source_work_id"] as string) : null;
-  let sourceRefJson =
-    typeof row["source_ref_json"] === "string" ? (row["source_ref_json"] as string) : null;
-  if (input.quoteSource === null) {
-    sourceWorkId = null;
-    sourceRefJson = null;
-  } else if (input.quoteSource !== undefined) {
-    const quote = await resolveSalonQuoteSource(
-      client,
-      params.actor,
-      input.quoteSource,
-      input.visibility,
-    );
-    if (!quote.ok) return fail(quote.status, quote.code);
-    sourceWorkId = quote.value.sourceWorkId;
-    sourceRefJson = quote.value.sourceRefJson;
-    if (quote.value.displayNameOverride !== null) {
-      displayName = quote.value.displayNameOverride;
-      quoteOverrodeDisplayName = true;
+  const referenceIds = serializeSalonReferenceIds(references);
+  return withWriteTransaction<UpdateSalonPostResult>(client, async (tx) => {
+    // A delete or audience change can commit while we are acquiring the write transaction.
+    const editable = await loadEditablePost(tx, postId, actor.id, now);
+    if (!editable.ok) return editable;
+    const { row } = editable;
+    if (row["channel"] !== input.channel) return fail(400, "invalid_input");
+    if (input.visibility === "members_only" && actor.status !== "active") {
+      return fail(403, "forbidden");
     }
-  } else if (
-    input.visibility === "public" &&
-    str(row["visibility"]) !== "public" &&
-    sourceRefJson !== null
-  ) {
-    // No new quote was supplied but the stored one becomes public: re-run §1.4 on
-    // the frozen snapshot so a blind-work quote can never ride a visibility flip.
-    const existing = quoteSourceFromSnapshot(sourceRefJson);
-    if (existing !== null) {
-      const revalidated = await resolveSalonQuoteSource(client, params.actor, existing, "public");
-      if (!revalidated.ok) return fail(revalidated.status, revalidated.code);
-      sourceWorkId = revalidated.value.sourceWorkId;
-      sourceRefJson = revalidated.value.sourceRefJson;
-      if (revalidated.value.displayNameOverride !== null) {
-        displayName = revalidated.value.displayNameOverride;
-        quoteOverrodeDisplayName = true;
+
+    let sourceWorkId = typeof row["source_work_id"] === "string" ? row["source_work_id"] : null;
+    let sourceRefJson = typeof row["source_ref_json"] === "string" ? row["source_ref_json"] : null;
+    const snapshot = sourceSnapshot(sourceRefJson);
+    if (publicPost && snapshot?.["targetType"] === "book_chapter") {
+      return fail(403, "reading_book_public_quote_blocked");
+    }
+    const marked = snapshot !== null && snapshot[SALON_D22_RESTRICTION_FIELD] === true;
+    const d22Restricted =
+      marked || (row["visibility"] === "members_only" && (await hasLegacyD22Citation(tx, row)));
+    if (publicPost && d22Restricted) return fail(403, "forbidden");
+    if (!(await referencesStillVisible(tx, referenceIds, references.length, publicPost))) {
+      return fail(403, "forbidden");
+    }
+
+    // A citation-only D22 lock is metadata, not a quote to revalidate.
+    if (sourceWorkId === null && marked && Object.keys(snapshot).length === 1) {
+      sourceRefJson = null;
+    }
+    let quoteInput = input.quoteSource;
+    let quoteDisplayName: string | null = null;
+    if (quoteInput === undefined && (sourceRefJson !== null || sourceWorkId !== null)) {
+      quoteInput = quoteSourceFromSnapshot(snapshot);
+      if (quoteInput === null) return fail(404, "quote_source_not_found");
+    }
+    if (quoteInput === null) {
+      sourceWorkId = null;
+      sourceRefJson = null;
+    } else if (quoteInput !== undefined) {
+      const quote = await resolveSalonQuoteSource(tx, actor, quoteInput, input.visibility);
+      if (!quote.ok) return fail(quote.status, quote.code);
+      sourceWorkId = quote.value.sourceWorkId;
+      sourceRefJson = quote.value.sourceRefJson;
+      if (input.quoteSource !== undefined || row["visibility"] !== input.visibility) {
+        quoteDisplayName = quote.value.displayNameOverride;
       }
     }
-  }
 
-  // F1 privacy: an edit that neither re-supplies the quote nor names a new byline
-  // keeps the frozen byline snapshot (members_only blind-work stage alias / 匿名).
-  // Only explicit new identity information may replace it; a §1.4 visibility
-  // revalidation override still wins over the retained snapshot.
-  if (input.authorSlug !== null) {
-    const owned = await requireReferencedOwnedAuthor(client, params.actor, input.authorSlug, [
-      ...references.map((reference) => reference.workId),
-      ...(sourceWorkId === null ? [] : [sourceWorkId]),
-    ]);
-    if (!owned.ok) return owned;
-    authorId = owned.authorId;
-    if (!quoteOverrodeDisplayName) displayName = owned.displayName;
-  }
-
-  if (input.authorSlug === null && input.quoteSource === undefined && sourceRefJson !== null) {
-    if (!quoteOverrodeDisplayName) {
-      const retainedDisplayName = str(row["display_name"]).trim();
-      displayName = retainedDisplayName.length > 0 ? retainedDisplayName : params.actor.username;
+    // Retaining an excerpt keeps its frozen byline, subject to the public credit gate.
+    const keepByline =
+      input.authorSlug === null && input.quoteSource === undefined && sourceRefJson !== null;
+    let authorId = keepByline && typeof row["author_id"] === "string" ? row["author_id"] : null;
+    let displayName = (keepByline ? str(row["display_name"]).trim() : "") || actor.username;
+    let lookup: AuthorLookup | null = null;
+    if (input.authorSlug !== null) lookup = { slug: input.authorSlug };
+    else if (publicPost && authorId !== null) lookup = { id: authorId };
+    if (lookup !== null) {
+      const owned = await requireReferencedOwnedAuthor(
+        tx,
+        actor.id,
+        lookup,
+        [
+          ...references.map((reference) => reference.workId),
+          ...(sourceWorkId === null ? [] : [sourceWorkId]),
+        ],
+        publicPost,
+      );
+      if (!owned.ok) return owned;
+      authorId = owned.authorId;
+      if (!keepByline) displayName = owned.displayName;
     }
-    const retainedAuthorId = row["author_id"];
-    authorId = typeof retainedAuthorId === "string" ? retainedAuthorId : null;
-  }
+    if (quoteDisplayName !== null) displayName = quoteDisplayName;
+    if (d22Restricted) {
+      sourceRefJson = JSON.stringify({
+        ...sourceSnapshot(sourceRefJson),
+        [SALON_D22_RESTRICTION_FIELD]: true,
+      });
+    }
 
-  const prefixTag = input.prefixTag ?? null;
-  await withWriteTransaction(client, async (tx) => {
+    const prefixTag = input.prefixTag ?? null;
     await tx.execute({
       sql: `UPDATE salon_posts
                SET author_id = ?, display_name = ?, prefix_tag = ?, proposal_status = ?,
@@ -417,17 +481,16 @@ export async function updateSalonPost(
         titleOrNull(input.title),
         input.bodyMarkdown,
         body.html,
-        serializeSalonReferenceIds(references),
+        referenceIds,
         sourceWorkId,
         sourceRefJson,
         input.visibility,
         now.toISOString(),
-        params.postId,
+        postId,
       ],
     });
+    return { ok: true, postId };
   });
-
-  return { ok: true, postId: params.postId };
 }
 
 export interface DeleteSalonPostParams {
@@ -544,7 +607,17 @@ export async function createSalonReply(
   const id = randomUUID();
   const createdAt = now.toISOString();
 
-  await withWriteTransaction(client, async (tx) => {
+  const created = await withWriteTransaction<CreateSalonReplyResult>(client, async (tx) => {
+    const live = await tx.execute({
+      sql: "SELECT id, visibility, deleted_at FROM salon_posts WHERE id = ? LIMIT 1",
+      args: [params.postId],
+    });
+    const livePost = live.rows[0] as Row | undefined;
+    if (!livePost || livePost["deleted_at"] !== null) return fail(404, "post_not_found");
+    if (str(livePost["visibility"]) === "members_only" && params.actor.status !== "active") {
+      return fail(403, "forbidden");
+    }
+
     await tx.execute({
       sql: `INSERT INTO salon_replies
               (id, post_id, user_id, author_id, display_name, content_html, created_at)
@@ -564,9 +637,10 @@ export async function createSalonReply(
       replyHtml: body.html,
       now,
     });
+    return { ok: true, replyId: id };
   });
 
-  return { ok: true, replyId: id };
+  return created;
 }
 
 export interface DeleteSalonReplyParams {
@@ -604,11 +678,12 @@ export async function deleteSalonReply(
   const limited = await enforceNamedAction(client, "salon_delete", params.actor.id, now);
   if (!limited.allowed) return fail(429, "rate_limited", limited.retryAfterSeconds);
 
-  await withWriteTransaction(client, async (tx) => {
-    await tx.execute({
+  const deleted = await withWriteTransaction<boolean>(client, async (tx) => {
+    const del = await tx.execute({
       sql: "DELETE FROM salon_replies WHERE id = ? AND post_id = ?",
       args: [params.replyId, params.postId],
     });
+    if ((del.rowsAffected ?? 0) !== 1) return false;
     await tx.execute({
       sql: `UPDATE salon_posts
                SET replies_count = MAX(COALESCE(replies_count, 0) - 1, 0),
@@ -645,7 +720,9 @@ export async function deleteSalonReply(
         });
       }
     }
+    return true;
   });
 
+  if (!deleted) return fail(404, "post_not_found");
   return { ok: true };
 }

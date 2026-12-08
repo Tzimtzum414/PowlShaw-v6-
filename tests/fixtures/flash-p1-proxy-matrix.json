@@ -242,8 +242,28 @@
       }
     },
     {
-      "name": "reading index anonymous forbidden",
+      "name": "reading index anonymous public overview",
       "path": "/reading",
+      "actor": "anon",
+      "expect": {
+        "kind": "pass",
+        "reason": "reading_index",
+        "private": false
+      }
+    },
+    {
+      "name": "reading book overview anonymous public",
+      "path": "/reading/b-open",
+      "actor": "anon",
+      "expect": {
+        "kind": "pass",
+        "reason": "reading_overview",
+        "private": false
+      }
+    },
+    {
+      "name": "reading taken down book anonymous forbidden",
+      "path": "/reading/b-down",
       "actor": "anon",
       "expect": {
         "kind": "rewrite",
@@ -252,8 +272,8 @@
       }
     },
     {
-      "name": "reading book anonymous forbidden",
-      "path": "/reading/b-open",
+      "name": "reading chapter anonymous forbidden",
+      "path": "/reading/b-open/1",
       "actor": "anon",
       "expect": {
         "kind": "rewrite",

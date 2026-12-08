@@ -13,7 +13,7 @@
  * `server/reviews/queries.ts` re-exports it for the server tree, and both the
  * scripts and the tests import it from here.
  */
-import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count.ts";
+import { extractVisibleText } from "@powlshaw/contracts";
 
 /** Canonical excerpt ceiling for `search_documents.plain_excerpt_text`. */
 export const SEARCH_EXCERPT_MAX_CHARS = 200;

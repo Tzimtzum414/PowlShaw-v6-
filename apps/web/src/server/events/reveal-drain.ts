@@ -11,7 +11,12 @@ import { drainPendingTagQueue } from "../cache/drain.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import { reindexPendingWorks } from "./cron.ts";
 
-export function scheduleRevealSearchReindex(client: LibsqlClient): void {
+/**
+ * Any visibility/content mutation that flips `needs_search_reindex` should drain
+ * post-response, not wait for the cron fallback: the flag only survives a process
+ * cut short. `scheduleRevealSearchReindex` keeps the P4 name for existing callers.
+ */
+export function scheduleSearchReindex(client: LibsqlClient): void {
   try {
     after(async () => {
       try {
@@ -25,3 +30,5 @@ export function scheduleRevealSearchReindex(client: LibsqlClient): void {
     // Outside a Next request scope the successful write still has its durable flags and tags.
   }
 }
+
+export const scheduleRevealSearchReindex = scheduleSearchReindex;

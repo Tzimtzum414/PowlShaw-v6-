@@ -625,6 +625,53 @@ describe("POST /api/admin/users/[id]/status", () => {
     expect(await jsonBody(response)).toEqual({ error: "forbidden" });
   });
 
+  it("refuses to demote the last remaining active admin", async () => {
+    const { client } = await prepare();
+    const admin = await seedLoggedIn(client, { username: "boss", role: "admin" });
+
+    const response = await adminUserStatusRoute(
+      jsonRequest(
+        url(`/api/admin/users/${admin.userId}/status`),
+        { status: "active", role: "member" },
+        { headers: cookieHeader(admin.token) },
+      ),
+      statusRequestContext(admin.userId),
+    );
+
+    expect(response.status).toBe(409);
+    expect(await jsonBody(response)).toEqual({ error: "last_admin_protected" });
+    expect(await countRows(client, "users", "id = ? AND role = 'admin'", [admin.userId])).toBe(1);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+
+  it("allows demoting one of two admins, then protects the survivor", async () => {
+    const { client } = await prepare();
+    const boss = await seedLoggedIn(client, { username: "boss", role: "admin" });
+    const second = await seedLoggedIn(client, { username: "second", role: "admin" });
+
+    const demoted = await adminUserStatusRoute(
+      jsonRequest(
+        url(`/api/admin/users/${second.userId}/status`),
+        { status: "active", role: "member" },
+        { headers: cookieHeader(boss.token) },
+      ),
+      statusRequestContext(second.userId),
+    );
+    expect(demoted.status).toBe(200);
+    expect(await countRows(client, "users", "id = ? AND role = 'member'", [second.userId])).toBe(1);
+
+    const survivor = await adminUserStatusRoute(
+      jsonRequest(
+        url(`/api/admin/users/${boss.userId}/status`),
+        { status: "active", role: "member" },
+        { headers: cookieHeader(boss.token) },
+      ),
+      statusRequestContext(boss.userId),
+    );
+    expect(survivor.status).toBe(409);
+    expect(await jsonBody(survivor)).toEqual({ error: "last_admin_protected" });
+  });
+
   it("refuses to let an admin suspend themselves", async () => {
     const { client } = await prepare();
     const admin = await seedLoggedIn(client, { username: "boss", role: "admin" });

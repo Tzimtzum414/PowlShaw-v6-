@@ -6,7 +6,7 @@
  * "历年破晓" chronicle rails, pinned/recent public bulletins and the frozen
  * founding year. There is intentionally no total-work or total-review count.
  */
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 import { connection } from "next/server";
 
 import {
@@ -433,6 +433,7 @@ export async function loadHomePageData(
 /** `'home'` is the only tag `/home` renders from (`01 §4`). */
 async function getHomePageDataCached(): Promise<HomePageViewDto> {
   "use cache";
+  cacheLife("minutes");
   cacheTag("home");
   const handle = await getDatabase();
   return loadHomePageData(handle.client);

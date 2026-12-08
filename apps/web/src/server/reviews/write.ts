@@ -19,10 +19,12 @@ import {
 } from "@powlshaw/contracts";
 
 import { extractVisibleText } from "./queries.ts";
+import { enforceNamedAction } from "../auth/rate-limit.ts";
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import { renderReviewBodyHtml } from "../../lib/server/review-body-html.ts";
 import type { LibsqlClient } from "../db/index.ts";
+import { rebuildReviewSearchDocument } from "../search/documents.ts";
 
 export type ReviewWriteErrorCode =
   | "invalid_input"
@@ -35,7 +37,8 @@ export type ReviewWriteErrorCode =
   | "self_vote"
   | "author_not_claimed"
   | "postscript_exists"
-  | "not_work_review";
+  | "not_work_review"
+  | "rate_limited";
 
 export interface ReviewWriteFailure {
   readonly ok: false;
@@ -43,14 +46,34 @@ export interface ReviewWriteFailure {
   readonly status: number;
   readonly currentVersion?: number;
   readonly reason?: string;
+  readonly retryAfterSeconds?: number;
 }
 
 export function reviewWriteFailure(
   code: ReviewWriteErrorCode,
   status: number,
-  extra: { currentVersion?: number; reason?: string } = {},
+  extra: { currentVersion?: number; reason?: string; retryAfterSeconds?: number } = {},
 ): ReviewWriteFailure {
   return { ok: false, code, status, ...extra };
+}
+
+/**
+ * 06 §6 — every review write consumes a named `action_rate_limits` bucket
+ * outside the transaction, before any idempotent write. Callers surface the
+ * failure as `429` plus `Retry-After: retryAfterSeconds`.
+ */
+async function reviewRateLimit(
+  client: LibsqlClient,
+  actionType: "review_write" | "review_second" | "postscript_create",
+  actorId: string,
+  now: Date,
+): Promise<ReviewWriteFailure | null> {
+  const decision = await enforceNamedAction(client, actionType, actorId, now);
+  if (decision.allowed) return null;
+  return reviewWriteFailure("rate_limited", 429, {
+    reason: "rate_limited",
+    retryAfterSeconds: decision.retryAfterSeconds,
+  });
 }
 
 function n(value: unknown): number {
@@ -205,6 +228,7 @@ async function loadBoundJudgeId(
 
 interface ExistingReviewRow {
   readonly id: string;
+  readonly event_id: string;
   readonly version: number;
   readonly submission_id: string | null;
   readonly judge_id: string | null;
@@ -219,7 +243,7 @@ async function loadReviewById(
   reviewId: string,
 ): Promise<ExistingReviewRow | null> {
   const result = await tx.execute({
-    sql: `SELECT id, version, submission_id, judge_id, reviewer_user_id, pass_vote,
+    sql: `SELECT id, event_id, version, submission_id, judge_id, reviewer_user_id, pass_vote,
                  deleted_at, track_id
             FROM reviews WHERE id = ? LIMIT 1`,
     args: [reviewId],
@@ -228,6 +252,7 @@ async function loadReviewById(
   if (!row) return null;
   return {
     id: s(row["id"]),
+    event_id: s(row["event_id"]),
     version: n(row["version"]),
     submission_id: typeof row["submission_id"] === "string" ? row["submission_id"] : null,
     judge_id: typeof row["judge_id"] === "string" ? row["judge_id"] : null,
@@ -262,6 +287,8 @@ export async function upsertReview(
   now = new Date(),
   options: UpsertReviewOptions = {},
 ): Promise<ReviewWriteOutcome> {
+  const limited = await reviewRateLimit(client, "review_write", actorId, now);
+  if (limited) return limited;
   const netWordCount = countNetWords(input.bodyMarkdown);
   if (netWordCount === 0) {
     return reviewWriteFailure("invalid_input", 400, { reason: "empty_body" });
@@ -488,8 +515,11 @@ export async function upsertReview(
       void seconds;
     }
 
+    // 01 §5.5 — the review body becomes a searchable document in the same
+    // transaction as the review row, so a committed review is never unsearchable.
+    await rebuildReviewSearchDocument(tx, reviewId, nowIso);
+
     const tags: string[] = [
-      cacheTag.reviews(reviewId),
       cacheTag.reviews(event.id),
       cacheTag.reviewsIndex(),
       cacheTag.event(event.slug),
@@ -538,6 +568,8 @@ export async function toggleReviewSecond(
   input: ToggleReviewSecondInput,
   now = new Date(),
 ): Promise<ReviewSecondOutcome> {
+  const limited = await reviewRateLimit(client, "review_second", actorId, now);
+  if (limited) return limited;
   return withWriteTransaction(client, async (tx) => {
     const actor = await loadActor(tx, actorId);
     if (!actor) return reviewWriteFailure("forbidden", 403);
@@ -548,15 +580,7 @@ export async function toggleReviewSecond(
       return reviewWriteFailure("forbidden", 403, {
         reason: "self_second",
       });
-    const reviewEvent = await tx.execute({
-      sql: "SELECT event_id FROM reviews WHERE id = ? LIMIT 1",
-      args: [review.id],
-    });
-    const secondsJudgeId = await loadBoundJudgeId(
-      tx,
-      s(reviewEvent.rows[0]?.["event_id"]),
-      actorId,
-    );
+    const secondsJudgeId = await loadBoundJudgeId(tx, review.event_id, actorId);
     if (input.action === "add") {
       await tx.execute({
         sql: `INSERT INTO review_seconds (review_id, judge_id, created_at)
@@ -582,13 +606,11 @@ export async function toggleReviewSecond(
       args: [review.id],
     });
     const row = details.rows[0];
+    // Consumers read `reviews:<eventId>`; a review-scoped tag has no reader and
+    // only inflates the pending-tag queue.
     const tags: CacheTag[] = row
-      ? [
-          cacheTag.reviews(review.id),
-          cacheTag.reviews(s(row["event_id"])),
-          cacheTag.event(s(row["slug"])),
-        ]
-      : [cacheTag.reviews(review.id)];
+      ? [cacheTag.reviews(s(row["event_id"])), cacheTag.event(s(row["slug"]))]
+      : [cacheTag.reviews(review.event_id)];
     if (row && typeof row["work_slug"] === "string") tags.push(cacheTag.work(row["work_slug"]));
     const merge = await mergePendingTagsInTransaction(tx, [...new Set(tags)], now);
     return {
@@ -620,6 +642,8 @@ export async function createReviewPostscript(
   input: CreateReviewPostscriptInput,
   now = new Date(),
 ): Promise<ReviewPostscriptOutcome> {
+  const limited = await reviewRateLimit(client, "postscript_create", actorId, now);
+  if (limited) return limited;
   return withWriteTransaction(client, async (tx) => {
     const actor = await loadActor(tx, actorId);
     if (!actor) return reviewWriteFailure("forbidden", 403);
@@ -681,7 +705,7 @@ export async function createReviewPostscript(
     });
     const merge = await mergePendingTagsInTransaction(
       tx,
-      [cacheTag.reviews(review.id), cacheTag.reviewsIndex()],
+      [cacheTag.reviews(review.event_id), cacheTag.reviewsIndex()],
       now,
     );
     return { ok: true as const, postscriptId, cacheTags: merge.requested };

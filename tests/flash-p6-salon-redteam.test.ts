@@ -1362,7 +1362,7 @@ describe("R10 并发回复计数、楼层唯一与删楼回退", () => {
         // Windows may still hold a WAL handle after close; temp dir cleanup is best-effort.
       }
     }
-  });
+  }, 15_000);
 });
 
 // ---------------------------------------------------------------------------

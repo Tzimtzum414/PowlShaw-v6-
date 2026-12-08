@@ -410,6 +410,29 @@ const GENERIC_JUDGE_LABEL_PATTERN =
   /^(?:(?:匿名)?(?:评议人|评委|评审|评论人|审核人|评议员|评价|评委观点|评审投票理由|DOCX评议|组员|写作组评委|特邀编辑评委)[\s_-]*[0-9一二三四五六七八九十百零〇A-Za-z]*|评委ID|评委名|评委名及篇名|评语|描述|列\s*\d+|Column\s*\d+|Unnamed(?::\s*\d+)?|冬季限定版评议区|[0-9一二三四五六七八九十百零〇]*)$/iu;
 const NON_JUDGE_LABEL_PATTERN =
   /^(?:总体规则|特别鸣谢|鸣谢|感谢|第[一二三四五六七八九十0-9]+组|分组|组别|编号|序号|作品|作品名|文章名|题目|篇名|原作|原作者|规则|说明|备注|总分|票数|晋级|评分|分数|投票|结果|QQ号|评语|描述|评委名及篇名|冬季限定版评议区|列\d+)(?:[:：（）()]|$)/iu;
+const ARITHMETIC_FORMULA_REVIEW_PATTERN =
+  /^\s*\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*\d+(?:\.\d+)?)+\s*=\s*\d+(?:\.\d+)?\s*$/u;
+const EXCEL_ERROR_REVIEW_PATTERN = /^#(?:REF!|VALUE!|NAME\?|N\/A|DIV\/0!|NUM!|NULL!)$/iu;
+
+function lookupWorkOverride(
+  worksMap: Readonly<
+    Record<
+      string,
+      (typeof loadLegacyOverrides extends (...args: never[]) => Promise<infer R>
+        ? R
+        : never)["works"][string]
+    >
+  >,
+  sourceId: string,
+) {
+  const direct = worksMap[sourceId];
+  if (direct !== undefined) return direct;
+  const archiveSep = sourceId.indexOf("::");
+  if (archiveSep < 0) return undefined;
+  const prefixDir = sourceId.slice(0, sourceId.indexOf("/") + 1);
+  const memberPath = sourceId.slice(archiveSep + 2);
+  return worksMap[`${prefixDir}${memberPath}`] ?? worksMap[memberPath];
+}
 
 function isGenericJudgeLabel(label: string): boolean {
   return GENERIC_JUDGE_LABEL_PATTERN.test(label.trim());
@@ -473,6 +496,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const htmlByWorkId = new Map<string, string>();
   const mediaBytes = new Map<string, Uint8Array>();
   const mediaPaths = new Map<string, BundleMedia>();
+  const usedStorageKeys = new Set<string>();
   const workTexts: ClockWork[] = [];
   const workVersionMetadata = new Map<string, WorkVersionMetadata>();
   const workClassByWorkId = new Map<string, string>();
@@ -521,15 +545,22 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     isBright: boolean;
   }): BundleMedia => {
     const bundlePath = `media/${input.bytesHash}.${input.extension}`;
-    const existing = mediaPaths.get(bundlePath);
+    const ownerMediaKey = `${input.ownerId}:${bundlePath}`;
+    const existing = mediaPaths.get(ownerMediaKey);
     if (existing !== undefined) return existing;
+    const id = deterministicId("media", input.sourceId);
+    const baseStorageKey = `legacy/${input.bytesHash}.${input.extension}`;
+    const storageKey = usedStorageKeys.has(baseStorageKey)
+      ? `legacy/${id}-${input.bytesHash}.${input.extension}`
+      : baseStorageKey;
+    usedStorageKeys.add(storageKey);
     const item: BundleMedia = {
-      id: deterministicId("media", input.sourceId),
+      id,
       legacySourceId: input.sourceId,
       ownerType: "work",
       ownerId: input.ownerId,
       fileName: input.fileName,
-      storageKey: `legacy/${input.bytesHash}.${input.extension}`,
+      storageKey,
       mimeType: mimeTypeFor(input.extension),
       byteSize: input.buffer.byteLength,
       sha256: input.bytesHash,
@@ -538,8 +569,8 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       bundlePath,
     };
     media.push(item);
-    mediaPaths.set(bundlePath, item);
-    mediaBytes.set(bundlePath, input.buffer);
+    mediaPaths.set(ownerMediaKey, item);
+    if (!mediaBytes.has(bundlePath)) mediaBytes.set(bundlePath, input.buffer);
     return item;
   };
 
@@ -658,7 +689,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       limitReached = true;
       return false;
     }
-    const override = overrides.works[candidate.sourceId];
+    const override = lookupWorkOverride(overrides.works, candidate.sourceId);
     if (override?.skipReason !== undefined) {
       if (!candidate.synthetic) markSkipped(candidate.sourceId, override.skipReason);
       return false;
@@ -893,12 +924,21 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     });
   }
 
-  // 2) 图片：每届一个 long_gallery 档案作品，图片作为 media_assets。
+  // 2) 图片：仅保留未被标记为 non_work 的图像档案，跳过对战表等非作品图。
   const imagesByEdition = new Map<number, InventoryEntry[]>();
   for (const entry of inventory) {
     if (entry.skipReason !== null) continue;
     if (entry.extension !== "png" && entry.extension !== "jpg" && entry.extension !== "jpeg")
       continue;
+    const imgOverride = lookupWorkOverride(overrides.works, entry.sourceId);
+    if (imgOverride?.skipReason !== undefined && imgOverride.skipReason !== null) {
+      markSkipped(entry.sourceId, imgOverride.skipReason);
+      continue;
+    }
+    if (/对战表|规则|章程|日程|名单/u.test(entry.sourceId)) {
+      markSkipped(entry.sourceId, "non_work");
+      continue;
+    }
     const edition = entry.edition ?? 0;
     const list = imagesByEdition.get(edition) ?? [];
     list.push(entry);
@@ -1063,11 +1103,14 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       if (remainingOwner !== undefined) {
         const reassigned = { ...item, ownerId: remainingOwner.id };
         media[index] = reassigned;
-        mediaPaths.set(item.bundlePath, reassigned);
+        mediaPaths.delete(`${item.ownerId}:${item.bundlePath}`);
+        mediaPaths.set(`${remainingOwner.id}:${item.bundlePath}`, reassigned);
       } else {
         media.splice(index, 1);
-        mediaPaths.delete(item.bundlePath);
-        mediaBytes.delete(item.bundlePath);
+        mediaPaths.delete(`${item.ownerId}:${item.bundlePath}`);
+        if (!media.some((other) => other.bundlePath === item.bundlePath)) {
+          mediaBytes.delete(item.bundlePath);
+        }
       }
     }
     for (let index = authors.length - 1; index >= 0; index -= 1) {
@@ -1110,9 +1153,9 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     for (const candidate of ranked) {
       const candidateHash = workVersionMetadata.get(candidate.legacySourceId)?.contentHash ?? "";
       const duplicate = kept.find((canonical) => {
-        if (!sourceContextCompatible(candidate, canonical)) return false;
         const canonicalHash = workVersionMetadata.get(canonical.legacySourceId)?.contentHash ?? "";
         if (candidateHash.length > 0 && candidateHash === canonicalHash) return true;
+        if (!sourceContextCompatible(candidate, canonical)) return false;
         const hasVersionEvidence =
           hasExplicitVersionEvidence(candidate.legacySourceId) ||
           hasExplicitVersionEvidence(canonical.legacySourceId);
@@ -1427,7 +1470,10 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const isSubstantiveReviewText = (text: string): boolean => {
     const trimmed = text.trim();
     if (trimmed.length === 0) return false;
+    if (!/[\p{L}\p{N}]/u.test(trimmed)) return false;
     if (
+      ARITHMETIC_FORMULA_REVIEW_PATTERN.test(trimmed) ||
+      EXCEL_ERROR_REVIEW_PATTERN.test(trimmed) ||
       /^(?:作品|题目|篇名)[\/／\s]*(?:评委|评议人|评论人)/u.test(trimmed) ||
       /^(?:说明|规则|备注|评分|投票|晋级|组别|分组|作品|题目|篇名|评委|评议人|评论人|编号|序号|名单|结果|总分|票数|名次|奖项|一等奖|二等奖|三等奖|优秀奖|原作|原稿|改写稿|改编作)(?:[:：]|$)/u.test(
         trimmed,
@@ -1849,6 +1895,20 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       continue;
     }
     markSkipped(entry.sourceId, "unsupported_type");
+  }
+
+  // Prune unused pre-seeded `official:*` editorial authors so 0-work orphans never pollute `authors`.
+  const referencedAuthorIds = new Set(workAuthors.map((link) => link.authorId));
+  for (let index = authors.length - 1; index >= 0; index -= 1) {
+    const author = authors[index];
+    if (
+      author !== undefined &&
+      author.legacySourceId.startsWith("official:") &&
+      !referencedAuthorIds.has(author.id)
+    ) {
+      authors.splice(index, 1);
+      authorIds.delete(author.id);
+    }
   }
 
   const normalizedInventory: InventoryEntry[] = inventory.map((entry) => ({

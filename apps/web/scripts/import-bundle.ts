@@ -238,20 +238,17 @@ async function importAuthors(
   counters: Record<string, InsertCounter>,
 ): Promise<void> {
   for (const author of manifest.authors) {
+    const isOfficialOrAnonymous = /^(?:破晓)?(?:编辑室|编辑部|官方|佚名|无名)$/u.test(
+      author.displayName.trim(),
+    );
+    const isClaimable = isOfficialOrAnonymous ? 0 : 1;
     await insertOrSkip(
       deps.client,
       (counters["authors"] ??= emptyCounter()),
       `INSERT OR IGNORE INTO authors
          (id, slug, display_name, is_claimable, link_visibility, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        author.id,
-        author.slug,
-        author.displayName,
-        author.isClaimable ? 1 : 0,
-        author.linkVisibility,
-        deps.nowIso,
-      ],
+      [author.id, author.slug, author.displayName, isClaimable, author.linkVisibility, deps.nowIso],
     );
   }
 }
@@ -294,6 +291,44 @@ async function backfillWorkAttachmentKeys(
   });
 }
 
+function normalizeCompareTitle(value: string): string {
+  return value
+    .replace(/<[^>]+>/gu, "")
+    .replace(/[《》〈〉「」『』“”"'`·—\-_\s　:：.。,，!！?？]/gu, "")
+    .toLowerCase();
+}
+
+/**
+ * Extracts only the inner `<body>...</body>` fragment from a bundled full HTML
+ * document (preventing `<title>` text from leaking as bare unwrapped text above
+ * the prose), cleans broken Word field hyperlink attributes (`&quot; \t &quot;_blank`),
+ * and strips a redundant leading title block when it duplicates `work.title`.
+ */
+function extractCleanWorkBodyHtml(rawHtml: string, workTitle: string): string {
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/iu.exec(rawHtml);
+  let fragment = bodyMatch?.[1] ?? rawHtml;
+  fragment = fragment.replace(/<head\b[^>]*>[\s\S]*?<\/head>/giu, "");
+  fragment = fragment.replace(/<title\b[^>]*>[\s\S]*?<\/title>/giu, "");
+  // Clean Word HYPERLINK field leaks like `href="https://...&quot; \t &quot;_blank"`
+  fragment = fragment.replace(
+    /href="([^"&]+?)(?:&quot;|")[\s\\t]+(?:&quot;|")_blank"/giu,
+    'href="$1"',
+  );
+  fragment = fragment.trim();
+
+  const targetNorm = normalizeCompareTitle(workTitle);
+  if (targetNorm.length > 0) {
+    const leadMatch = /^<(p|h1|h2|h3)\b[^>]*>([\s\S]*?)<\/\1>\s*/iu.exec(fragment);
+    if (leadMatch?.[2] !== undefined) {
+      const leadNorm = normalizeCompareTitle(leadMatch[2]);
+      if (leadNorm === targetNorm) {
+        fragment = fragment.slice(leadMatch[0].length).trimStart();
+      }
+    }
+  }
+  return fragment;
+}
+
 async function importWorks(
   deps: ImportDeps,
   manifest: BundleManifest,
@@ -309,7 +344,8 @@ async function importWorks(
   for (const work of manifest.works) {
     const htmlPath = assertSafeRelative(deps.bundleDir, work.contentHtmlPath);
     const rawHtml = await readFile(htmlPath, "utf8");
-    const contentHtml = sanitizeWorkHtml(rawHtml, work.slug).html;
+    const cleanedBody = extractCleanWorkBodyHtml(rawHtml, work.title);
+    const contentHtml = sanitizeWorkHtml(cleanedBody, work.slug).html;
     const publishedAt = publishedTimestamp(work.publishedYearMonth, deps.nowIso);
     const inserted = await insertOrSkip(
       deps.client,
@@ -829,12 +865,21 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
   const eventRows = await deps.client.execute("SELECT id FROM events");
   const eventIds = new Set(eventRows.rows.map((row) => String(row.id)));
   const trackRows = await deps.client.execute("SELECT id, event_id, slug FROM event_tracks");
-  const trackIds = new Set(trackRows.rows.map((row) => String(row.id)));
+  const trackEventById = new Map(
+    trackRows.rows.map((row) => [String(row.id), String(row.event_id)]),
+  );
   const trackIdByEventSlug = new Map(
     trackRows.rows.map((row) => [`${String(row.event_id)}:${String(row.slug)}`, String(row.id)]),
   );
-  const submissionRows = await deps.client.execute("SELECT id FROM event_submissions");
-  const submissionIds = new Set(submissionRows.rows.map((row) => String(row.id)));
+  const submissionRows = await deps.client.execute(
+    "SELECT id, event_id, track_id FROM event_submissions",
+  );
+  const submissionMetaById = new Map(
+    submissionRows.rows.map((row) => [
+      String(row.id),
+      { eventId: String(row.event_id), trackId: String(row.track_id) },
+    ]),
+  );
 
   for (const judge of manifest.eventJudges ?? []) {
     if (!eventIds.has(judge.eventId)) {
@@ -855,18 +900,29 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
   const judgeIds = new Set(judgeRows.rows.map((row) => String(row.id)));
 
   for (const review of manifest.reviews ?? []) {
-    const resolvedTrackId = trackIds.has(review.trackId)
-      ? review.trackId
-      : trackIdByEventSlug.get(`${review.eventId}:${review.trackId}`);
+    const resolvedTrackId =
+      trackEventById.get(review.trackId) === review.eventId
+        ? review.trackId
+        : trackIdByEventSlug.get(`${review.eventId}:${review.trackId}`);
     if (!eventIds.has(review.eventId) || resolvedTrackId === undefined) {
-      counters["reviews"] ??= emptyCounter();
-      counters["reviews"].skipped += 1;
-      continue;
+      throw new Error(
+        `Refusing review ${review.id}: track ${review.trackId} does not belong to event ${review.eventId}`,
+      );
     }
-    const submissionId =
-      review.submissionId !== null && submissionIds.has(review.submissionId)
-        ? review.submissionId
-        : null;
+    let submissionId: string | null = null;
+    if (review.submissionId !== null) {
+      const subMeta = submissionMetaById.get(review.submissionId);
+      if (
+        subMeta === undefined ||
+        subMeta.eventId !== review.eventId ||
+        subMeta.trackId !== resolvedTrackId
+      ) {
+        throw new Error(
+          `Refusing review ${review.id}: submission ${review.submissionId} does not match (${review.eventId}, ${resolvedTrackId})`,
+        );
+      }
+      submissionId = review.submissionId;
+    }
     const judgeId = review.judgeId !== null && judgeIds.has(review.judgeId) ? review.judgeId : null;
     const createdAt =
       review.publishedDateLabel !== null && /^\d{4}-\d{2}-\d{2}$/u.test(review.publishedDateLabel)

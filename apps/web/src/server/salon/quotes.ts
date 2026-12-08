@@ -348,7 +348,7 @@ async function resolveBookChapterQuote(
  * structured failure; never queries with an unsafe / ULID-shaped work slug.
  */
 export async function resolveSalonQuoteSource(
-  client: LibsqlClient,
+  client: Reader,
   actor: SessionActor,
   quoteSource: NonNullable<CreateSalonPostInput["quoteSource"]>,
   visibility: "public" | "members_only",

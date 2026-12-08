@@ -15,7 +15,7 @@ import type {
 
 import type { LibsqlClient } from "../db/index.ts";
 import { loadAnthologyBundle } from "../queries/anthology.ts";
-import { SALON_REFERENCE_MAX } from "./references.ts";
+import { parseSalonReferenceIds, SALON_REFERENCE_MAX } from "./references.ts";
 
 /** 合订本入口的最小篇数（08 §4 R3：1/2 篇不触发）。 */
 export const SALON_ANTHOLOGY_MIN_WORKS = 3;
@@ -47,33 +47,6 @@ function chunks<T>(items: readonly T[], size = IN_CHUNK): T[][] {
 /** 1/2 篇不摆出合订本装置，3 篇起才提供入口。 */
 export function shouldOfferSalonAnthology(cards: readonly SalonWorkMicroCardDto[]): boolean {
   return Array.isArray(cards) && cards.length >= SALON_ANTHOLOGY_MIN_WORKS;
-}
-
-/**
- * 读路径的引用 id 清洗：写入口按 §1.3 上限 30 篇截断，读路径必须复用同一上限
- * （`SALON_REFERENCE_MAX`）——历史 / 受损 JSON 即使更长，也只按正文首次出现
- * 顺序保留前 30 篇再交给 `loadAnthologyBundle`。
- */
-function parseThreadReferenceIds(raw: string | null): string[] {
-  if (typeof raw !== "string" || raw.length === 0) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  const seen = new Set<string>();
-  const ids: string[] = [];
-  for (const value of parsed) {
-    if (typeof value !== "string") continue;
-    const workId = value.trim();
-    if (workId.length === 0 || seen.has(workId)) continue;
-    seen.add(workId);
-    ids.push(workId);
-    if (ids.length >= SALON_REFERENCE_MAX) break;
-  }
-  return ids;
 }
 
 /**
@@ -116,7 +89,10 @@ export async function loadSalonThreadAnthologyBundle(
     works: [],
     skippedSlugs: [],
   };
-  const workIds = parseThreadReferenceIds(post.referenced_work_ids_json);
+  const workIds = parseSalonReferenceIds(post.referenced_work_ids_json).slice(
+    0,
+    SALON_REFERENCE_MAX,
+  );
   if (workIds.length === 0) return empty;
 
   const slugById = await loadSlugsForWorkIds(client, workIds);

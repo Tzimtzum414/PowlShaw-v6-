@@ -25,10 +25,16 @@ function authorized(request: Request): "ok" | "unauthorized" | "unconfigured" {
 export async function POST(request: Request): Promise<NextResponse> {
   const auth = authorized(request);
   if (auth === "unconfigured") {
-    return NextResponse.json({ error: "cleanup_not_configured" }, { status: 503 });
+    return NextResponse.json(
+      { error: "cleanup_not_configured" },
+      { status: 503, headers: { "cache-control": "private, no-store" } },
+    );
   }
   if (auth === "unauthorized") {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { error: "unauthorized" },
+      { status: 401, headers: { "cache-control": "private, no-store" } },
+    );
   }
   // Production cleanup is a separate, explicit opt-in: possessing the bearer
   // secret must not silently enable destructive retention work.

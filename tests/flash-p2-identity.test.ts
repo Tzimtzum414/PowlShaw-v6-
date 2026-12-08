@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DatabaseHandle } from "../packages/db/src/client";
 import {
   PASSWORD_HASH_ALGORITHM,
@@ -25,6 +25,7 @@ import {
   RESET_CODE_ALPHABET,
   RESET_CODE_LENGTH,
   RESET_CODE_TTL_MS,
+  UNTRUSTED_CLIENT_IP,
   clientIpFromHeaders,
   constantTimeStringEqual,
   generateResetCode,
@@ -360,17 +361,37 @@ describe("tokens.ts", () => {
     expect(hashResetCode(raw)).not.toBe(hashResetCode("ABCD2345EFGJ"));
   });
 
-  it("derives the client IP from Vercel then real-ip, ignoring spoofable headers", () => {
-    const both = new Headers({
-      "x-vercel-forwarded-for": "203.0.113.7, 70.41.3.18",
-      "x-real-ip": "10.0.0.1",
-    });
-    expect(clientIpFromHeaders(both)).toBe("203.0.113.7");
-    expect(clientIpFromHeaders(new Headers({ "x-real-ip": "198.51.100.4" }))).toBe("198.51.100.4");
-    expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.55" }))).toBe("unknown");
-    expect(clientIpFromHeaders(new Headers({ "x-real-ip": "not an ip!" }))).toBe("unknown");
-    expect(clientIpFromHeaders(new Headers())).toBe("unknown");
-    expect(clientIpFromHeaders(new Headers({ "x-real-ip": "2001:DB8::1" }))).toBe("2001:db8::1");
+  it("derives the client IP from Vercel then real-ip on the platform", () => {
+    vi.stubEnv("VERCEL", "1");
+    try {
+      const both = new Headers({
+        "x-vercel-forwarded-for": "203.0.113.7, 70.41.3.18",
+        "x-real-ip": "10.0.0.1",
+      });
+      expect(clientIpFromHeaders(both)).toBe("203.0.113.7");
+      expect(clientIpFromHeaders(new Headers({ "x-real-ip": "198.51.100.4" }))).toBe(
+        "198.51.100.4",
+      );
+      expect(clientIpFromHeaders(new Headers({ "x-forwarded-for": "203.0.113.55" }))).toBe(
+        "unknown",
+      );
+      expect(clientIpFromHeaders(new Headers({ "x-real-ip": "not an ip!" }))).toBe("unknown");
+      expect(clientIpFromHeaders(new Headers())).toBe("unknown");
+      expect(clientIpFromHeaders(new Headers({ "x-real-ip": "2001:DB8::1" }))).toBe("2001:db8::1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("collapses client-supplied forwarding headers off-platform (M14)", () => {
+    delete process.env.VERCEL;
+    delete process.env.PS_TRUST_PROXY_IP;
+    expect(clientIpFromHeaders(new Headers({ "x-real-ip": "203.0.113.9" }))).toBe(
+      UNTRUSTED_CLIENT_IP,
+    );
+    expect(
+      clientIpFromHeaders(new Headers({ "x-vercel-forwarded-for": "198.51.100.9, 203.0.113.9" })),
+    ).toBe(UNTRUSTED_CLIENT_IP);
   });
 
   it("hashes IPs with a stable ps-ip preimage and lowercase hex output", () => {

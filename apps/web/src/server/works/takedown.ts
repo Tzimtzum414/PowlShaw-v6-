@@ -8,6 +8,7 @@ import type { CacheTag } from "@powlshaw/contracts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
 import { schedulePendingTagDrain } from "../cache/drain.ts";
+import { scheduleSearchReindex } from "../events/reveal-drain.ts";
 import {
   mergePendingTagsWithOverflowInTransaction,
   type PendingTagsSnapshot,
@@ -130,6 +131,9 @@ export async function takeDownWork(
     };
   });
   if (outcome.ok) {
+    // D22 narrows the reader audience: the work's document must leave the index
+    // (or narrow scope) before the cron fallback would run.
+    scheduleSearchReindex(client);
     // Best-effort expiry for the current request. The durable queue keeps the
     // registrations until the two-pass drain observes a later dispatch; never
     // confirm from a single synchronous expiry (it is not a backend ack).

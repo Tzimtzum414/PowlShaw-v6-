@@ -65,7 +65,7 @@ export interface BundleAuthor {
   readonly legacySourceId: string;
   readonly slug: string;
   readonly displayName: string;
-  readonly isClaimable: false;
+  readonly isClaimable: boolean;
   readonly linkVisibility: "strictly_isolated";
 }
 

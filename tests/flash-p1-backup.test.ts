@@ -14,6 +14,7 @@ import {
 import { generateAgeIdentity } from "../apps/web/src/server/backup/crypto";
 import { runCleanupExpired } from "../apps/web/src/server/backup/cleanup";
 import { LocalStorageProvider } from "../apps/web/src/server/storage/local-storage";
+import type { BucketName } from "../apps/web/src/server/storage/types";
 import { createDatabase } from "../packages/db/src/client";
 import { migrate } from "../packages/db/src/migrate";
 
@@ -22,6 +23,15 @@ const AGE_MAGIC = Buffer.from("age-encryption.org/v1\n", "utf8");
 const DATE_KEY = "20261203";
 const OLD = "2024-01-01T00:00:00.000Z";
 const RECENT = "2026-12-02T00:00:00.000Z";
+
+class FailingStagingProvider extends LocalStorageProvider {
+  failStaging = true;
+
+  override async deleteObject(bucket: BucketName, key: string): Promise<void> {
+    if (this.failStaging && bucket === "staging") throw new Error("r2 unavailable");
+    await super.deleteObject(bucket, key);
+  }
+}
 
 async function makeDir(prefix: string): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
@@ -289,6 +299,30 @@ describe("cleanup backup gate", () => {
     await provider.putObject("media", "works/w1/old.png", new Uint8Array([9]), {
       contentType: "image/png",
     });
+    // M9 — an abandoned presigned upload must be swept; a committed job (and
+    // its staging object pointer) must survive the same pass.
+    await db.client.execute({
+      sql: `INSERT INTO upload_jobs
+              (id, uploader_user_id, purpose, staging_key, expected_mime, declared_bytes, max_bytes,
+               status, attempt_count, expires_at, updated_at, created_at)
+            VALUES ('up-old', 'u1', 'work_pdf', 'uploads/u1/up-old', 'application/pdf', 3, 3,
+                    'pending_upload', 0, ?, ?, ?)`,
+      args: [OLD, OLD, OLD],
+    });
+    await db.client.execute({
+      sql: `INSERT INTO upload_jobs
+              (id, uploader_user_id, purpose, staging_key, expected_mime, declared_bytes, max_bytes,
+               status, attempt_count, expires_at, updated_at, created_at)
+            VALUES ('up-committed', 'u1', 'work_pdf', 'uploads/u1/up-committed', 'application/pdf', 3, 3,
+                    'committed', 1, ?, ?, ?)`,
+      args: [OLD, OLD, OLD],
+    });
+    await provider.putObject("staging", "uploads/u1/up-old", new Uint8Array([1]), {
+      contentType: "application/pdf",
+    });
+    await provider.putObject("staging", "uploads/u1/up-committed", new Uint8Array([1]), {
+      contentType: "application/pdf",
+    });
 
     const verified = await verifyDailyBackup({ provider, dateKey: DATE_KEY });
     expect(verified.ok).toBe(true);
@@ -320,6 +354,76 @@ describe("cleanup backup gate", () => {
     );
     expect(JSON.parse(String(settings.rows[0]?.["value_json"]))).toBe(NOW.toISOString());
     expect(await provider.headObject("media", "works/w1/old.png")).toBeNull();
+    expect(result.deleted["upload_jobs_expired"]).toBe(1);
+    expect(result.deleted["upload_staging_objects_deleted"]).toBe(1);
+    expect(await provider.headObject("staging", "uploads/u1/up-old")).toBeNull();
+    expect(await provider.headObject("staging", "uploads/u1/up-committed")).not.toBeNull();
+    const remainingJobs = await db.client.execute("SELECT id FROM upload_jobs ORDER BY id");
+    expect(remainingJobs.rows.map((row) => row["id"])).toEqual(["up-committed"]);
+    db.client.close();
+  });
+
+  it("keeps the backup marker unwritten when upload staging deletion fails, then retries", async () => {
+    const db = await openDb("cleanup-upload-failure.db");
+    await seedCore(db.client);
+    const bundleDir = await makeDir("powlshaw-bundle-");
+    const mediaDir = await makeDir("powlshaw-media-");
+    await mkdir(join(mediaDir, "works/w1"), { recursive: true });
+    await writeFile(join(mediaDir, "works/w1/old.png"), Buffer.from([9]));
+    await writeFile(join(mediaDir, "works/w1/fresh.png"), Buffer.from([8]));
+    await writeDisasterBundle({ client: db.client, bundleDir, mediaDir, now: NOW });
+
+    const storageDir = await makeDir("powlshaw-storage-");
+    const provider = new LocalStorageProvider(storageDir);
+    await publishBackup(provider, bundleDir);
+    await db.client.execute({
+      sql: `INSERT INTO upload_jobs
+              (id, uploader_user_id, purpose, staging_key, expected_mime, declared_bytes, max_bytes,
+               status, attempt_count, expires_at, updated_at, created_at)
+            VALUES ('up-old', 'u1', 'work_pdf', 'uploads/u1/up-old', 'application/pdf', 1, 3,
+                    'failed', 1, ?, ?, ?)`,
+      args: [OLD, OLD, OLD],
+    });
+    await provider.putObject("staging", "uploads/u1/up-old", new Uint8Array([1]), {
+      contentType: "application/pdf",
+    });
+
+    const failing = new FailingStagingProvider(storageDir);
+    const failed = await runCleanupExpired({
+      client: db.client,
+      provider: failing,
+      now: NOW,
+      dateKey: DATE_KEY,
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.deleted["upload_jobs_expired"]).toBe(0);
+    expect(failed.deleted["upload_staging_objects_deleted"]).toBe(0);
+    expect(failed.errors.join(" ")).toContain("upload staging: 1");
+    const markerAfterFailure = await db.client.execute(
+      "SELECT count(*) AS c FROM site_settings WHERE key = 'backup.last_verified_at'",
+    );
+    expect(Number(markerAfterFailure.rows[0]?.["c"])).toBe(0);
+    const failedMarker = await db.client.execute(
+      "SELECT count(*) AS c FROM site_settings WHERE key = 'cleanup.last_failed_at'",
+    );
+    expect(Number(failedMarker.rows[0]?.["c"])).toBe(1);
+    expect(await provider.headObject("staging", "uploads/u1/up-old")).not.toBeNull();
+
+    failing.failStaging = false;
+    const retried = await runCleanupExpired({
+      client: db.client,
+      provider: failing,
+      now: NOW,
+      dateKey: DATE_KEY,
+    });
+    expect(retried.ok).toBe(true);
+    expect(retried.deleted["upload_jobs_expired"]).toBe(1);
+    expect(retried.deleted["upload_staging_objects_deleted"]).toBe(1);
+    expect(await provider.headObject("staging", "uploads/u1/up-old")).toBeNull();
+    const markerAfterRetry = await db.client.execute(
+      "SELECT value_json FROM site_settings WHERE key = 'backup.last_verified_at'",
+    );
+    expect(JSON.parse(String(markerAfterRetry.rows[0]?.["value_json"]))).toBe(NOW.toISOString());
     db.client.close();
   });
 

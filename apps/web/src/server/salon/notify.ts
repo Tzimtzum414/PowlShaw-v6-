@@ -51,6 +51,7 @@ export async function insertSalonReplyNotification(
             FROM salon_posts p
             JOIN users u ON u.id = p.user_id
            WHERE p.id = ?
+             AND p.deleted_at IS NULL
              AND p.user_id <> ?
              AND u.status = 'active'
              AND u.is_active = 1`,

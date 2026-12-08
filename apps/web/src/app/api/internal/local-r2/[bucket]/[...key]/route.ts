@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { localStorageAllowed } from "../../../../../../server/storage";
+import { tryDecodePathSegments } from "../../../../../../server/http/percent-decode";
 import {
   LocalStorageProvider,
   DEFAULT_LOCAL_STORAGE_ROOT,
@@ -71,8 +72,11 @@ interface RouteContext {
 export async function PUT(request: Request, context: RouteContext): Promise<Response> {
   if (!localStorageAllowed()) return new Response(null, { status: 404 });
   const { bucket, key } = await context.params;
-  const storageKey = key.map((part) => decodeURIComponent(part)).join("/");
-  if (!isBucketName(bucket)) return NextResponse.json({ error: "unknown_bucket" }, { status: 404 });
+  const decodedKey = tryDecodePathSegments(key);
+  if (decodedKey === null || !isBucketName(bucket)) {
+    return NextResponse.json({ error: "not_found" }, { status: 404 });
+  }
+  const storageKey = decodedKey.join("/");
 
   const url = new URL(request.url);
   const expires = Number(url.searchParams.get("expires"));
@@ -115,8 +119,11 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
   if (!localStorageAllowed()) return new Response(null, { status: 404 });
   const { bucket, key } = await context.params;
-  const storageKey = key.map((part) => decodeURIComponent(part)).join("/");
-  if (!isBucketName(bucket)) return NextResponse.json({ error: "unknown_bucket" }, { status: 404 });
+  const decodedKey = tryDecodePathSegments(key);
+  if (decodedKey === null || !isBucketName(bucket)) {
+    return NextResponse.json({ error: "not_found" }, { status: 404 });
+  }
+  const storageKey = decodedKey.join("/");
 
   const url = new URL(request.url);
   const expires = Number(url.searchParams.get("expires"));

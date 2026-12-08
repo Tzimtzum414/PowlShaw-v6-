@@ -2,7 +2,8 @@ import { cacheTag, isCacheTag, type CacheTag } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
 
-const CLOCK_EXCLUDED_KEY = "clock.excluded_work_ids";
+export const CLOCK_EXCLUDED_KEY = "clock.excluded_work_ids";
+export const SALON_D22_RESTRICTION_FIELD = "d22AudienceRestricted";
 const AFFECTED_WORKS = "WITH affected_works(id) AS (SELECT value FROM json_each(?))";
 const WORK_IDS = "SELECT id FROM affected_works";
 const AFFECTED_SALON_POST = `(
@@ -98,11 +99,16 @@ export async function narrowWorkDependentsInTransaction(
            )`,
     args: [workIdsJson, nowIso],
   });
+  // Persist the decision on the post, even if its citations are edited later.
   const salonPosts = await tx.execute({
     sql: `${AFFECTED_WORKS}
-          UPDATE salon_posts SET visibility = 'members_only', updated_at = ?
+          UPDATE salon_posts
+             SET visibility = 'members_only', updated_at = ?,
+                 source_ref_json = json_patch(
+                   CASE WHEN json_valid(source_ref_json) THEN source_ref_json ELSE '{}' END, ?
+                 )
            WHERE visibility = 'public' AND ${AFFECTED_SALON_POST}`,
-    args: [workIdsJson, nowIso],
+    args: [workIdsJson, nowIso, JSON.stringify({ [SALON_D22_RESTRICTION_FIELD]: true })],
   });
   const askboxItems = await tx.execute({
     sql: `${AFFECTED_WORKS}

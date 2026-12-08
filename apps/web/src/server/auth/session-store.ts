@@ -40,9 +40,10 @@ export interface SessionCookieSpec {
 }
 
 export function secureCookies(): boolean {
-  if (process.env["PS_SECURE_COOKIES"] === "1") return true;
-  if (process.env["PS_SECURE_COOKIES"] === "0") return false;
-  return process.env.NODE_ENV === "production";
+  // `Secure` is non-negotiable in production: an env typo must not silently
+  // downgrade the session cookies. Local http dev may still opt in.
+  if (process.env.NODE_ENV === "production") return true;
+  return process.env["PS_SECURE_COOKIES"] === "1";
 }
 
 /** Builds token material without touching the database (usable inside a transaction). */

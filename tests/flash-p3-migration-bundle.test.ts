@@ -163,7 +163,17 @@ describe("bundle assembly", () => {
     expect(manifest.works).toHaveLength(3);
     expect(manifest.media).toHaveLength(1);
     expect(manifest.workAuthors.every((item) => item.isRevealed)).toBe(true);
-    expect(manifest.authors.every((author) => !author.isClaimable)).toBe(true);
+    expect(manifest.authors.find((author) => author.displayName === "张三")?.isClaimable).toBe(
+      true,
+    );
+    expect(
+      manifest.authors
+        .filter((author) => /^(?:破晓)?(?:编辑室|编辑部|官方|佚名|无名)$/u.test(author.displayName))
+        .every((author) => !author.isClaimable),
+    ).toBe(true);
+    expect(manifest.authors.every((author) => author.linkVisibility === "strictly_isolated")).toBe(
+      true,
+    );
     expect(manifest.submissions.length).toBeGreaterThanOrEqual(2);
     expect(manifest.literaryClock.length).toBeGreaterThanOrEqual(1);
     expect(manifest.literaryClock[0]?.workId).toMatch(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/u);
@@ -231,6 +241,8 @@ describe("bundle assembly", () => {
       ),
     );
     expect(author?.displayName).toBe("校正作者");
+    expect(author?.isClaimable).toBe(true);
+    expect(author?.linkVisibility).toBe("strictly_isolated");
   });
 
   it("registers DOCX inline images as media ids instead of data or proxy URLs", async () => {

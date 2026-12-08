@@ -34,9 +34,11 @@ export async function POST(request: Request): Promise<Response> {
     now: new Date(),
   });
   if (!result.ok) {
+    const retryAfter = result.retryAfterSeconds ?? null;
     return privateJson(
-      { error: result.code, retryAfterSeconds: result.retryAfterSeconds ?? null },
+      { error: result.code, retryAfterSeconds: retryAfter },
       result.status,
+      retryAfter === null ? undefined : { "retry-after": String(retryAfter) },
     );
   }
   return privateJson({ claimId: result.claimId, authorSlug: result.authorSlug }, 201);

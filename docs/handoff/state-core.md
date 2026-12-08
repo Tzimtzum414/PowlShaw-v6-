@@ -90,7 +90,7 @@ CSP_BUILD_CHECK=1 CSP_E2E=1 pnpm exec vitest run tests/flash-csp-nonce.test.ts
 | `pnpm install --frozen-lockfile --offline` | 0 | pnpm 11.19.0；793 packages reused |
 | `POWLSHAW_LOCAL_DATA_DIR=<tmp> node scripts/db-fk-check.mjs --url "file:<tmp>/local.db" --keep` | 0 | 5 migrations / 50 tables / FTS5 ok / 0 FK / integrity ok |
 | `POWLSHAW_LOCAL_DATA_DIR=<tmp> pnpm build` | 0 | Next 16.4.6；58 static pages；`/` dynamic；phase0-csp finalizer 通过 |
-| `CSP_BUILD_CHECK=1 CSP_E2E=1 POWLSHAW_LOCAL_DATA_DIR=<tmp> pnpm exec vitest run tests/flash-csp-nonce.test.ts` | 0 | 31/31；含 `/` tag 失效 nonce 刷新、`/home`/`/wander` 缓存重放阻断 |
+| `CSP_BUILD_CHECK=1 CSP_E2E=1 POWLSHAW_LOCAL_DATA_DIR=<tmp> pnpm exec vitest run tests/flash-csp-nonce.test.ts` | 0 | 31/31（**仅当显式设置 `CSP_E2E=1` 且构建已 finalize**；未设时为 23 passed + 8 skipped，跳过不得计为通过）；含 `/` tag 失效 nonce 刷新、`/home`/`/wander` 缓存重放阻断 |
 | `POWLSHAW_LOCAL_DATA_DIR=<tmp> pnpm verify` | 0 | 57 files；1321 passed + 8 skipped；lint/typecheck/db-fk-check 全绿 |
 | `pnpm exec vitest run tests/next-phase0-csp.test.ts` | 0 | 19/19（t6） |
 | `pnpm exec vitest run tests/flash-p3-import.test.ts` | 0 | 19/19（t4；t15 在历史 18/18 上新增 1 条 T8-01 逐作品回归） |
@@ -120,8 +120,8 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
 
 ## 8. 残余风险与交接
 
-- **16 条 `PENDING_UI_HANDOFF`**：仍为 hash-only 静态/ISR 壳；内容变更会复现 CSP 风险，测试会 fail-closed。UI 分支必须逐条处理。
-- **`phase0-csp.mjs` 冻结归属**：当前哈希与主裁授权的 `2206ee…` 一致，但文件相对 HEAD 仍是 modified；提交/合并前需主窗确认冻结窗口所有权，不能由 Core 自行提交。
+- **16 条 `PENDING_UI_HANDOFF`**：仍为 hash-only 静态/ISR 壳；内容变更会复现 CSP 风险，测试会 fail-closed。UI 分支必须逐条加 `await connection()`（页面或其数据查询内）转 per-request nonce；`revalidate` 路由段配置在 `cacheComponents` 下已被 Next 16 移除，且旧 `revalidate = false` 也挡不住布局级 `site-copy` tag 的按需失效。
+- **`phase0-csp.mjs` 冻结归属**：当前哈希与主裁授权的 `2206ee…` 一致；HEAD `8144e90` 中该文件已干净（a4 审计结论），后续任何改动仍需主窗确认冻结窗口所有权，不能由 Core 自行提交。
 - **Windows 构建 139**：t11 曾出现 2 次 `exit 139 / 3221225477`（`Segmentation fault`），第三次成功；t9 当前工作树与干净副本两次 build 均首次 exit 0。无持续失败，但保留平台抖动记录。
 - **运行环境未覆盖**：未推送/运行 GitHub Actions，未验证 Turso Cloud/R2/Fluid Compute，未做真实浏览器 hydration；CSP E2E 是生产 HTTP/HTML 级验证。
 - **t9 写范围**：只编辑 `docs/handoff/state-core.md`；未改代码、测试、冻结文件，未 commit/push/deploy。
@@ -159,3 +159,20 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
 - **数据边界**：沿用 `reading_books`、`reading_chapters`、`reading_enrollments`、`reading_essays`、`margin_bubbles`、`margin_bubble_replies`、`margin_bubble_reactions` 及现有媒体／通知／限流表；无迁移、无 D73 休眠表读写。共享 [local.db](../../.local-data/local.db) 当次只读盘点：2 本书／3 章／1 条报名／2 篇书评；气泡、通知各 0；未改数据。
 - **门禁**：在与实现提交一致的独立源码树 `be3eac60446a2d594d9e877817acf3660dfadf0a` 按序跑通 `pnpm verify`（61 文件／1,376 用例，含 P5 独立锁 15 项；5 个迁移／50 张表／FTS5、完整性通过／0 FK 违规）和 `pnpm build`（Next 16.4.6／Turbopack／静态预渲染／CSP；Windows 以 `CIRCLE_NODE_TOTAL=2` 使用一个 worker 和已迁移临时 SQLite 库）。
 - **ff-review**：完成两位只读评审的规范／架构与状态／安全／可靠性复核；末轮摘句归一化缺陷已修复并经独立合成用例证实，无未解决 P0/P1。未夹带共享树其他改动，未推送或部署；UI 集成、Turso Cloud／R2 多实例行为未联验。
+
+## P6：讨论室后端（待封板，2026-12-09）
+
+- `feat/core`：Flash 实现 `b4be17d`，Sol 独立锁定 `0ec5b0d966c60bef0f90aeb7794a0f54eb4c4d2d` 的 [12 条本地防御回归](../../tests/sol-redteam/p6.redteam.test.ts)与[合成夹具](../../tests/fixtures/sol-redteam-p6.json)。基线 9 过／3 失败；修补后 12/12，锁定测试与夹具零差异。
+- **修补候选（未提交）**：[讨论室写入口](../../apps/web/src/server/salon/write.ts)拒绝显式二级回复目标（400）。公开署名复核笔名认领、引用关系及相关作品的完整揭面状态。写事务内重查原帖、引用可见性和所有保留的[引文](../../apps/web/src/server/salon/quotes.ts)，包括共读章节；普通编辑保留原有署名行为。[D22 级联](../../apps/web/src/server/works/audience-restriction.ts)同事务持久化帖级限制，去掉引用或源作品再次公开都不会解除已有收窄，无需迁移。
+- **接入与数据**：沿用 `salon_posts`、`salon_replies`、现有读源、通知、限流及缓存标签，无新增迁移或 API 路由。[讨论室服务](../../apps/web/src/server/salon/index.ts)提供读模型与写入口；未来 UI 的写 Server Action／Route Handler 必须先直调 `getSession()`，成员视图不得进入公共缓存。`/lore*` 308 到 `/lab`，`/lab/*` 404；静态总厅仍由 UI 工作树接入。本轮仅使用合成内存库和临时迁移库，未写共享本地数据库。
+- **验证**：隔离树以 `0ec5b0d` 为基线，仅叠加本轮三处服务文件。`pnpm test tests/sol-redteam/p6.redteam.test.ts tests/flash-p6- tests/flash-p2-identity.test.ts` 为 19 套／487 条通过，另有 4 条临时复核用例通过（D22 持久收窄、存量作品／共读引文、部分揭面署名）。锁定断言与夹具零差异。`pnpm db:fk-check` 核验 5 个迁移／50 表／0 外键违规，D73 八表零写入。
+- **ff-review**：规格与架构复核通过；状态、安全与可靠性复核确认 D22 帖级限制持久化、旧引文逐次验权两项 P1 均已关闭，无剩余 P0/P1。未联验 UI 写入口；存量畸形引文快照须显式移除后可编辑。
+- **全仓阻塞，未封板**：隔离树 `pnpm verify` 的格式、lint、类型均通过，[基线既有 R2 鉴权回归](../../tests/flash-r2-auth-hardening.test.ts#L140-L177)失败 2 条（跨站 POST 入口、生产 Cookie `Secure`），1,982 过／23 跳过；共享树的早期验证另被并行格式改动阻断。`pnpm build` 已编译且通过 TypeScript，在 [`/home` 的预渲染](../../apps/web/src/app/(editorial)/home/page.tsx)失败，原始提交树同样失败。待鉴权与 UI 侧变更分别入库、并行 P6 读模型合流后，在干净候选上重跑双门禁再提交封板。
+
+## 全站审计收口（Wave 1 & Wave 2 封板，2026-12-09）
+
+- **Wave 1 数据清洗与 `v6-clean.db` 重建**：
+  - 清洗非作品文件（章程 PDF、第一轮对战表、写作实验室规则）并保留第 3 届科幻决赛图稿《第3届破晓图像档案》；修复 `import-bundle.ts` 裸露 HTML `<title>` 与 Word 畸形超链接属性；具名历史作者落库 `is_claimable = 1`、佚名/官方保持 `0`；跨作品共享图片改为按 `(ownerId, bundlePath)` 独立归属并分配唯一 `storageKey`；过滤 `"赛况"`/`"+"`/`"-"`/`"。"` 及算式/Excel 错误伪评议；修复 `literary-clock.ts` 前导标点截断（800 条零前导标点）；对齐 `verify-migration.ts` 的 `track.slug -> track.id` 映射与 PDF 作品 `plainText` 检索投影口径。
+  - 洁净实库 `E:\Tzimtzum\powlshaw\.shared-local-data\v6-clean.db`（36 活动 / 50 赛道 / 694 作品 / 694 作者 / 3,549 评议 / 145 评委 / 78 媒体 / 4,243 检索文档 / 8 休眠表全 0 行）通过 `verify-migration.ts --json` **21/21 全绿**。
+- **Wave 2 后端安全与读模型收口**：
+  - 统一 `reviews/queries.ts` `ELIGIBLE_REVIEW_PREDICATE_SQL` 与 `extractVisibleText` 契约导出；`proxy/gate.ts` 按 V6 `00-master §4.3` 对游客放行 `/reading`、`/reading/[slug]` 与 `/reading/[slug]/essays`（章节与写作仍 403/307 拦截）；`queries/salon.ts` 补齐共读下架/防剧透读时实时校验、`IN` 分块、`onlyOp` SQL 层前置过滤、合订本导出公开作品过滤；`salon/write.ts` 补齐 `createSalonReply` / `deleteSalonReply` 事务内并发守卫；`salon/notify.ts` 拒绝已删主帖发通知；`salon/anthology.ts` 消除重复解析器；新增 `tests/flash-wave2-hardening.test.ts`（5/5）并通过全量双门禁（`pnpm build` + `pnpm verify`）。
