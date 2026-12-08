@@ -45,6 +45,15 @@
   - `db:fk-check`：`50 tables, FTS5 ok, 0 FK violation(s), integrity ok`
 - `pnpm build` → **exit 0**（Turbopack + `cacheComponents: true`；`ƒ Proxy (Middleware)`，静态/Partial Prerender 清单正常输出）
 
+### 2.1 干净树复跑（2026-12-09 03:44–03:50）
+
+在 `git worktree`（`E:\Tzimtzum\powlshaw-p6-gate`，detached）里用 **只含 P6 血统** 的树复跑：基座 `71d6aae`（含 `b4be17d`/`8144e90`/`efd9bbc`）+ cherry-pick `7723451`（补 `search-text.ts` 依赖）；数据库用 `node --import ./scripts/ts-run.mjs apps/web/scripts/seed-local.ts --reset` 现场生成（69 行），并临时补 UI 三页 `export const instant = false;`（UI 棒归属，见 §4.2）。
+
+- `pnpm verify` → **exit 0**：prettier / eslint / `tsc --noEmit` clean；`Test Files 88 passed (88)` / `Tests 1941 passed | 23 skipped (1964)`；`db:fk-check` 50 表 / FTS5 ok / 0 FK。
+- `pnpm build` → **exit 0**（Turbopack + `cacheComponents: true` + `phase0-csp.mjs` 哈希白名单）。
+
+结论：**P6 代码本身在干净树上双门禁可复现**；冷构建的两个外部前置（可迁移的数据库、UI 三页 `instant = false`）不属 P6 提交，见 §4.2。
+
 复现：
 
 ```bash
@@ -74,15 +83,16 @@ pnpm build
    - 只从 `apps/web/src/server/salon/index.ts` 取读模型/写入函数，禁止直连 `queries/salon.ts` 以外的私有层；
    - 动态 viewer 分支必须 `withPrivateNoStore(...)`，静态壳才能留在 `'use cache'`；
    - `/lab` 单页 no-store，7 项不可点击（BP 对决 `待上线` / `pawlkmon go` `策划中`）。
-2. **提交树 ≠ 门禁工作树**：门禁跑在含外部并发脏文件的工作树上；`b4be17d` 按白名单未纳入：
-   - `apps/web/src/app/(editorial)/home/page.tsx`、`(editorial)/wander/page.tsx`、`(prologue)/page.tsx` 的 `export const instant = false;`
-   - `apps/web/src/server/seo/feed.ts` + `tests/flash-p3-feed.test.ts` 的 notes 锚点修复（`/salon/notes#note-<id>`）。
+2. **提交树与门禁树的外部差异（已用干净树复核，仍有 3 个前置）**：`b4be17d` 之后为闭合干净检出又补了两个**依赖提交**：`7723451`（`apps/web/src/lib/server/search-text.ts`，`documents.ts:16` 的必需依赖，原先未跟踪）与 `8eca086`（`apps/web/src/server/http/origin.ts`，已提交的 r2 测试 `tests/flash-r2-auth-hardening.test.ts:18` 的必需依赖，原先未跟踪）。干净树复跑（§2.1）仍发现以下**外部前置**，Sol 合并前必须确认归属：
+   - UI 三页 `apps/web/src/app/(editorial)/home/page.tsx`、`(editorial)/wander/page.tsx`、`(prologue)/page.tsx` 需要 `export const instant = false;` 才能冷构建（属 UI 棒，core worktree 按 `AGENTS.md §2.3` 不写 UI 路由）。
+   - `apps/web/src/server/seo/feed.ts` + `tests/flash-p3-feed.test.ts` 的 notes 锚点修复（`/salon/notes#note-<id>`）仍只在工作树未提交。
+   - `tests/flash-r2-auth-hardening.test.ts`（提交 `b445d0d`）在**干净检出上仍有 2 例失败**：它期望的 `apps/web/src/proxy.ts` + `apps/web/src/server/auth/session-store.ts` 改动仍在共享工作树未提交；其中 `proxy.ts` 的未提交差异会**删除 `INTERNAL_USER_HEADER` / `signInternalUser` 签名注入**，属安全面变更，captain 未替其作者提交，需鉴权车道复核后自行落盘。
 
-   这些属于其他会话（同 cwd `session-cdd4df4e`）或 UI 棒；Sol 在干净检出上跑门禁若出现差异，先确认这两组文件归属，**不得用 `git checkout <rev> -- <他人路径>` 强行回退**（本轮已因此撞过车）。
+   Sol 在干净检出上跑门禁若出现差异，先确认上述文件归属，**不得用 `git checkout <rev> -- <他人路径>` 强行回退**（本轮已因此撞过车）。
 3. **F2 语义已按 spec 收紧**：byline 需要“被本帖引用/摘句作品署名”。若 UI 提供笔名下拉，请按此口径过滤候选，避免 403 体验。若产品判断应放宽为“仅认领”，需先改 spec 再改测试，勿单边改码。
 4. **未做**（不在 P6 后端范围）：`archive` 快照导出路由、`/salon` 页面的 server actions/Route Handlers 接线、页面级 no-store 验证。合订本只提供 `SalonThreadAnthologyBundle`（`works` + `skippedSlugs`），四入口（章节页/插图/气泡/全站检索）的 UI 复用仍需 UI 棒落地。
 5. **既有 flake**：`tests/p1-v6-rework.test.ts:69` 在并行满载下偶发 5s 超时（单跑 9/9 稳定），与 P6 无关。
-6. **外部联调顺手修（非 P6，已单独提交）**：`apps/web/src/server/search/documents.ts` 的 `rebuildReviewSearchDocument` 原 `LEFT JOIN submissions` 指向 V5 表名，V6 50 表只有 `event_submissions`（`reviews.submission_id` 即引用它），真实重建会抛 `no such table: submissions`。已改为 `LEFT JOIN event_submissions` 并新增 `tests/search-review-document.test.ts`（2 例：published 生成 review 文档 + FTS、draft 删除文档），聚焦 14 例全绿。该问题由并发迁移会话发现，不属于 P6 规格范围。
+6. **外部联调顺手修（非 P6，已单独提交）**：`apps/web/src/server/search/documents.ts` 的 `rebuildReviewSearchDocument` 原 `LEFT JOIN submissions` 指向 V5 表名，V6 50 表只有 `event_submissions`（`reviews.submission_id` 即引用它），真实重建会抛 `no such table: submissions`。已改为 `LEFT JOIN event_submissions` 并新增 `tests/search-review-document.test.ts`（2 例：published 生成 review 文档 + FTS、draft 删除文档），聚焦 14 例全绿。该修复的正文依赖 `apps/web/src/lib/server/search-text.ts` 原先未跟踪，已随 `7723451` 入库（干净检出的 `tsc` 才不会 TS2307）。该问题由并发迁移会话发现，不属于 P6 规格范围。
 7. **灾备观察**：`apps/web/src/server/backup/bundle.ts` 的 `dumpDatabase` 会遍历 `TABLE_NAMES`（含 8 张休眠表）做全库快照读取；静态审计判 PASS（非业务入口），relay 建议措辞保持“静态零入口；休眠表仅存在于 contracts 注册表与灾备全表快照”。
 
 ---
