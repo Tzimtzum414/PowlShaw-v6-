@@ -24,8 +24,10 @@ export const GET = async (
   if (auth.actor === null) return privateJson({ error: "unauthorized" }, 401);
 
   const { slug } = await context.params;
+  const chapterSlug = new URL(request.url).searchParams.get("chapterSlug");
   const state = await loadPrivateWorkViewerState(handle.client, {
     slug,
+    chapterSlug,
     viewer: { id: auth.actor.id, status: auth.actor.status },
   });
   if (state === null) return privateJson({ error: "not_found" }, 404);

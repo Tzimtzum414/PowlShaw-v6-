@@ -4,8 +4,31 @@ import { upsertReadingEssayInputSchema } from "@powlshaw/contracts";
 import { authenticateRequest } from "../../../../../server/auth/session-store";
 import { getDatabase } from "../../../../../server/db";
 import { privateJson } from "../../../../../server/http/private-response";
-import { upsertReadingEssay } from "../../../../../server/reading/essays";
+import {
+  loadExpandedReadingEssay,
+  loadMyBookEssayWorkspace,
+  upsertReadingEssay,
+} from "../../../../../server/reading/essays";
 import { schedulePendingTagDrain } from "../../../../../server/cache/drain";
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ slug: string }> },
+): Promise<Response> {
+  const handle = await getDatabase();
+  const { actor } = await authenticateRequest(handle.client, request);
+  if (!actor) return privateJson({ error: "unauthorized" }, 401);
+  const { slug } = await context.params;
+  const essayRef = new URL(request.url).searchParams.get("essayRef");
+  if (essayRef !== null) {
+    const essay = await loadExpandedReadingEssay(handle.client, actor.id, slug, essayRef);
+    if (!essay) return privateJson({ error: "not_found" }, 404);
+    return privateJson(essay);
+  }
+  const workspace = await loadMyBookEssayWorkspace(handle.client, actor.id, slug);
+  if (!workspace.ok) return privateJson({ error: workspace.code }, workspace.status);
+  return privateJson(workspace);
+}
 
 export async function POST(
   request: Request,

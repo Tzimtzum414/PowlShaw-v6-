@@ -470,7 +470,7 @@ async function loadWorkReplyUrl(client: Reader, bubble: BubbleRow): Promise<stri
     });
     const row = result.rows[0];
     if (!row) return null;
-    return `/works/${s(row["work_slug"])}/${s(row["chapter_slug"])}#bubble-${bubble.id}`;
+    return `/works/${s(row["work_slug"])}/${s(row["chapter_slug"])}`;
   }
   if (bubble.target_type !== "work") return null;
   const result = await client.execute({

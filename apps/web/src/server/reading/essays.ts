@@ -21,7 +21,7 @@ import {
 import type { LibsqlClient } from "../db/index.ts";
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
-import { findReadingBookBySlug } from "./permissions.ts";
+import { findReadingBookBySlug, READING_GATE_SQL } from "./permissions.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
 
@@ -59,6 +59,134 @@ export function sanitizeReadingEssayHtml(contentHtml: string): string {
     allowedSchemes: ["http", "https", "mailto"],
     allowProtocolRelative: false,
   });
+}
+
+export type BookEssayWorkspaceResult =
+  | {
+      readonly ok: true;
+      readonly bookSlug: string;
+      readonly totalChapters: number;
+      readonly myEssays: readonly {
+        readonly essayRef: string;
+        readonly authorSlug: string;
+        readonly title: string;
+        readonly contentHtml: string;
+        readonly contentDocJson: string;
+        readonly hasSpoilerWarning: boolean;
+        readonly maxSpoilerChapterIndex: number | null;
+        readonly visibility: ReadingEssayRow["visibility"];
+        readonly updatedDateLabel: string;
+      }[];
+      readonly myHighlights: readonly {
+        readonly bubbleRef: string;
+        readonly chapterIndex: number;
+        readonly chapterTitle: string;
+        readonly isChapterNote: boolean;
+        readonly quoteExact: string;
+        readonly noteText: string;
+        readonly visibility: "co_reading_shared" | "private_self";
+        readonly createdDateLabel: string;
+      }[];
+    }
+  | { readonly ok: false; readonly code: "book_unavailable"; readonly status: 404 };
+
+export async function loadMyBookEssayWorkspace(
+  client: Reader,
+  actorId: string,
+  bookSlug: string,
+): Promise<BookEssayWorkspaceResult> {
+  const book = await findReadingBookBySlug(client, bookSlug);
+  if (!book || book.status === "taken_down") {
+    return { ok: false, code: "book_unavailable", status: 404 };
+  }
+  const [essays, highlights] = await Promise.all([
+    client.execute({
+      sql: `SELECT e.id, a.slug AS author_slug, e.title, e.content_html, e.content_doc_json,
+                   e.has_spoiler_warning, e.max_spoiler_chapter_index, e.visibility, e.updated_at
+              FROM reading_essays e JOIN authors a ON a.id = e.author_id
+             WHERE e.book_id = ? AND a.claimed_by_user_id = ?
+             ORDER BY e.updated_at DESC, e.id DESC`,
+      args: [book.id, actorId],
+    }),
+    client.execute({
+      sql: `SELECT m.id, ch.chapter_index, ch.title, m.paragraph_index, m.quote_exact,
+                   m.note_text, m.visibility, m.created_at
+              FROM margin_bubbles m
+              JOIN reading_chapters ch ON m.target_type = 'book_chapter' AND ch.id = m.target_id
+              JOIN reading_books b ON b.id = ch.book_id
+              LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?
+             WHERE m.user_id = ? AND b.id = ? AND ${READING_GATE_SQL}
+             ORDER BY ch.chapter_index ASC, m.created_at ASC, m.id ASC`,
+      args: [actorId, actorId, book.id],
+    }),
+  ]);
+  return {
+    ok: true,
+    bookSlug,
+    totalChapters: book.total_chapters,
+    myEssays: essays.rows.map((row) => ({
+      essayRef: String(row["id"]),
+      authorSlug: String(row["author_slug"]),
+      title: String(row["title"]),
+      contentHtml: sanitizeReadingEssayHtml(String(row["content_html"] ?? "")),
+      contentDocJson: String(row["content_doc_json"] ?? "{}"),
+      hasSpoilerWarning: Number(row["has_spoiler_warning"]) === 1,
+      maxSpoilerChapterIndex:
+        row["max_spoiler_chapter_index"] === null ? null : Number(row["max_spoiler_chapter_index"]),
+      visibility: String(row["visibility"]) as ReadingEssayRow["visibility"],
+      updatedDateLabel: String(row["updated_at"]).slice(0, 10),
+    })),
+    myHighlights: highlights.rows.map((row) => ({
+      bubbleRef: String(row["id"]),
+      chapterIndex: Number(row["chapter_index"]),
+      chapterTitle: String(row["title"]),
+      isChapterNote: Number(row["paragraph_index"]) === -1,
+      quoteExact: String(row["quote_exact"] ?? ""),
+      noteText: String(row["note_text"] ?? ""),
+      visibility:
+        String(row["visibility"]) === "private_self" ? "private_self" : "co_reading_shared",
+      createdDateLabel: String(row["created_at"]).slice(0, 10),
+    })),
+  };
+}
+
+export async function loadExpandedReadingEssay(
+  client: Reader,
+  actorId: string,
+  bookSlug: string,
+  essayRef: string,
+): Promise<{
+  readonly essayRef: string;
+  readonly title: string;
+  readonly contentHtml: string;
+  readonly author: { readonly slug: string; readonly displayName: string };
+  readonly hasSpoilerWarning: boolean;
+  readonly maxSpoilerChapterIndex: number | null;
+  readonly publishedDateLabel: string;
+} | null> {
+  const result = await client.execute({
+    sql: `SELECT e.id, e.title, e.content_html, e.has_spoiler_warning,
+                 e.max_spoiler_chapter_index, e.created_at, a.slug, a.display_name,
+                 a.claimed_by_user_id
+            FROM reading_essays e
+            JOIN reading_books b ON b.id = e.book_id AND b.status <> 'taken_down'
+            JOIN authors a ON a.id = e.author_id
+           WHERE b.slug = ? AND e.id = ? AND (e.visibility = 'public' OR a.claimed_by_user_id = ?)
+           LIMIT 1`,
+    args: [bookSlug, essayRef, actorId],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    essayRef: String(row["id"]),
+    title: String(row["title"]),
+    contentHtml: sanitizeReadingEssayHtml(String(row["content_html"] ?? "")),
+    author: { slug: String(row["slug"]), displayName: String(row["display_name"]) },
+    hasSpoilerWarning: Number(row["has_spoiler_warning"]) === 1,
+    maxSpoilerChapterIndex:
+      row["max_spoiler_chapter_index"] === null ? null : Number(row["max_spoiler_chapter_index"]),
+    publishedDateLabel: String(row["created_at"]).slice(0, 10),
+  };
 }
 
 /** Count each outermost quotation once, including text after nested quotations. */

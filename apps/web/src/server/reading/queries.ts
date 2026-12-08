@@ -52,7 +52,7 @@ function asBook(row: Record<string, unknown>): ReadingBookRow {
   };
 }
 
-function parseScheduleWeeks(json: string): ReadingScheduleWeekDto[] {
+export function parseScheduleWeeks(json: string): ReadingScheduleWeekDto[] {
   let value: unknown;
   try {
     value = JSON.parse(json);
@@ -64,16 +64,69 @@ function parseScheduleWeeks(json: string): ReadingScheduleWeekDto[] {
   for (const entry of value) {
     if (typeof entry !== "object" || entry === null) continue;
     const record = entry as Record<string, unknown>;
-    const weekNumber = n(record["weekNumber"]);
-    const targetChapterIndex = n(record["targetChapterIndex"]);
+    const seeded = record["weekNumber"] === undefined && record["week"] !== undefined;
+    const weekNumber = n(record["weekNumber"] ?? record["week"]);
+    const targetChapterIndex = n(record["targetChapterIndex"] ?? (seeded ? weekNumber : 0));
     if (!Number.isInteger(weekNumber) || !Number.isInteger(targetChapterIndex)) continue;
-    weeks.push({
+    const dto: ReadingScheduleWeekDto = {
       weekNumber,
-      label: s(record["label"]),
+      label: s(record["label"] ?? record["title"]),
       targetChapterIndex,
-    });
+    };
+    if (typeof record["dueAt"] === "string") dto.dueAt = record["dueAt"];
+    weeks.push(dto);
   }
   return weeks;
+}
+
+export interface PublicReadingBookListItemDto {
+  readonly slug: string;
+  readonly title: string;
+  readonly bookAuthor: string;
+  readonly introMarkdown: string;
+  readonly scheduleWeeks: readonly ReadingScheduleWeekDto[];
+  readonly status: PublicReadingBookDto["status"];
+  readonly accessMode: "enrolled_only" | "concluded_members_readonly";
+  readonly totalChapters: number;
+  readonly enrolledMemberCount: number;
+  readonly totalSharedBubblesCount: number;
+  readonly totalEssaysCount: number;
+  readonly createdDateLabel: string;
+}
+
+const READING_BOOK_LIST_SELECT = `SELECT b.*,
+  (SELECT COUNT(*) FROM reading_enrollments e WHERE e.book_id = b.id) AS enrolled_member_count,
+  (SELECT COUNT(*) FROM margin_bubbles m
+    WHERE m.target_type = 'book_chapter' AND m.visibility = 'co_reading_shared'
+      AND m.target_id IN (SELECT id FROM reading_chapters WHERE book_id = b.id)) AS shared_bubbles_count,
+  (SELECT COUNT(*) FROM reading_essays e
+    WHERE e.book_id = b.id AND e.visibility = 'public') AS essays_count`;
+
+function readingBookListItem(row: Record<string, unknown>): PublicReadingBookListItemDto {
+  return {
+    slug: s(row["slug"]),
+    title: s(row["title"]),
+    bookAuthor: s(row["book_author"]),
+    introMarkdown: s(row["intro_markdown"]),
+    scheduleWeeks: parseScheduleWeeks(s(row["schedule_weeks_json"])),
+    status: s(row["status"]) as PublicReadingBookDto["status"],
+    accessMode: s(row["access_mode"]) as PublicReadingBookListItemDto["accessMode"],
+    totalChapters: n(row["total_chapters"]),
+    enrolledMemberCount: n(row["enrolled_member_count"]),
+    totalSharedBubblesCount: n(row["shared_bubbles_count"]),
+    totalEssaysCount: n(row["essays_count"]),
+    createdDateLabel: s(row["created_at"]).slice(0, 10),
+  };
+}
+
+export async function listPublicReadingBooks(
+  client: Reader,
+): Promise<PublicReadingBookListItemDto[]> {
+  const result = await client.execute({
+    sql: `${READING_BOOK_LIST_SELECT} FROM reading_books b
+           WHERE b.status <> 'taken_down' ORDER BY b.created_at DESC, b.id DESC`,
+  });
+  return result.rows.map(readingBookListItem);
 }
 
 function asEssay(row: Record<string, unknown>): ReadingEssayRow {

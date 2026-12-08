@@ -249,6 +249,16 @@ async function gateReading(
   if (!actor) return forbidden("reading_guest");
 
   const chapterSegment = segments[2];
+  if (chapterSegment === undefined || chapterSegment === "essays") {
+    const overview = await client.execute({
+      sql: "SELECT status FROM reading_books WHERE slug = ? LIMIT 1",
+      args: [slug],
+    });
+    const book = overview.rows[0];
+    if (!book) return pass(actor, "reading_book_not_found_passthrough");
+    if (book["status"] === "taken_down") return forbidden("reading_book_taken_down");
+    return pass(actor, "reading_overview");
+  }
   const chapterIndex =
     chapterSegment && /^\d+$/.test(chapterSegment) ? Number(chapterSegment) : null;
   if (chapterIndex !== null && !Number.isSafeInteger(chapterIndex)) {
