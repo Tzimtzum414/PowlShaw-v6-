@@ -17,7 +17,11 @@ function subscribeDesktopQuery(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
   const mq = window.matchMedia("(min-width: 1024px)");
   mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    mq.removeEventListener("change", onChange);
+    window.removeEventListener("resize", onChange);
+  };
 }
 
 function getDesktopSnapshot(): boolean | null {

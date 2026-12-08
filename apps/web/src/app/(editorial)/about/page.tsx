@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
 import { cacheLife, cacheTag } from "next/cache";
+import { connection } from "next/server";
 import { CACHE_TAGS } from "@powlshaw/contracts";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
 import { P3_UI_COPY } from "@/config/site-copy";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 import { getDatabase } from "@/server/db";
+
+export const instant = false;
 
 export async function generateMetadata(): Promise<Metadata> {
   const copy = await getResolvedSiteCopyCached();
@@ -106,6 +109,7 @@ function renderInlineEmphasis(text: string): Array<string | { bold?: string; cod
  * Remains intentionally blank and quiet until curated content is saved by the editorial team.
  */
 export default async function AboutPage() {
+  await connection();
   const [copy, markdown] = await Promise.all([
     getResolvedSiteCopyCached(),
     getAboutMarkdownCached(),

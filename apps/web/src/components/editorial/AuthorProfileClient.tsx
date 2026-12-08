@@ -10,7 +10,10 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import type { AuthorOwnershipDto, AuthorProfileViewDto } from "@powlshaw/contracts";
+import { AskboxManageDrawer } from "@/components/askbox/AskboxManageDrawer";
+import { WashiAskbox } from "@/components/askbox/WashiAskbox";
 import { P2_UI_COPY, SITE_COPY, formatSiteCopy } from "@/config/site-copy";
 import {
   EmptyState,
@@ -19,7 +22,6 @@ import {
   Icon,
   IndexTab,
   PaperButton,
-  PaperDialog,
   SectionRule,
   StatusNotice,
 } from "@/components/primitives";
@@ -81,6 +83,7 @@ export interface AuthorProfileClientProps {
 }
 
 export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientProps>) {
+  const router = useRouter();
   const copy = SITE_COPY.pages.authorProfile;
   const p2Copy = P2_UI_COPY.authorProfile;
   const emptyCopy = SITE_COPY.empty;
@@ -100,7 +103,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
     variant: "success" | "error";
     text: string;
   } | null>(null);
-  const [askboxDialogOpen, setAskboxDialogOpen] = useState<boolean>(false);
+  const [askboxManageOpen, setAskboxManageOpen] = useState<boolean>(false);
   const [ownership, setOwnership] = useState<AuthorOwnershipDto | null>(null);
 
   const tabRefs = useRef<Partial<Record<ProfileTabKey, HTMLButtonElement | null>>>({});
@@ -670,63 +673,19 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
     const items = limit ? profile.askboxItems.slice(0, limit) : profile.askboxItems;
 
     return (
-      /* Strictly constrained `max-w-[560px]` stationery letter measure (`03 §3.2`) */
+      /* Strictly constrained `max-w-[560px]` stationery letter measure (`03 §3.2`, `06 §3.2`) */
       <div className="mx-auto w-full max-w-[560px]">
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-3">
-          <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
-            {copy.tabAskbox}
-          </span>
-          {profile.author.askboxEnabled ? (
-            <button
-              type="button"
-              onClick={() => setAskboxDialogOpen(true)}
-              className="inline-flex min-h-[44px] cursor-pointer items-center border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--accent-vermilion-ink)] underline-offset-[0.2em] hover:underline"
-            >
-              {copy.askboxComposeLink}
-            </button>
-          ) : (
-            <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-              {SITE_COPY.pages.reviews.askboxClosedNotice}
-            </span>
-          )}
-        </div>
-
-        {items.length === 0 ? (
-          <EmptyState message={emptyCopy.authorAskbox} showWatermark={false} />
-        ) : (
-          <div className="flex flex-col divide-y divide-[var(--border-hair)]">
-            {items.map((item, idx) => (
-              <article key={idx} className="py-6 first:pt-2">
-                <div className="flex gap-3">
-                  <span className="mt-1 shrink-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-medium text-[var(--accent-vermilion-ink)]">
-                    {p2Copy.askboxQuestionLabel}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.96rem] leading-[1.85] text-[var(--ink-primary)]">
-                      {item.questionText}
-                    </p>
-                    <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                      —{" "}
-                      {item.senderDisplayName ?? SITE_COPY.pages.reviews.askboxAnonymousDisplayName}
-                    </p>
-                  </div>
-                </div>
-
-                {item.answerHtml ? (
-                  <div className="mt-4 flex gap-3 border-t border-dashed border-[var(--border-hair)] pt-4">
-                    <span className="mt-1 shrink-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-medium text-[var(--ink-secondary)]">
-                      {p2Copy.askboxAnswerLabel}
-                    </span>
-                    <div
-                      className="ps-prose min-w-0 flex-1 font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.88] text-[var(--ink-secondary)]"
-                      dangerouslySetInnerHTML={{ __html: item.answerHtml }}
-                    />
-                  </div>
-                ) : null}
-              </article>
-            ))}
-          </div>
-        )}
+        <WashiAskbox
+          scopeType="author_room"
+          targetAuthorSlug={profile.author.slug}
+          targetAuthorDisplayName={profile.author.displayName}
+          askboxEnabled={profile.author.askboxEnabled}
+          askboxAllowAnonymous={profile.author.askboxAllowAnonymous}
+          publicItems={items}
+          onOpenManageDrawer={
+            effectiveOwnership?.isOwner ? () => setAskboxManageOpen(true) : undefined
+          }
+        />
 
         {limit && profile.askboxItems.length > limit ? (
           <div className="mt-4 flex justify-end">
@@ -918,22 +877,16 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
         {activeTab === "askbox" ? renderAskboxSection() : null}
       </div>
 
-      {/* Askbox Compose Info Dialog (Askbox submission backend arrives in P4) */}
-      <PaperDialog
-        open={askboxDialogOpen}
-        onClose={() => setAskboxDialogOpen(false)}
-        title={`${profile.author.displayName} · ${copy.tabAskbox}`}
-        eyebrow={copy.eyebrow}
-      >
-        <div className="flex flex-col gap-3">
-          <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.8] text-[var(--ink-secondary)]">
-            {p2Copy.askboxComposeHint}
-          </p>
-          <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-            {SITE_COPY.pages.reviews.askboxLimitHint}
-          </p>
-        </div>
-      </PaperDialog>
+      {/* Owner-Only Askbox Management Drawer (strictly gated on verified owner state) */}
+      {effectiveOwnership?.isOwner ? (
+        <AskboxManageDrawer
+          open={askboxManageOpen}
+          onClose={() => setAskboxManageOpen(false)}
+          authors={[{ slug: profile.author.slug, displayName: profile.author.displayName }]}
+          initialAuthorSlug={profile.author.slug}
+          onChanged={() => router.refresh()}
+        />
+      ) : null}
     </div>
   );
 }

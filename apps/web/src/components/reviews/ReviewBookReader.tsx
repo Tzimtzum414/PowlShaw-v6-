@@ -1,0 +1,1115 @@
+"use client";
+
+/**
+ * Refactoring UI Workflow B Constraint Brief (`06 §3.1`, `D74`, `D75`):
+ * - Primary content: Frameless single-column magazine reader on elevated pure-white sheet (`max-w-[650px]` measure), heavy reviews elevated via `2px` vermilion left border + vermilion display name.
+ * - Secondary content: Left 3-col work rail on `--bg-page` (`2px` vermilion active bar, `J/K` keyboard jumping disabled in inputs), `[并读原文 ◫]` drawer, collapsible `ReviewCrossMatrix`, reader `.xlsx` export, pre-deadline anti-conformity fold banner, hot-cited paragraph banner (`::highlight(ps-citation)`), desktop singleton `WorkHoverPreviewScope`.
+ * - Tertiary content: Non-scoring filters (`全部 / 仅看重评 ◉ / 被引述或有附议 / 我未评`), single-layer postscripts (`> 3` auto-collapsed), member text-selection citation trigger.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import type {
+  ReviewEntryViewDto,
+  ReviewMatrixRowDto,
+  ReviewWorkGroupDto,
+  SiteCopyCatalog,
+} from "@powlshaw/contracts";
+import {
+  createReviewPostscriptAction,
+  exportReaderWorkbookAction,
+  toggleReviewSecondAction,
+} from "@/app/(editorial)/reviews/[eventSlug]/actions";
+import { WorkHoverPreviewScope } from "@/components/editorial/WorkHoverPreview";
+import {
+  EmptyState,
+  HairlineSelect,
+  HairlineTextarea,
+  Icon,
+  PaperButton,
+  PaperDrawer,
+  StatusNotice,
+} from "@/components/primitives";
+import { ReviewCrossMatrix } from "@/components/reviews/ReviewCrossMatrix";
+import { formatSiteCopy, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import {
+  applyCitationHighlights,
+  clearCitationHighlights,
+  extractSelectionCitation,
+} from "@/lib/ui/custom-highlight";
+import type { ReviewDraftCitation } from "@/lib/ui/review-draft-idb";
+
+type ReaderFilterKey = "all" | "long" | "cited_or_seconded" | "unreviewed";
+
+export interface ReviewBookReaderProps {
+  readonly eventSlug: string;
+  readonly activeTrackSlug: string;
+  readonly enablePassTicket: boolean;
+  readonly isBeforeReviewDeadline: boolean;
+  readonly workGroups: readonly ReviewWorkGroupDto[];
+  readonly matrixRows: readonly ReviewMatrixRowDto[];
+  readonly teaRoomReviews: readonly ReviewEntryViewDto[];
+  readonly totalWorksInTrack: number;
+  readonly hasMoreGroups: boolean;
+  readonly loadingMore: boolean;
+  readonly selectedWorkSlug: string | null;
+  readonly onSelectWorkSlug: (workSlug: string) => void;
+  readonly onLoadMore: () => void;
+  readonly viewerState: {
+    readonly canWriteReview: boolean;
+    readonly mySecondedReviewRefs: readonly string[];
+    readonly myEditableReviewRefs: readonly string[];
+    readonly mySelfWorkSlugs: readonly string[];
+  } | null;
+  readonly viewerRole: "member" | "curator" | "admin" | null;
+  readonly viewerOwnAuthors: readonly { readonly slug: string; readonly displayName: string }[];
+  readonly viewerReviewedWorkSlugs: readonly string[];
+  readonly revealingPeers: boolean;
+  readonly onRevealPeerReviews: () => void;
+  readonly onStartCite: (citation: ReviewDraftCitation, targetWorkSlug: string) => void;
+  readonly onStartEditReview: (review: ReviewEntryViewDto, workSlug: string | null) => void;
+  readonly onRefreshAfterWrite: () => void;
+  readonly siteCopy?: SiteCopyCatalog;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
+}
+
+function workBylineLabel(group: ReviewWorkGroupDto): string {
+  if (group.work.kind !== "work") return "";
+  if (group.work.byline.kind === "anonymous") return group.work.byline.stageAliasCode;
+  return group.work.byline.authors.map((a) => a.displayName).join(" · ");
+}
+
+export function ReviewBookReader({
+  eventSlug,
+  activeTrackSlug,
+  enablePassTicket,
+  isBeforeReviewDeadline,
+  workGroups,
+  matrixRows,
+  teaRoomReviews,
+  totalWorksInTrack,
+  hasMoreGroups,
+  loadingMore,
+  selectedWorkSlug,
+  onSelectWorkSlug,
+  onLoadMore,
+  viewerState,
+  viewerRole,
+  viewerOwnAuthors,
+  viewerReviewedWorkSlugs,
+  revealingPeers,
+  onRevealPeerReviews,
+  onStartCite,
+  onStartEditReview,
+  onRefreshAfterWrite,
+  siteCopy = SITE_COPY,
+}: Readonly<ReviewBookReaderProps>) {
+  const revCopy = siteCopy.pages.reviews;
+  const p4 = P4_UI_COPY.reviews;
+
+  const [filter, setFilter] = useState<ReaderFilterKey>("all");
+  const [matrixOpen, setMatrixOpen] = useState(false);
+  const [originalDrawerOpen, setOriginalDrawerOpen] = useState(false);
+  const [originalData, setOriginalData] = useState<{
+    slug: string;
+    title: string;
+    excerpt: string;
+    wordCount: number;
+  } | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{
+    variant: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const [secondedSet, setSecondedSet] = useState<ReadonlySet<string>>(
+    () => new Set(viewerState?.mySecondedReviewRefs ?? []),
+  );
+  const [secondingRefs, setSecondingRefs] = useState<ReadonlySet<string>>(() => new Set());
+  const [secondDeltaMap, setSecondDeltaMap] = useState<Record<string, number>>({});
+  const [expandedPostscripts, setExpandedPostscripts] = useState<Record<string, boolean>>({});
+  const [openPostscriptComposerRef, setOpenPostscriptComposerRef] = useState<string | null>(null);
+  const [postscriptText, setPostscriptText] = useState("");
+  const [postscriptAuthorSlug, setPostscriptAuthorSlug] = useState<string>(
+    viewerOwnAuthors[0]?.slug ?? "",
+  );
+  const [postscriptAnon, setPostscriptAnon] = useState(false);
+  const [postscriptBusy, setPostscriptBusy] = useState(false);
+  const [actionNotice, setActionNotice] = useState<{
+    variant: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Active text selection inside a review body (for CSS Custom Highlight citation)
+  const [pendingSelection, setPendingSelection] = useState<{
+    readonly workSlug: string | null;
+    readonly reviewRef: string;
+    readonly judgeDisplayName: string;
+    readonly anchor: NonNullable<ReturnType<typeof extractSelectionCitation>>;
+  } | null>(null);
+
+  const reviewBodyRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const selectableWorks = useMemo(
+    () => workGroups.filter((g) => g.work.kind === "work"),
+    [workGroups],
+  );
+
+  const activeGroup = useMemo(() => {
+    if (selectableWorks.length === 0) return null;
+    if (selectedWorkSlug) {
+      const found = selectableWorks.find(
+        (g) => g.work.kind === "work" && g.work.workSlug === selectedWorkSlug,
+      );
+      if (found) return found;
+    }
+    return selectableWorks[0] ?? null;
+  }, [selectableWorks, selectedWorkSlug]);
+
+  const activeWorkSlug = activeGroup?.work.kind === "work" ? activeGroup.work.workSlug : null;
+
+  // J / K keyboard jumping between works (strictly disabled while typing in any input/textarea)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableElement(event.target)) return;
+      if (selectableWorks.length < 2 || !activeWorkSlug) return;
+
+      const key = event.key.toLowerCase();
+      if (key !== "j" && key !== "k") return;
+      const idx = selectableWorks.findIndex(
+        (g) => g.work.kind === "work" && g.work.workSlug === activeWorkSlug,
+      );
+      if (idx < 0) return;
+
+      const nextIdx =
+        key === "j" ? Math.min(selectableWorks.length - 1, idx + 1) : Math.max(0, idx - 1);
+      const next = selectableWorks[nextIdx];
+      if (next?.work.kind === "work" && next.work.workSlug !== activeWorkSlug) {
+        event.preventDefault();
+        clearCitationHighlights();
+        onSelectWorkSlug(next.work.workSlug);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeWorkSlug, onSelectWorkSlug, selectableWorks]);
+
+  // Clear custom highlight when switching works or unmounting
+  useEffect(() => {
+    clearCitationHighlights();
+    return () => clearCitationHighlights();
+  }, [activeWorkSlug]);
+
+  const activeSelection =
+    pendingSelection && pendingSelection.workSlug === activeWorkSlug ? pendingSelection : null;
+  const originalLoading =
+    originalDrawerOpen && Boolean(activeWorkSlug) && originalData?.slug !== activeWorkSlug;
+  const currentOriginalData = originalData?.slug === activeWorkSlug ? originalData : null;
+
+  // Load original work preview when `[并读原文 ◫]` opens
+  useEffect(() => {
+    if (!originalDrawerOpen || !activeWorkSlug) return;
+    const controller = new AbortController();
+    const title = activeGroup?.work.kind === "work" ? activeGroup.work.title : "";
+    void fetch(`/api/works/${encodeURIComponent(activeWorkSlug)}/preview`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const json = (await res.json()) as {
+          preview?: { title?: string; excerpt?: string; wordCount?: number };
+        };
+        return json.preview ?? null;
+      })
+      .then((preview) => {
+        if (controller.signal.aborted) return;
+        setOriginalData({
+          slug: activeWorkSlug,
+          title: preview?.title ?? title,
+          excerpt: preview?.excerpt ?? "",
+          wordCount: preview?.wordCount ?? 0,
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setOriginalData({ slug: activeWorkSlug, title, excerpt: "", wordCount: 0 });
+      });
+    return () => controller.abort();
+  }, [activeGroup, activeWorkSlug, originalDrawerOpen]);
+
+  const handleHighlightCitation = useCallback(
+    (
+      reviewRef: string,
+      anchor: {
+        quotedExcerpt: string;
+        quotePrefix?: string;
+        quoteSuffix?: string;
+        targetParagraphIndex?: number;
+      },
+    ) => {
+      const container = reviewBodyRefs.current[reviewRef];
+      if (!container) return;
+      const { firstTargetElement } = applyCitationHighlights(container, [anchor]);
+      const target = firstTargetElement ?? container;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+    },
+    [],
+  );
+
+  const handleExportWorkbook = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setExportNotice(null);
+    try {
+      const res = await exportReaderWorkbookAction(eventSlug, activeTrackSlug);
+      if (!res.ok) {
+        setExportNotice({ variant: "error", text: res.error.message });
+        return;
+      }
+      const binary = atob(res.data.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = res.data.fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportNotice({ variant: "success", text: p4.readerExportSuccess });
+    } catch {
+      setExportNotice({ variant: "error", text: p4.copyErrorFallback });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleToggleSecond = async (reviewRef: string) => {
+    if (!viewerState || secondingRefs.has(reviewRef)) return;
+    const isCurrentlySeconded = secondedSet.has(reviewRef);
+    setSecondingRefs((prev) => {
+      const next = new Set(prev);
+      next.add(reviewRef);
+      return next;
+    });
+    setActionNotice(null);
+    try {
+      const res = await toggleReviewSecondAction({
+        reviewRef,
+        action: isCurrentlySeconded ? "remove" : "add",
+      });
+      if (!res.ok) {
+        setActionNotice({ variant: "error", text: res.error.message });
+        return;
+      }
+      setSecondedSet((prev) => {
+        const next = new Set(prev);
+        if (res.data.seconded) next.add(reviewRef);
+        else next.delete(reviewRef);
+        return next;
+      });
+      setSecondDeltaMap((prev) => ({
+        ...prev,
+        [reviewRef]: res.data.secondCount,
+      }));
+    } catch {
+      setActionNotice({ variant: "error", text: p4.copyErrorFallback });
+    } finally {
+      setSecondingRefs((prev) => {
+        const next = new Set(prev);
+        next.delete(reviewRef);
+        return next;
+      });
+    }
+  };
+
+  const handleSubmitPostscript = async (reviewRef: string, isSelfWork: boolean) => {
+    if (postscriptBusy || postscriptText.trim().length === 0) return;
+    setPostscriptBusy(true);
+    setActionNotice(null);
+    try {
+      const res = await createReviewPostscriptAction({
+        reviewRef,
+        authorSlug: isSelfWork && postscriptAuthorSlug ? postscriptAuthorSlug : null,
+        asAnonymousWorkAuthor: isSelfWork && postscriptAnon,
+        contentText: postscriptText.trim(),
+      });
+      if (!res.ok) {
+        setActionNotice({ variant: "error", text: res.error.message });
+        return;
+      }
+      setPostscriptText("");
+      setOpenPostscriptComposerRef(null);
+      setActionNotice({ variant: "success", text: p4.readerPostscriptSuccess });
+      onRefreshAfterWrite();
+    } catch {
+      setActionNotice({ variant: "error", text: p4.copyErrorFallback });
+    } finally {
+      setPostscriptBusy(false);
+    }
+  };
+
+  const isFoldedActiveGroup = Boolean(
+    activeGroup &&
+    activeGroup.work.kind === "work" &&
+    isBeforeReviewDeadline &&
+    viewerState !== null &&
+    activeGroup.work.reviewCount > 0 &&
+    activeGroup.reviews.length === 0,
+  );
+
+  const filteredReviews = useMemo(() => {
+    if (!activeGroup) return [];
+    const list = activeGroup.reviews;
+    if (filter === "long") return list.filter((r) => r.isLongReview);
+    if (filter === "cited_or_seconded") {
+      return list.filter((r) => r.incomingCitations.length > 0 || r.seconds.length > 0);
+    }
+    if (filter === "unreviewed") {
+      if (activeWorkSlug && viewerReviewedWorkSlugs.includes(activeWorkSlug)) return [];
+      return list;
+    }
+    return list;
+  }, [activeGroup, activeWorkSlug, filter, viewerReviewedWorkSlugs]);
+
+  const isSelfActiveWork =
+    activeWorkSlug !== null && Boolean(viewerState?.mySelfWorkSlugs.includes(activeWorkSlug));
+  const canPostscript =
+    viewerState !== null &&
+    (isSelfActiveWork || viewerRole === "curator" || viewerRole === "admin");
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Collapsible Panorama Cross-Matrix */}
+      {matrixOpen ? (
+        <ReviewCrossMatrix
+          matrixRows={matrixRows}
+          workGroups={workGroups}
+          enablePassTicket={enablePassTicket}
+          onSelectWorkSlug={(slug) => {
+            onSelectWorkSlug(slug);
+            setMatrixOpen(false);
+          }}
+          siteCopy={siteCopy}
+        />
+      ) : null}
+
+      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
+        {/* Left 3 Cols Work Rail on `--bg-page` (`2px` vermilion active rule + `J/K` hint + Matrix & Export triggers) */}
+        <aside
+          aria-label={p4.readerWorksRailAria}
+          className="flex flex-col gap-4 lg:sticky lg:top-[calc(var(--shell-total-h)+1.5rem)] lg:col-span-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+            <span>{p4.readerWorksRailAria}</span>
+            <span className="hidden lg:inline">{p4.readerShortcutsHint}</span>
+          </div>
+
+          {selectableWorks.length === 0 ? (
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {p4.readerNoMatchingWorks}
+            </p>
+          ) : (
+            <ol className="m-0 flex max-h-[56vh] list-none flex-row gap-1 overflow-x-auto p-0 lg:flex-col lg:overflow-x-visible lg:overflow-y-auto">
+              {selectableWorks.map((group) => {
+                if (group.work.kind !== "work") return null;
+                const isSelected = group.work.workSlug === activeWorkSlug;
+                const isReviewedByMe = viewerReviewedWorkSlugs.includes(group.work.workSlug);
+                return (
+                  <li key={group.groupKey} className="shrink-0 lg:shrink">
+                    <button
+                      type="button"
+                      aria-current={isSelected ? "true" : undefined}
+                      onClick={() => {
+                        if (group.work.kind === "work") {
+                          onSelectWorkSlug(group.work.workSlug);
+                        }
+                      }}
+                      className={`flex min-h-[44px] w-full cursor-pointer items-baseline justify-between gap-2 border-0 border-l-2 px-3 py-2 text-left transition-colors duration-[120ms] ${
+                        isSelected
+                          ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] text-[var(--ink-primary)]"
+                          : "border-l-transparent bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-baseline gap-2">
+                        <span
+                          className={`shrink-0 font-[family-name:var(--font-mono)] text-[12px] tabular-nums ${
+                            isSelected
+                              ? "text-[var(--accent-vermilion-ink)]"
+                              : "text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          {String(group.work.indexLabel).padStart(2, "0")}
+                        </span>
+                        <span className="truncate font-[family-name:var(--font-display-serif)] text-[0.92rem]">
+                          {group.work.title}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {isReviewedByMe ? "✓ " : ""}
+                        {group.work.reviewCount}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+
+          {hasMoreGroups ? (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)]"
+            >
+              {loadingMore
+                ? siteCopy.chrome.status.loadingDelayed
+                : formatSiteCopy(p4.silkLoadMoreTemplate, {
+                    loaded: workGroups.length,
+                    total: totalWorksInTrack,
+                  })}
+            </button>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2 border-t border-[var(--border-hair)] pt-3 lg:flex-col">
+            <button
+              type="button"
+              aria-expanded={matrixOpen}
+              onClick={() => setMatrixOpen((prev) => !prev)}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-between gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Icon name="grid-3x3" size={13} />
+                <span>{matrixOpen ? p4.readerCollapseMatrix : revCopy.matrixDrawerTrigger}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleExportWorkbook()}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-between gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Icon name="file-spreadsheet" size={13} />
+                <span>{exporting ? p4.readerExportingNotice : revCopy.exportPublicWorkbook}</span>
+              </span>
+            </button>
+          </div>
+
+          {exportNotice ? (
+            <StatusNotice variant={exportNotice.variant}>{exportNotice.text}</StatusNotice>
+          ) : null}
+        </aside>
+
+        {/* Right 9 Cols Elevated Pure-White Frameless Magazine Book Sheet (`max-w-[650px]` measure) */}
+        <section className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-9 lg:col-span-9">
+          {!activeGroup || activeGroup.work.kind !== "work" ? (
+            teaRoomReviews.length === 0 ? (
+              <EmptyState message={siteCopy.empty.reviewsEventEmpty} />
+            ) : (
+              <WorkHoverPreviewScope className="mx-auto flex w-full max-w-[650px] flex-col gap-6">
+                <section>
+                  <h3 className="m-0 mb-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+                    {p4.teaRoomHeading}
+                  </h3>
+                  <div className="flex flex-col divide-y divide-[var(--border-hair)]">
+                    {teaRoomReviews.map((review) => (
+                      <article key={review.reviewRef} className="py-5 first:pt-1">
+                        <div className="mb-1.5 flex items-baseline justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                          <span className="text-[var(--ink-primary)]">
+                            {review.judgeDisplayName}
+                          </span>
+                          <span className="font-[family-name:var(--font-mono)] text-[var(--ink-muted)] tabular-nums">
+                            {review.publishedDateLabel}
+                          </span>
+                        </div>
+                        <div
+                          className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
+                          dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
+                        />
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              </WorkHoverPreviewScope>
+            )
+          ) : (
+            <WorkHoverPreviewScope className="mx-auto flex w-full max-w-[650px] flex-col gap-6">
+              {/* Work Magazine Masthead */}
+              <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-[var(--border-hair)] pb-5">
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-3">
+                    <span className="font-[family-name:var(--font-en)] text-[2rem] leading-none font-light text-[var(--accent-vermilion)] opacity-75 tabular-nums">
+                      {String(activeGroup.work.indexLabel).padStart(2, "0")}
+                    </span>
+                    <h2 className="m-0 font-[family-name:var(--font-display-serif)] text-[1.45rem] leading-[1.3] font-normal text-[var(--ink-primary)]">
+                      <Link
+                        href={`/works/${encodeURIComponent(activeGroup.work.workSlug)}`}
+                        className="text-[var(--ink-primary)] no-underline hover:text-[var(--accent-vermilion-ink)] hover:underline"
+                      >
+                        《{activeGroup.work.title}》
+                      </Link>
+                    </h2>
+                  </div>
+                  <p className="mt-1.5 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                    {workBylineLabel(activeGroup)} · {activeGroup.work.reviewCount} 则评议
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setOriginalDrawerOpen(true)}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+                >
+                  <Icon name="book-open" size={13} />
+                  <span>{p4.readerParallelOriginalAction}</span>
+                </button>
+              </header>
+
+              {/* Hot-Cited Paragraphs Silent Hint (`D75`, hidden when empty, zero scoring) */}
+              {activeGroup.hotCitedParagraphs.length > 0 ? (
+                <div className="border-l-2 border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-4 py-3">
+                  <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
+                    {formatSiteCopy(revCopy.hotCitedParagraphsTemplate, {
+                      count: activeGroup.hotCitedParagraphs.length,
+                    })}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {activeGroup.hotCitedParagraphs.slice(0, 4).map((hot) => {
+                      const targetReview = activeGroup.reviews.find((r) =>
+                        r.incomingCitations.some(
+                          (c) => c.targetParagraphIndex === hot.paragraphIndex,
+                        ),
+                      );
+                      return (
+                        <button
+                          key={hot.paragraphIndex}
+                          type="button"
+                          onClick={() => {
+                            if (targetReview) {
+                              handleHighlightCitation(targetReview.reviewRef, {
+                                quotedExcerpt: hot.sampleExcerpt,
+                                targetParagraphIndex: hot.paragraphIndex,
+                              });
+                            }
+                          }}
+                          className="inline-flex min-h-[44px] max-w-full cursor-pointer items-center border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-2.5 text-left font-[family-name:var(--font-body-serif)] text-[0.84rem] text-[var(--ink-secondary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--ink-primary)] lg:min-h-[36px]"
+                        >
+                          <span className="truncate">「{hot.sampleExcerpt}」</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Pre-Deadline Anti-Conformity Fold Bar (`06 §3.1`) */}
+              {isFoldedActiveGroup ? (
+                <div className="flex flex-col items-start justify-between gap-3 border border-dashed border-[var(--border-control)] bg-[var(--bg-whisper)] px-5 py-5 sm:flex-row sm:items-center">
+                  <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.78] text-[var(--ink-secondary)]">
+                    {formatSiteCopy(revCopy.antiConformityFoldTemplate, {
+                      count: activeGroup.work.reviewCount,
+                    })}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={revealingPeers}
+                    onClick={onRevealPeerReviews}
+                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+                  >
+                    [{" "}
+                    {revealingPeers
+                      ? siteCopy.chrome.status.loadingDelayed
+                      : revCopy.expandPeerReviewsAction}{" "}
+                    ]
+                  </button>
+                </div>
+              ) : null}
+
+              {/* Non-Scoring Filter Strip (Hidden when zero reviews per `refactoring-ui §8.4`) */}
+              {!isFoldedActiveGroup && activeGroup.reviews.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hair)] pb-3">
+                  {(
+                    [
+                      { key: "all", label: revCopy.filterAll },
+                      { key: "long", label: revCopy.filterLongOnly },
+                      { key: "cited_or_seconded", label: revCopy.filterCitedOrSeconded },
+                      ...(viewerState
+                        ? [{ key: "unreviewed" as const, label: revCopy.filterUnreviewedByMe }]
+                        : []),
+                    ] as const
+                  ).map((opt) => {
+                    const active = filter === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setFilter(opt.key)}
+                        className={`inline-flex min-h-[44px] cursor-pointer items-center border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] lg:min-h-[38px] ${
+                          active
+                            ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                            : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {/* Floating Text-Selection Citation Bar (Member-Only, zero DOM mutation) */}
+              {activeSelection && viewerState?.canWriteReview && activeWorkSlug ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-4 py-2.5">
+                  <span className="truncate font-[family-name:var(--font-body-serif)] text-[0.86rem] text-[var(--ink-primary)]">
+                    「{activeSelection.anchor.quotedExcerpt}」
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onStartCite(
+                          {
+                            toReviewRef: activeSelection.reviewRef,
+                            targetJudgeDisplayName: activeSelection.judgeDisplayName,
+                            ...activeSelection.anchor,
+                          },
+                          activeWorkSlug,
+                        );
+                        handleHighlightCitation(activeSelection.reviewRef, activeSelection.anchor);
+                        setPendingSelection(null);
+                      }}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 border border-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] lg:min-h-[36px]"
+                    >
+                      <Icon name="quote" size={12} />
+                      <span>{p4.readerCitePromptAction}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingSelection(null)}
+                      aria-label={p4.composerCloseAction}
+                      className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)] lg:min-h-[36px] lg:min-w-[36px]"
+                    >
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {actionNotice ? (
+                <StatusNotice variant={actionNotice.variant}>{actionNotice.text}</StatusNotice>
+              ) : null}
+
+              {/* Frameless Magazine Review Stream */}
+              {!isFoldedActiveGroup && filteredReviews.length === 0 ? (
+                <EmptyState
+                  message={
+                    activeGroup.reviews.length > 0
+                      ? siteCopy.empty.reviewsFiltered
+                      : siteCopy.empty.reviewsEventEmpty
+                  }
+                  showWatermark={false}
+                />
+              ) : !isFoldedActiveGroup ? (
+                <div className="flex flex-col divide-y divide-[var(--border-hair)]">
+                  {filteredReviews.map((review) => {
+                    const isSeconded = secondedSet.has(review.reviewRef);
+                    const totalSeconds = secondDeltaMap[review.reviewRef] ?? review.seconds.length;
+                    const psExpanded = Boolean(expandedPostscripts[review.reviewRef]);
+                    const visiblePostscripts = psExpanded
+                      ? review.postscripts
+                      : review.postscripts.slice(0, 3);
+                    const hiddenPsCount = Math.max(0, review.postscripts.length - 3);
+                    const isEditingPostscript = openPostscriptComposerRef === review.reviewRef;
+
+                    return (
+                      <article
+                        key={review.reviewRef}
+                        data-review-id={review.reviewRef}
+                        className={`py-7 first:pt-2 ${
+                          review.isLongReview
+                            ? "border-l-2 border-l-[var(--accent-vermilion)] pl-4 sm:pl-5"
+                            : ""
+                        }`}
+                      >
+                        {/* Review Byline Row */}
+                        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            {review.judgeAuthorLink ? (
+                              <Link
+                                href={`/authors/${encodeURIComponent(review.judgeAuthorLink.slug)}`}
+                                className={`font-[family-name:var(--font-display-serif)] text-[1rem] font-medium no-underline hover:underline ${
+                                  review.isLongReview
+                                    ? "text-[var(--accent-vermilion-ink)]"
+                                    : "text-[var(--ink-primary)]"
+                                }`}
+                              >
+                                {review.judgeDisplayName}
+                              </Link>
+                            ) : (
+                              <span
+                                className={`font-[family-name:var(--font-display-serif)] text-[1rem] font-medium ${
+                                  review.isLongReview
+                                    ? "text-[var(--accent-vermilion-ink)]"
+                                    : "text-[var(--ink-primary)]"
+                                }`}
+                              >
+                                {review.judgeDisplayName}
+                              </span>
+                            )}
+
+                            {review.isLongReview ? (
+                              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
+                                ◉ {p4.readerLongReviewBadge}
+                              </span>
+                            ) : null}
+
+                            {enablePassTicket && review.passVote ? (
+                              <span className="border border-[var(--border-control)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                {review.passVote === "pass"
+                                  ? revCopy.votePass
+                                  : review.passVote === "fail"
+                                    ? revCopy.voteFail
+                                    : revCopy.voteAbstain}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div className="flex items-center gap-3 text-[var(--ink-muted)]">
+                            <span className="inline-flex items-baseline gap-0.5">
+                              <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
+                                {review.netWordCount}
+                              </span>
+                              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                                字
+                              </span>
+                            </span>
+                            <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
+                              {review.publishedDateLabel}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Outgoing Citations */}
+                        {review.outgoingCitations.length > 0 ? (
+                          <div className="mb-3 flex flex-col gap-1.5">
+                            {review.outgoingCitations.map((cit) => (
+                              <div
+                                key={cit.citationRef}
+                                className="border-l-2 border-[var(--border-control)] bg-[var(--bg-whisper)] px-3 py-2 font-[family-name:var(--font-body-serif)] text-[0.86rem] text-[var(--ink-secondary)]"
+                              >
+                                {cit.citation.kind === "removed" ? (
+                                  <span>{cit.citation.label}</span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (cit.targetReviewRef && cit.citation.kind === "quote") {
+                                        handleHighlightCitation(cit.targetReviewRef, cit.citation);
+                                      }
+                                    }}
+                                    className="cursor-pointer border-0 bg-transparent p-0 text-left font-[family-name:var(--font-body-serif)] text-[0.86rem] text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion-ink)]"
+                                  >
+                                    「{cit.citation.quotedExcerpt}」
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {/* Main Review Body (supports zero-DOM-mutation CSS Custom Highlight selection) */}
+                        <div
+                          ref={(el) => {
+                            reviewBodyRefs.current[review.reviewRef] = el;
+                          }}
+                          onMouseUp={() => {
+                            if (!viewerState?.canWriteReview) return;
+                            const bodyEl = reviewBodyRefs.current[review.reviewRef];
+                            if (!bodyEl) return;
+                            const anchor = extractSelectionCitation(bodyEl);
+                            if (anchor) {
+                              setPendingSelection({
+                                workSlug: activeWorkSlug,
+                                reviewRef: review.reviewRef,
+                                judgeDisplayName: review.judgeDisplayName,
+                                anchor,
+                              });
+                            }
+                          }}
+                          className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.98rem] leading-[1.9] text-[var(--ink-primary)]"
+                          dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
+                        />
+
+                        {/* Review Interaction Footer (Incoming Citations, Second, Postscript, Edit Own) */}
+                        <div className="mt-4 flex flex-wrap items-center gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                          {review.incomingCitations.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const first = review.incomingCitations[0];
+                                if (first) {
+                                  handleHighlightCitation(review.reviewRef, {
+                                    quotedExcerpt: first.quotedExcerpt,
+                                    quotePrefix: first.quotePrefix,
+                                    quoteSuffix: first.quoteSuffix,
+                                    targetParagraphIndex: first.targetParagraphIndex,
+                                  });
+                                }
+                              }}
+                              className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 border-0 bg-transparent px-0 text-[var(--accent-vermilion-ink)] hover:underline"
+                            >
+                              <Icon name="quote" size={12} />
+                              <span>
+                                {formatSiteCopy(revCopy.citedByCountTemplate, {
+                                  count: review.incomingCitations.length,
+                                })}
+                              </span>
+                            </button>
+                          ) : null}
+
+                          {viewerState ? (
+                            <button
+                              type="button"
+                              aria-pressed={isSeconded}
+                              disabled={
+                                review.isEditableByViewer || secondingRefs.has(review.reviewRef)
+                              }
+                              onClick={() => void handleToggleSecond(review.reviewRef)}
+                              className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1 lg:min-h-[38px] ${
+                                isSeconded
+                                  ? "text-[var(--accent-vermilion-ink)]"
+                                  : "text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion-ink)]"
+                              } disabled:cursor-not-allowed disabled:opacity-50`}
+                            >
+                              <Icon name="heart" size={12} />
+                              <span>
+                                {isSeconded ? revCopy.secondedLabel : revCopy.secondAction}
+                                {totalSeconds > 0 ? ` (${totalSeconds})` : ""}
+                              </span>
+                            </button>
+                          ) : totalSeconds > 0 ? (
+                            <span>
+                              {formatSiteCopy(p4.secondCountTemplate, { count: totalSeconds })}
+                            </span>
+                          ) : null}
+
+                          {canPostscript ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenPostscriptComposerRef(
+                                  isEditingPostscript ? null : review.reviewRef,
+                                )
+                              }
+                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline lg:min-h-[38px]"
+                            >
+                              <Icon name="message-square" size={12} />
+                              <span>{revCopy.addPostscriptAction}</span>
+                            </button>
+                          ) : null}
+
+                          {review.isEditableByViewer && viewerState?.canWriteReview ? (
+                            <button
+                              type="button"
+                              onClick={() => onStartEditReview(review, activeWorkSlug)}
+                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1 text-[var(--accent-vermilion-ink)] hover:underline lg:min-h-[38px]"
+                            >
+                              <Icon name="pen-line" size={12} />
+                              <span>{p4.readerEditMineAction}</span>
+                            </button>
+                          ) : null}
+                        </div>
+
+                        {/* Single-Layer Postscripts (`> 3` auto-collapsed, `06 §3.1`) */}
+                        {review.postscripts.length > 0 ? (
+                          <div className="mt-4 flex flex-col gap-2 border-l-2 border-[var(--border-hair)] pl-4">
+                            {visiblePostscripts.map((ps) => (
+                              <div key={ps.postscriptRef} className="text-[0.88rem] leading-[1.78]">
+                                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                                  {ps.postscript.displayAlias}
+                                  {ps.postscript.isWorkAuthor
+                                    ? ` (${siteCopy.pages.work.authorBadge})`
+                                    : ""}
+                                </span>
+                                <span className="mx-1.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                                  {ps.createdDateLabel}
+                                </span>
+                                <p className="m-0 mt-0.5 font-[family-name:var(--font-body-serif)] text-[var(--ink-secondary)]">
+                                  {ps.postscript.contentText}
+                                </p>
+                              </div>
+                            ))}
+
+                            {hiddenPsCount > 0 && !psExpanded ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedPostscripts((prev) => ({
+                                    ...prev,
+                                    [review.reviewRef]: true,
+                                  }))
+                                }
+                                className="inline-flex min-h-[44px] w-fit cursor-pointer items-center border-0 bg-transparent px-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] hover:underline lg:min-h-[36px]"
+                              >
+                                {formatSiteCopy(revCopy.expandMorePostscriptsTemplate, {
+                                  count: hiddenPsCount,
+                                })}
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {/* Inline Single-Layer Postscript Form */}
+                        {isEditingPostscript ? (
+                          <div className="mt-4 flex flex-col gap-3 border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-4">
+                            {isSelfActiveWork && viewerOwnAuthors.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-4">
+                                <HairlineSelect
+                                  label={p4.readerPostscriptAuthorLabel}
+                                  value={postscriptAuthorSlug}
+                                  onChange={(e) => setPostscriptAuthorSlug(e.target.value)}
+                                >
+                                  {viewerOwnAuthors.map((a) => (
+                                    <option key={a.slug} value={a.slug}>
+                                      {a.displayName}
+                                    </option>
+                                  ))}
+                                </HairlineSelect>
+                                <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                  <input
+                                    type="checkbox"
+                                    checked={postscriptAnon}
+                                    onChange={(e) => setPostscriptAnon(e.target.checked)}
+                                    className="accent-[var(--accent-vermilion)]"
+                                  />
+                                  <span>{p4.readerPostscriptAsAnonAuthor}</span>
+                                </label>
+                              </div>
+                            ) : (
+                              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                                {p4.readerPostscriptStaffLabel}
+                              </span>
+                            )}
+                            <HairlineTextarea
+                              label={revCopy.addPostscriptAction}
+                              rows={3}
+                              maxLength={1500}
+                              value={postscriptText}
+                              onChange={(e) => setPostscriptText(e.target.value)}
+                              placeholder={p4.readerPostscriptPlaceholder}
+                            />
+                            <div className="flex justify-end gap-2">
+                              <PaperButton
+                                variant="secondary"
+                                type="button"
+                                onClick={() => setOpenPostscriptComposerRef(null)}
+                              >
+                                {p4.composerCloseAction}
+                              </PaperButton>
+                              <PaperButton
+                                variant="primary"
+                                type="button"
+                                busy={postscriptBusy}
+                                onClick={() =>
+                                  void handleSubmitPostscript(review.reviewRef, isSelfActiveWork)
+                                }
+                              >
+                                {p4.readerPostscriptSubmit}
+                              </PaperButton>
+                            </div>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {/* Tea Room / General Reviews (when present on active track) */}
+              {teaRoomReviews.length > 0 ? (
+                <section className="mt-6 border-t border-[var(--border-hair)] pt-6">
+                  <h3 className="m-0 mb-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+                    {p4.teaRoomHeading}
+                  </h3>
+                  <div className="flex flex-col divide-y divide-[var(--border-hair)]">
+                    {teaRoomReviews.map((review) => (
+                      <article key={review.reviewRef} className="py-4 first:pt-1">
+                        <div className="mb-1.5 flex items-baseline justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                          <span className="text-[var(--ink-primary)]">
+                            {review.judgeDisplayName}
+                          </span>
+                          <span className="font-[family-name:var(--font-mono)] text-[var(--ink-muted)] tabular-nums">
+                            {review.publishedDateLabel}
+                          </span>
+                        </div>
+                        <div
+                          className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
+                          dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
+                        />
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+            </WorkHoverPreviewScope>
+          )}
+        </section>
+      </div>
+
+      {/* Side-by-Side Original Work Drawer (`[并读原文 ◫]`) */}
+      <PaperDrawer
+        open={originalDrawerOpen}
+        onClose={() => setOriginalDrawerOpen(false)}
+        title={
+          currentOriginalData?.title
+            ? `《${currentOriginalData.title}》`
+            : p4.readerParallelOriginalAction
+        }
+        side="right"
+      >
+        <div className="flex flex-col gap-4">
+          {originalLoading ? (
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {p4.composerReadOriginalLoading}
+            </p>
+          ) : currentOriginalData?.excerpt ? (
+            <p className="m-0 whitespace-pre-wrap font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.9] text-[var(--ink-primary)]">
+              {currentOriginalData.excerpt}
+            </p>
+          ) : (
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {p4.composerReadOriginalEmpty}
+            </p>
+          )}
+
+          {activeWorkSlug ? (
+            <Link
+              href={`/works/${encodeURIComponent(activeWorkSlug)}`}
+              className="inline-flex min-h-[44px] w-fit items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--accent-vermilion-ink)] no-underline hover:border-[var(--accent-vermilion)]"
+            >
+              {p4.openFullWorkLink}
+            </Link>
+          ) : null}
+        </div>
+      </PaperDrawer>
+    </div>
+  );
+}

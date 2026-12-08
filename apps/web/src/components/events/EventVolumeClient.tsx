@@ -1,0 +1,458 @@
+"use client";
+
+/**
+ * Refactoring UI Workflow B Constraint Brief (`05 §3.1`, `D69`, `D71`, `D73`, `D74`, `D75`, Phase B pure-typography lock):
+ * - Primary content: Elevated pure-white continuous single-page anthology sheet (`#FFFFFF` / night `#1C1A18`, `2px` vermilion top rule), zero round tabs, minimalist track section headers (`奇幻组 / 科幻组 / 外场` & 10th-edition `'literary'`), icon-free `WorkIndexRow` entries.
+ * - Secondary content: Desktop `>= 1024px` sticky vertical 7-slot `CycleWheel` (zero header above wheel, `1px dashed` seam, `↑/↓` keyboard); `< 1024px` independent horizontal `EditionStrip` (`>= 44×44px` hit targets); volume quick actions (`当届评议 ↗` / `整卷加入订书机` / `当届创作谈提问箱`).
+ * - Tertiary content: Generation evolution note, offline keywords, optional `talkSummaryThreadId` Creator Talk summary link, archived errata footer, inline `#askbox` `WashiAskbox`.
+ * - Tokens: `--bg-page`, `--bg-sheet`, `--bg-whisper`, `--accent-vermilion`, `--accent-vermilion-ink`, `--border-hair`, `--border-control`.
+ */
+
+import { useState } from "react";
+import Link from "next/link";
+import type { EventCategory, EventStatus, SiteCopyCatalog } from "@powlshaw/contracts";
+import type { EventPublicAskboxEntry } from "@/app/(editorial)/_lib/events-data";
+import { WashiAskbox, type WashiAskboxWorkOption } from "@/components/askbox/WashiAskbox";
+import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
+import {
+  ArictiaButton,
+  CycleWheel,
+  EditionStrip,
+  EmptyState,
+  Icon,
+  RouteHeadingFocus,
+  SectionRule,
+  StatusNotice,
+  TowerPlate,
+  type CycleWheelItem,
+} from "@/components/primitives";
+import { formatSiteCopy, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { useBinderyBasket } from "@/lib/ui/bindery-basket";
+import type { EventVolumeViewDto } from "@powlshaw/contracts";
+
+export interface EventVolumeClientProps {
+  readonly category: EventCategory;
+  readonly volume: EventVolumeViewDto;
+  readonly wheelItems: readonly CycleWheelItem[];
+  readonly activeWheelId: string;
+  readonly anthologySlugs: readonly string[];
+  readonly askboxItems: readonly EventPublicAskboxEntry[];
+  readonly workOptions: readonly WashiAskboxWorkOption[];
+  readonly isBlindImmediate: boolean;
+  readonly focusViewTransitionName?: string | undefined;
+  readonly siteCopy?: SiteCopyCatalog;
+}
+
+function statusBadgeLabel(
+  status: EventStatus,
+  eventsCopy: SiteCopyCatalog["pages"]["events"],
+): string {
+  switch (status) {
+    case "prep":
+      return eventsCopy.statusPrep;
+    case "writing":
+      return eventsCopy.statusWriting;
+    case "review":
+      return eventsCopy.statusReview;
+    case "talk":
+      return eventsCopy.statusTalk;
+    case "archived":
+      return eventsCopy.statusArchived;
+  }
+}
+
+function mainEditionRuleNote(
+  editionNumber: number | null,
+  powlshawCopy: SiteCopyCatalog["pages"]["powlshaw"],
+): string | null {
+  if (editionNumber === null) return null;
+  if (editionNumber <= 3) return powlshawCopy.ruleGen1To3;
+  if (editionNumber === 4) return powlshawCopy.ruleGen4;
+  if (editionNumber <= 9) return powlshawCopy.ruleGen5Plus;
+  return powlshawCopy.ruleGen10Plus;
+}
+
+function renderManifestoParagraphs(markdown: string): readonly string[] {
+  return markdown
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+export function EventVolumeClient({
+  category,
+  volume,
+  wheelItems,
+  activeWheelId,
+  anthologySlugs,
+  askboxItems,
+  workOptions,
+  isBlindImmediate,
+  focusViewTransitionName,
+  siteCopy = SITE_COPY,
+}: Readonly<EventVolumeClientProps>) {
+  const powlshawCopy = siteCopy.pages.powlshaw;
+  const eventsCopy = siteCopy.pages.events;
+  const workCopy = siteCopy.pages.work;
+  const p4Copy = P4_UI_COPY.events;
+  const basket = useBinderyBasket();
+  const [basketNotice, setBasketNotice] = useState<{
+    variant: "success" | "info";
+    text: string;
+  } | null>(null);
+
+  const isMain = category === "powlshaw_main";
+  const wheelMode = isMain ? "edition" : "season";
+  const wheelAriaLabel = isMain ? powlshawCopy.wheelAriaLabel : eventsCopy.wheelAriaLabel;
+  const { event, sections, keywords, reviewsHref, reviewCount } = volume;
+
+  const totalVisibleWorks = sections.reduce(
+    (sum, sec) => sum + sec.entries.filter((entry) => !("kind" in entry)).length,
+    0,
+  );
+  const hasAnyEntries = sections.some((sec) => sec.entries.length > 0);
+  const ruleNote = isMain ? mainEditionRuleNote(event.editionNumber, powlshawCopy) : null;
+  const manifestoParagraphs = renderManifestoParagraphs(event.manifestoMarkdown);
+
+  const handleAddWholeVolume = () => {
+    if (anthologySlugs.length === 0) {
+      setBasketNotice({ variant: "info", text: p4Copy.volumeBasketEmptyNotice });
+      return;
+    }
+    const addedCount = basket.addMany(anthologySlugs);
+    setBasketNotice({
+      variant: "success",
+      text: formatSiteCopy(p4Copy.volumeAddedToBasketTemplate, {
+        count: addedCount > 0 ? addedCount : anthologySlugs.length,
+      }),
+    });
+  };
+
+  return (
+    <div data-zone="core" className="flex flex-col gap-6">
+      <RouteHeadingFocus targetId="event-volume-heading" />
+
+      {/* `< 1024px` Independent Horizontal Scrollable EditionStrip (unmounts cleanly on desktop) */}
+      <EditionStrip
+        items={wheelItems}
+        activeId={activeWheelId}
+        mode={wheelMode}
+        ariaLabel={wheelAriaLabel}
+      />
+
+      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
+        {/* `>= 1024px` Left 3 Cols Sticky Vertical 7-Slot CycleWheel (zero header above wheel) */}
+        <div className="hidden lg:sticky lg:top-[calc(var(--shell-total-h)+2rem)] lg:col-span-3 lg:block lg:self-start">
+          <CycleWheel
+            items={wheelItems}
+            activeId={activeWheelId}
+            mode={wheelMode}
+            ariaLabel={wheelAriaLabel}
+            focusViewTransitionName={focusViewTransitionName}
+          />
+        </div>
+
+        {/* Right 9 Cols Elevated Pure-White Continuous Anthology Sheet (`2px` vermilion top rule) */}
+        <article className="relative overflow-x-clip border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10 lg:col-span-9">
+          {/* Subtle Controlled 5-Tone Inverted Tokyo Tower Plate (optional visual emblem) */}
+          {event.emblemAssetKey ? (
+            <TowerPlate
+              tone={event.emblemAssetKey}
+              size="masthead"
+              placement="overhang"
+              className="opacity-20"
+            />
+          ) : null}
+
+          {/* Volume Masthead */}
+          <header
+            className={`relative z-[2] border-b border-[var(--border-hair)] pb-6 ${
+              event.emblemAssetKey ? "pr-[7.25rem] sm:pr-[9rem] lg:pr-[10.5rem]" : ""
+            }`.trim()}
+          >
+            <div className="mb-2 flex flex-wrap items-center gap-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+              <span className="tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
+                {isMain ? powlshawCopy.eyebrow : eventsCopy.eyebrow}
+              </span>
+              <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                ·
+              </span>
+              <span className="border border-[var(--border-control)] px-2 py-0.5 text-[var(--ink-secondary)]">
+                {statusBadgeLabel(event.status, eventsCopy)}
+              </span>
+              {event.roundCode ? (
+                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
+                  {event.roundCode}
+                </span>
+              ) : null}
+            </div>
+
+            <h1
+              id="event-volume-heading"
+              tabIndex={-1}
+              className="m-0 font-[family-name:var(--font-display-serif)] text-[clamp(1.6rem,3vw,2.25rem)] leading-[1.28] font-normal tracking-[0.03em] text-[var(--ink-primary)] outline-none"
+            >
+              {event.title}
+            </h1>
+
+            {ruleNote ? (
+              <p className="mt-2.5 mb-0 font-[family-name:var(--font-marginalia)] text-[0.94rem] leading-[1.7] text-[var(--ink-secondary)]">
+                {ruleNote}
+              </p>
+            ) : null}
+
+            <p className="mt-2 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {formatSiteCopy(p4Copy.volumeMetaTemplate, {
+                works: totalVisibleWorks,
+                reviews: reviewCount,
+              })}
+            </p>
+
+            {/* Offline Keywords & Plain-Text Manifesto (`D73` pure prose, zero structured rule cards) */}
+            {keywords.length > 0 ? (
+              <div className="mt-4 flex flex-wrap items-baseline gap-2 border-t border-[var(--border-hair)] pt-3">
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                  {p4Copy.keywordsPrefix}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {keywords.map((kw) => (
+                    <span
+                      key={kw}
+                      className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 font-[family-name:var(--font-display-serif)] text-[0.88rem] text-[var(--ink-primary)]"
+                    >
+                      {kw}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {manifestoParagraphs.length > 0 ? (
+              <div className="mt-4 space-y-2.5 font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.86] text-[var(--ink-secondary)]">
+                {manifestoParagraphs.map((para, idx) => (
+                  <p key={idx} className="m-0 whitespace-pre-wrap">
+                    {para}
+                  </p>
+                ))}
+              </div>
+            ) : null}
+
+            {isBlindImmediate ? (
+              <div className="mt-4">
+                <StatusNotice variant="info">{eventsCopy.blindImmediateDisclaimer}</StatusNotice>
+              </div>
+            ) : null}
+
+            {/* Primary & Secondary Volume Actions */}
+            <div className="mt-6 flex flex-wrap items-center gap-4">
+              {reviewsHref ? (
+                <ArictiaButton href={reviewsHref} leadingGlyph="✥">
+                  {powlshawCopy.enterReviewsLink}
+                </ArictiaButton>
+              ) : (
+                <ArictiaButton href={`/reviews/${encodeURIComponent(event.slug)}`} tone="ink">
+                  {powlshawCopy.enterReviewsLink}
+                </ArictiaButton>
+              )}
+
+              {anthologySlugs.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleAddWholeVolume}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-[140ms] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+                >
+                  <Icon name="bookmark" size={14} />
+                  <span>
+                    {isMain ? powlshawCopy.addEditionToBasket : eventsCopy.addVolumeToBasket}
+                  </span>
+                </button>
+              ) : null}
+
+              <a
+                href="#askbox"
+                className="inline-flex min-h-[44px] items-center px-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.22em] hover:text-[var(--accent-vermilion-ink)] hover:underline"
+              >
+                {powlshawCopy.enterAskboxLink}
+              </a>
+            </div>
+
+            {basketNotice ? (
+              <div className="mt-3">
+                <StatusNotice variant={basketNotice.variant}>{basketNotice.text}</StatusNotice>
+              </div>
+            ) : null}
+          </header>
+
+          {/* Continuous Single-Page Anthology Stream (ZERO round tabs; Phase B icon-free pure typography) */}
+          <div className="mt-8 flex flex-col gap-10">
+            {!hasAnyEntries ? (
+              <EmptyState message={siteCopy.empty.eventTrackSubmissions} />
+            ) : (
+              sections.map((section) => {
+                if (section.entries.length === 0) return null;
+                return (
+                  <section key={section.sectionKey} aria-label={section.title}>
+                    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-hair)] pb-2">
+                      <div className="flex items-baseline gap-2.5">
+                        <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.14em] text-[var(--ink-primary)]">
+                          {section.title}
+                        </h2>
+                        {section.roundCode ? (
+                          <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)]">
+                            {section.roundCode}
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                        {formatSiteCopy(p4Copy.sectionCountTemplate, {
+                          count: section.entries.length,
+                        })}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col">
+                      {section.entries.map((entry, idx) => {
+                        if ("kind" in entry) {
+                          return (
+                            <div
+                              key={`internal-${section.sectionKey}-${idx}`}
+                              className="flex min-h-[46px] items-center border-b border-[var(--border-hair)] px-3 py-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] last:border-b-0"
+                            >
+                              {entry.label}
+                            </div>
+                          );
+                        }
+
+                        const bylineText =
+                          entry.bylines.kind === "signed"
+                            ? entry.bylines.authors.map((a) => a.displayName).join(" · ")
+                            : entry.bylines.stageAliasCode;
+                        const inBasket = basket.has(entry.slug);
+
+                        return (
+                          <div
+                            key={entry.slug}
+                            className="flex flex-col sm:flex-row sm:items-center sm:gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <WorkIndexRow
+                                indexLabel={entry.indexLabel}
+                                href={`/works/${encodeURIComponent(entry.slug)}`}
+                                title={entry.title}
+                                subtitleHook={entry.subtitleHook}
+                                trackVariant={entry.trackVariant}
+                                motifTag={entry.motifTag || null}
+                                authorLabel={bylineText}
+                                wordCount={entry.wordCount}
+                                publishedDateLabel={entry.publishedDateLabel}
+                                stampBadge={entry.stampBadge}
+                                isFinalist={entry.isFinalist}
+                                totalRowsInBlock={section.entries.length}
+                                isLast={idx === section.entries.length - 1}
+                              />
+                            </div>
+
+                            <div className="mb-2 flex shrink-0 items-center gap-2 pl-3 sm:mb-0 sm:pl-0">
+                              {entry.reviewsHref ? (
+                                <Link
+                                  href={entry.reviewsHref}
+                                  className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] no-underline hover:underline"
+                                >
+                                  {p4Copy.workReviewLink}
+                                </Link>
+                              ) : null}
+                              <button
+                                type="button"
+                                aria-pressed={inBasket}
+                                onClick={() => basket.toggle(entry.slug)}
+                                className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                                  inBasket
+                                    ? "text-[var(--accent-vermilion-ink)] underline"
+                                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
+                                }`}
+                              >
+                                <Icon name="bookmark" size={12} />
+                                <span>
+                                  {inBasket
+                                    ? siteCopy.pages.search.removeFromBasket
+                                    : workCopy.addToBasketAction}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })
+            )}
+          </div>
+
+          {/* Optional Creator Talk Summary Thread Entry (`05 §3.1`, `D75`: Writing -> Reviews -> Talk) */}
+          {event.talkSummaryThreadId ? (
+            <section className="mt-10 border-t border-[var(--border-hair)] pt-6">
+              <SectionRule
+                eyebrow={p4Copy.talkSummarySectionEyebrow}
+                spacingTop="none"
+                className="mb-3"
+              />
+              <Link
+                href={`/salon/threads/${encodeURIComponent(event.talkSummaryThreadId)}`}
+                className="inline-flex min-h-[44px] items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-whisper)] px-4 font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)] no-underline transition-colors duration-[140ms] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+              >
+                <Icon name="message-square" size={14} />
+                <span>
+                  {isMain ? powlshawCopy.enterTalkSummaryLink : eventsCopy.enterTalkSummaryLink}
+                </span>
+              </Link>
+            </section>
+          ) : null}
+
+          {/* Archived Event Errata Appendix (`05 §3.1, §4 R1`) */}
+          {event.errata.length > 0 ? (
+            <section
+              aria-label={eventsCopy.errataSectionTitle}
+              className="mt-10 border-t border-[var(--border-hair)] pt-6"
+            >
+              <SectionRule
+                eyebrow={eventsCopy.errataSectionTitle}
+                spacingTop="none"
+                className="mb-4"
+              />
+              <ol className="m-0 flex list-none flex-col gap-3 p-0">
+                {event.errata.map((erratum, idx) => (
+                  <li
+                    key={idx}
+                    className="border-l-2 border-[var(--border-control)] bg-[var(--bg-whisper)] px-4 py-3 font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.8]"
+                  >
+                    <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                      {p4Copy.errataReasonLabel}：{erratum.reason}
+                    </p>
+                    <p className="mt-1 mb-0 text-[var(--ink-secondary)]">
+                      {p4Copy.errataChangesLabel}：{erratum.changesSummary}
+                    </p>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+
+          {/* Inline Event Talk Washi Askbox (`#askbox`) */}
+          <div className="mt-12 border-t border-[var(--border-hair)] pt-8">
+            <WashiAskbox
+              id="askbox"
+              scopeType="event_talk"
+              targetEventSlug={event.slug}
+              targetEventTitle={event.title}
+              workOptions={workOptions}
+              publicItems={askboxItems}
+            />
+          </div>
+        </article>
+      </div>
+    </div>
+  );
+}

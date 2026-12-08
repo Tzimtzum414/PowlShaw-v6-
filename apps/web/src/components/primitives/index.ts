@@ -77,6 +77,7 @@ export {
   type PrologueAudioFeatherProps,
 } from "./PrologueAudioFeather";
 export { ProseFigure, type ProseFigureProps } from "./ProseFigure";
+export { RouteHeadingFocus } from "./RouteHeadingFocus";
 export { SectionRule, type SectionRuleProps } from "./SectionRule";
 export { Stamp, type StampProps, type StampVariant } from "./Stamp";
 export { TowerPlate, type TowerPlateProps, type TowerToneKey } from "./TowerPlate";

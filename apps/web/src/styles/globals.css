@@ -1055,6 +1055,119 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
+/* CSS Custom Highlight API for Review Citations (`06 §4 R1`, `modern-web-guidance` `highlight-text-ranges`, zero DOM mutation) */
+::highlight(ps-citation) {
+  background-color: var(--hl-bg);
+  text-decoration: underline dotted var(--accent-vermilion-ink);
+  text-underline-offset: 0.22em;
+}
+
+/* Fallback subtle paragraph indicator when CSS Custom Highlight API is unavailable */
+.ps-citation-fallback-focus {
+  border-left: 2px solid var(--accent-vermilion);
+  background-color: var(--bg-whisper);
+  padding-left: 0.75rem;
+}
+
+/* Optional Vertical Layout for Short Reviews (`<= 36` chars, `06 §3.1`, strictly same primary serif font!) */
+.ps-vertical-short-review {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-family: var(--font-body-serif);
+  max-height: 15.5rem;
+  line-height: 1.85;
+}
+
+/* Global Singleton Desktop Work Link Hover Preview (`06 §3.1`, `D75`, `modern-web-guidance` `hovercard`) */
+.ps-hover-preview {
+  position: fixed;
+  z-index: 260;
+  width: min(340px, calc(100vw - 24px));
+  border: 1px solid var(--border-control);
+  border-top: 2px solid var(--accent-vermilion);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  padding: 0.85rem 1rem;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.ps-hover-preview[data-open="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@starting-style {
+  .ps-hover-preview[data-open="true"] {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@supports (position-area: block-end) {
+  .ps-hover-preview[data-anchored="true"] {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ps-hover-preview {
+    transition:
+      opacity 160ms var(--ease-editorial),
+      transform 160ms var(--ease-editorial);
+  }
+}
+
+/* Collapsible Review Cross-Matrix Sticky Table (`06 §3.1`, `modern-web-guidance` `responsive-table`) */
+.ps-matrix-wrap {
+  overflow: auto;
+  max-width: 100%;
+  max-height: min(560px, 72vh);
+  border: 1px solid var(--border-hair);
+  background-color: var(--bg-sheet);
+}
+
+.ps-matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.ps-matrix-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--bg-whisper);
+  border-bottom: 1px solid var(--border-hair);
+}
+
+.ps-matrix-table tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--bg-sheet);
+  border-right: 1px solid var(--border-hair);
+}
+
+.ps-matrix-table thead th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+/* Subtle thin scrollbar for horizontal edition strips & reviewer trail rails */
+[data-component="edition-strip"],
+.ps-thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-control) transparent;
+}
+
 /* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */
 @media (prefers-reduced-motion: reduce) {
   .ps-icon-action:hover,
