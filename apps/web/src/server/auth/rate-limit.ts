@@ -222,6 +222,11 @@ export const ACTION_POLICIES: Readonly<Record<string, ActionPolicy>> = Object.fr
   work_preview: { limit: 120, windowMs: minutes(5) },
   claim_submit: { limit: 5, windowMs: minutes(60) },
   author_profile_update: { limit: 10, windowMs: minutes(10) },
+  // 08 §4 R1 — salon write paths (posting is the scarce action; edits/replies/deletes are looser).
+  salon_post: { limit: 10, windowMs: minutes(10) },
+  salon_post_update: { limit: 30, windowMs: minutes(10) },
+  salon_reply: { limit: 30, windowMs: minutes(10) },
+  salon_delete: { limit: 20, windowMs: minutes(10) },
 });
 
 export function policyForAction(actionType: string): ActionPolicy {
