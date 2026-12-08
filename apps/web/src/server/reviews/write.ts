@@ -132,7 +132,7 @@ interface SubmissionRef {
   readonly id: string;
   readonly workId: string;
   readonly workSlug: string;
-  readonly visibility: string;
+  readonly trackId: string;
   readonly isSelf: boolean;
 }
 
@@ -143,7 +143,7 @@ async function loadSubmissionForWork(
   actorId: string,
 ): Promise<SubmissionRef | null> {
   const result = await tx.execute({
-    sql: `SELECT es.id, w.id AS work_id, w.slug AS work_slug, w.visibility,
+    sql: `SELECT es.id, es.track_id, w.id AS work_id, w.slug AS work_slug,
                  CASE WHEN EXISTS (
                    SELECT 1 FROM work_authors wa
                     JOIN authors a ON a.id = wa.author_id
@@ -152,6 +152,7 @@ async function loadSubmissionForWork(
             FROM event_submissions es
             JOIN works w ON w.id = es.work_id
            WHERE es.event_id = ? AND w.slug = ? AND es.advancement_status <> 'withdrawn'
+             AND w.visibility IN ('published', 'members_only')
            LIMIT 1`,
     args: [actorId, eventId, workSlug],
   });
@@ -161,7 +162,7 @@ async function loadSubmissionForWork(
     id: s(row["id"]),
     workId: s(row["work_id"]),
     workSlug: s(row["work_slug"]),
-    visibility: s(row["visibility"]),
+    trackId: s(row["track_id"]),
     isSelf: n(row["is_self"]) === 1,
   };
 }
@@ -169,14 +170,13 @@ async function loadSubmissionForWork(
 async function roundWordCounts(
   tx: Pick<LibsqlClient, "execute">,
   eventId: string,
-  trackId: string,
   excludeReviewId: string | null,
 ): Promise<number[]> {
   const result = await tx.execute({
     sql: `SELECT body_markdown FROM reviews
-           WHERE event_id = ? AND track_id = ? AND deleted_at IS NULL
+           WHERE event_id = ? AND deleted_at IS NULL
              AND (? IS NULL OR id <> ?)`,
-    args: [eventId, trackId, excludeReviewId, excludeReviewId],
+    args: [eventId, excludeReviewId, excludeReviewId],
   });
   return result.rows.map((row) => countNetWords(s(row["body_markdown"])));
 }
@@ -292,29 +292,11 @@ export async function upsertReview(
     if (track.isTeaRoom && submission !== null) {
       return reviewWriteFailure("invalid_input", 400, { reason: "tea_room_has_no_work" });
     }
+    if (submission !== null && submission.trackId !== track.id) {
+      return reviewWriteFailure("invalid_input", 400, { reason: "work_track_mismatch" });
+    }
     if (!track.isTeaRoom && submission === null && input.passVote !== null) {
       return reviewWriteFailure("invalid_input", 400, { reason: "vote_requires_work" });
-    }
-
-    let judgeId: string | null = null;
-    if (input.bindPublicJudgeProfile) {
-      if (!input.bindAuthorSlug) {
-        return reviewWriteFailure("invalid_input", 400, { reason: "bind_author_required" });
-      }
-      const author = await tx.execute({
-        sql: "SELECT id, claimed_by_user_id FROM authors WHERE slug = ? LIMIT 1",
-        args: [input.bindAuthorSlug],
-      });
-      const authorRow = author.rows[0];
-      if (!authorRow) return reviewWriteFailure("not_found", 404, { reason: "author" });
-      if (s(authorRow["claimed_by_user_id"]) !== actorId) {
-        return reviewWriteFailure("author_not_claimed", 403);
-      }
-      judgeId = await loadBoundJudgeId(tx, event.id, actorId);
-      await tx.execute({
-        sql: "UPDATE event_judges SET author_id = ?, judge_persona_alias = ? WHERE id = ?",
-        args: [s(authorRow["id"]), input.judgeDisplayName, judgeId],
-      });
     }
 
     let existing: ExistingReviewRow | null = null;
@@ -328,6 +310,9 @@ export async function upsertReview(
       }
       if (existing.track_id !== track.id) {
         return reviewWriteFailure("invalid_input", 400, { reason: "track_immutable" });
+      }
+      if (existing.submission_id !== (submission?.id ?? null)) {
+        return reviewWriteFailure("invalid_input", 400, { reason: "submission_immutable" });
       }
       if (input.expectedVersion !== undefined && input.expectedVersion !== existing.version) {
         return reviewWriteFailure("version_conflict", 409, {
@@ -378,8 +363,32 @@ export async function upsertReview(
       citationTargets.push(citation);
     }
 
-    const roundCounts = await roundWordCounts(tx, event.id, track.id, existing?.id ?? null);
-    const isLongReview = isLongReviewWordCount(netWordCount, roundCounts) ? 1 : 0;
+    let judgeId: string | null = null;
+    if (input.bindPublicJudgeProfile) {
+      if (!input.bindAuthorSlug) {
+        return reviewWriteFailure("invalid_input", 400, { reason: "bind_author_required" });
+      }
+      const author = await tx.execute({
+        sql: "SELECT id, claimed_by_user_id FROM authors WHERE slug = ? LIMIT 1",
+        args: [input.bindAuthorSlug],
+      });
+      const authorRow = author.rows[0];
+      if (!authorRow) return reviewWriteFailure("not_found", 404, { reason: "author" });
+      if (s(authorRow["claimed_by_user_id"]) !== actorId) {
+        return reviewWriteFailure("author_not_claimed", 403);
+      }
+      judgeId = await loadBoundJudgeId(tx, event.id, actorId);
+      await tx.execute({
+        sql: "UPDATE event_judges SET author_id = ?, judge_persona_alias = ? WHERE id = ?",
+        args: [s(authorRow["id"]), input.judgeDisplayName, judgeId],
+      });
+    }
+
+    const roundCounts = await roundWordCounts(tx, event.id, existing?.id ?? null);
+    // The distribution includes the new version of this review, not its previous version.
+    const isLongReview = isLongReviewWordCount(netWordCount, [...roundCounts, netWordCount])
+      ? 1
+      : 0;
     const bodyHtml = renderReviewBodyHtml(input.bodyMarkdown);
     const excerpt = extractReviewExcerpt(extractVisibleText(input.bodyMarkdown, "count"));
 

@@ -7,18 +7,21 @@
  */
 import { after } from "next/server";
 
-import { getDatabase } from "../db/index.ts";
-import { schedulePendingTagDrain } from "../cache/drain.ts";
+import { drainPendingTagQueue } from "../cache/drain.ts";
+import type { LibsqlClient } from "../db/index.ts";
 import { reindexPendingWorks } from "./cron.ts";
 
-export function scheduleRevealSearchReindex(limit = 200): void {
-  after(async () => {
-    try {
-      const { client } = await getDatabase();
-      await reindexPendingWorks(client, { limit });
-    } catch {
-      // The cron route retries; never fail the reveal response for a drain error.
-    }
-    schedulePendingTagDrain();
-  });
+export function scheduleRevealSearchReindex(client: LibsqlClient): void {
+  try {
+    after(async () => {
+      try {
+        await reindexPendingWorks(client);
+      } catch {
+        // The cron route retries the durable reindex flags.
+      }
+      await drainPendingTagQueue();
+    });
+  } catch {
+    // Outside a Next request scope the successful write still has its durable flags and tags.
+  }
 }

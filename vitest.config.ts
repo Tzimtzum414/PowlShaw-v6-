@@ -1,9 +1,14 @@
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+
+const webRequire = createRequire(new URL("./apps/web/package.json", import.meta.url));
 
 export default defineConfig({
   resolve: {
     alias: {
+      // Tests run from the workspace root; Next is declared by the web package.
+      "next/server": webRequire.resolve("next/server"),
       "@powlshaw/contracts": fileURLToPath(
         new URL("./packages/contracts/src/index.ts", import.meta.url),
       ),

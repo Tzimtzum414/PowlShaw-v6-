@@ -65,7 +65,9 @@ export interface ParsedReviewWorkbook {
 /** Prefix a dangerous leading character with `'` so Excel never evaluates it. */
 export function escapeSpreadsheetCell(value: string): string {
   const cleaned = value.replace(/\u0000/gu, "");
-  if (FORMULA_PREFIX.test(cleaned) || LEADING_WHITESPACE.test(cleaned)) return `'${cleaned}`;
+  if (cleaned.startsWith("'") || FORMULA_PREFIX.test(cleaned) || LEADING_WHITESPACE.test(cleaned)) {
+    return `'${cleaned}`;
+  }
   return cleaned;
 }
 
@@ -73,57 +75,81 @@ export function escapeSpreadsheetCell(value: string): string {
 export function unescapeSpreadsheetCell(value: string): string {
   if (!value.startsWith("'")) return value;
   const rest = value.slice(1);
-  if (FORMULA_PREFIX.test(rest) || LEADING_WHITESPACE.test(rest)) return rest;
+  if (rest.startsWith("'") || FORMULA_PREFIX.test(rest) || LEADING_WHITESPACE.test(rest))
+    return rest;
   return value;
 }
 
 export function citationLine(citation: ReviewWorkbookCitation): string {
   const work = citation.workTitle.length > 0 ? `《${citation.workTitle}》` : "";
-  return `> 引自 @${citation.judgeDisplayName}${work}：${citation.fragment}`;
+  return `> 引自 @${citation.judgeDisplayName}${work}：${escapeAppendixText(citation.fragment)}`;
 }
 
-const CITATION_LINE = /^> 引自 @([^《]+?)(?:《([^》]*)》)?：(.*)$/u;
-const POSTSCRIPT_LINE = /^〔附言〕([^：]*)：(.*)$/u;
+const CITATION_LINE = /^> 引自 @([^《\r\n]+?)(?:《([^》\r\n]*)》)?：([\s\S]*)$/u;
+const POSTSCRIPT_LINE = /^〔附言〕([^：\r\n]*)：([\s\S]*)$/u;
+
+// The exporter owns the two framing newlines; preceding whitespace belongs
+// to the payload. Legacy workbooks may use CRLF or single-LF entry breaks.
+const APPENDIX_FRAME = /(?:\n\n|\r\n\r\n)─── \[破晓附栏\] ───\r?\n/gu;
+const APPENDIX_ENTRY = /(?:^|\n\n|\r\n\r\n|\r?\n)(?=> 引自 @|〔附言〕)/gu;
+const BODY_MARKER = /^\\*─── \[破晓附栏\] ───(?=\r?$)/gmu;
+const ESCAPED_BODY_MARKER = /^\\(?=\\*─── \[破晓附栏\] ───\r?$)/gmu;
+const APPENDIX_TEXT_MARKER = /^\\*(?:> 引自 @|〔附言〕|─── \[破晓附栏\] ───(?=\r?$))/gmu;
+const ESCAPED_APPENDIX_TEXT_MARKER = /^\\(?=\\*(?:> 引自 @|〔附言〕|─── \[破晓附栏\] ───\r?$))/gmu;
+
+function escapeAppendixText(text: string): string {
+  return text.replace(APPENDIX_TEXT_MARKER, (prefix) => `\\${prefix}`);
+}
 
 export function splitAppendices(cell: string): {
   body: string;
   citations: ReviewWorkbookCitation[];
   postscripts: ReviewWorkbookPostscript[];
 } {
-  const index = cell.lastIndexOf(APPENDIX_SEPARATOR);
-  if (index < 0) return { body: cell, citations: [], postscripts: [] };
-  const body = cell.slice(0, index).replace(/\s+$/u, "");
-  const appendix = cell.slice(index + APPENDIX_SEPARATOR.length);
+  const plain = () => ({
+    body: cell.replace(ESCAPED_BODY_MARKER, ""),
+    citations: [],
+    postscripts: [],
+  });
+  const frame = Array.from(cell.matchAll(APPENDIX_FRAME)).at(-1);
+  if (frame === undefined) return plain();
+
+  const appendix = cell.slice(frame.index + frame[0].length);
+  const starts = [...appendix.matchAll(APPENDIX_ENTRY)];
+  if (starts.length === 0 || appendix.slice(0, starts[0]!.index).trim() !== "") return plain();
   const citations: ReviewWorkbookCitation[] = [];
   const postscripts: ReviewWorkbookPostscript[] = [];
-  for (const rawLine of appendix.split(/\r?\n/u)) {
-    const line = rawLine.trim();
-    const citation = CITATION_LINE.exec(line);
+  for (const [index, start] of starts.entries()) {
+    const entry = appendix.slice(start.index + start[0].length, starts[index + 1]?.index);
+    const citation = CITATION_LINE.exec(entry);
     if (citation) {
       citations.push({
-        judgeDisplayName: citation[1]!.trim(),
-        workTitle: (citation[2] ?? "").trim(),
-        fragment: citation[3]!.trim(),
+        judgeDisplayName: citation[1]!,
+        workTitle: citation[2] ?? "",
+        fragment: citation[3]!.replace(ESCAPED_APPENDIX_TEXT_MARKER, ""),
       });
       continue;
     }
-    const postscript = POSTSCRIPT_LINE.exec(line);
-    if (postscript) {
-      postscripts.push({
-        displayAlias: postscript[1]!.trim(),
-        contentText: postscript[2]!.trim(),
-      });
-    }
+    const postscript = POSTSCRIPT_LINE.exec(entry);
+    if (!postscript) return plain();
+    postscripts.push({
+      displayAlias: postscript[1]!,
+      contentText: postscript[2]!.replace(ESCAPED_APPENDIX_TEXT_MARKER, ""),
+    });
   }
-  return { body, citations, postscripts };
+  return {
+    body: cell.slice(0, frame.index).replace(ESCAPED_BODY_MARKER, ""),
+    citations,
+    postscripts,
+  };
 }
 
 export function composeBodyCell(record: ReviewWorkbookRecord): string {
-  const parts = [record.bodyMarkdown.trim()];
+  const parts = [record.bodyMarkdown.replace(BODY_MARKER, (line) => `\\${line}`)];
   if (record.citations.length > 0 || record.postscripts.length > 0) parts.push(APPENDIX_SEPARATOR);
   for (const citation of record.citations) parts.push(citationLine(citation));
   for (const postscript of record.postscripts) {
-    parts.push(`〔附言〕${postscript.displayAlias}：${postscript.contentText}`);
+    parts.push(`〔附言〕${postscript.displayAlias}：${escapeAppendixText(postscript.contentText)}`);
   }
   return parts.join("\n\n");
 }

@@ -13,6 +13,8 @@ import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import { buildSegmentedColumns } from "../../lib/server/search-segmenter.ts";
 import type { LibsqlClient } from "../db/index.ts";
+import { releaseEventSealsInTransaction } from "./reveal.ts";
+import { eventDeadlineReached } from "./visibility.ts";
 
 export const CRON_NOTIFIED_WRITING_REMINDER = 1;
 export const CRON_NOTIFIED_REVIEW_REMINDER = 2;
@@ -209,8 +211,7 @@ export async function runEventsTick(
 
       if (
         event.status === "writing" &&
-        event.writing_deadline_at !== null &&
-        event.writing_deadline_at <= nowIso &&
+        eventDeadlineReached(event.writing_deadline_at, now) &&
         (flags & CRON_NOTIFIED_WRITING_REMINDER) === 0
       ) {
         nextFlags |= CRON_NOTIFIED_WRITING_REMINDER;
@@ -220,26 +221,29 @@ export async function runEventsTick(
 
       if (
         event.status === "review" &&
-        event.review_deadline_at !== null &&
-        event.review_deadline_at <= nowIso
+        eventDeadlineReached(event.review_deadline_at, now) &&
+        (flags & CRON_NOTIFIED_REVIEW_REMINDER) === 0
       ) {
-        if ((flags & CRON_NOTIFIED_REVIEW_REMINDER) === 0) {
-          nextFlags |= CRON_NOTIFIED_REVIEW_REMINDER;
-          reviewReminders += 1;
-        }
-        // `at_deadline` seals lift the moment the review deadline passes; the
-        // pen-name reveal still waits for the explicit review→talk action.
-        const released = await tx.execute({
-          sql: `UPDATE works
-                   SET visibility = 'published', version = version + 1,
-                       needs_search_reindex = 1
-                 WHERE visibility = 'submitted_sealed'
-                   AND id IN (SELECT work_id FROM event_submissions WHERE event_id = ?)`,
-          args: [event.id],
-        });
-        if (released.rowsAffected > 0) {
-          releasedSealedWorks += released.rowsAffected;
-          tags.push(cacheTag.event(event.slug), cacheTag.eventsIndex(), cacheTag.reviewsIndex());
+        nextFlags |= CRON_NOTIFIED_REVIEW_REMINDER;
+        reviewReminders += 1;
+      }
+
+      // Legacy review rows may have only a review deadline. Never prefer it to a writing cutoff.
+      const sealCutoff =
+        event.writing_deadline_at ?? (event.status === "review" ? event.review_deadline_at : null);
+      if (event.blind_release_mode === "at_deadline" && eventDeadlineReached(sealCutoff, now)) {
+        const released = await releaseEventSealsInTransaction(tx, event.id, nowIso);
+        if (released.length > 0) {
+          releasedSealedWorks += released.length;
+          tags.push(
+            cacheTag.event(event.slug),
+            cacheTag.eventsIndex(),
+            cacheTag.reviewsIndex(),
+            cacheTag.reviews(event.id),
+            cacheTag.home(),
+            cacheTag.feed(),
+          );
+          for (const slug of released) tags.push(cacheTag.work(slug));
         }
       }
 

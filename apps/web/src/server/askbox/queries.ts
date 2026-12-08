@@ -9,6 +9,17 @@ import { toAskboxItemDto, type AskboxItemDto, type AskboxItemRow } from "@powlsh
 
 import type { LibsqlClient } from "../db/index.ts";
 
+/** Bind the recipient's author ID three times; use `i` for the askbox_items alias. */
+export const VISIBLE_TO_ASKBOX_RECIPIENT = `(
+  i.target_author_id = ? OR (
+    i.scope_type = 'event_talk' AND i.target_author_id IS NULL AND EXISTS (
+      SELECT 1 FROM work_authors wa WHERE wa.work_id = i.target_work_id AND wa.author_id = ?
+    )
+  )
+) AND NOT EXISTS (
+  SELECT 1 FROM askbox_mutes m WHERE m.author_id = ? AND m.muted_user_id = i.sender_user_id
+)`;
+
 function s(value: unknown): string {
   return typeof value === "string" ? value : String(value ?? "");
 }
@@ -75,13 +86,8 @@ export async function getAskboxInbox(
             FROM askbox_items i
             LEFT JOIN events e ON e.id = i.target_event_id
             LEFT JOIN works w ON w.id = i.target_work_id
-           WHERE (i.target_author_id = ?
-                  OR i.target_work_id IN (SELECT wa.work_id FROM work_authors wa WHERE wa.author_id = ?))
+           WHERE ${VISIBLE_TO_ASKBOX_RECIPIENT}
              AND i.status IN ('pending_private', 'answered_held', 'answered_public')
-             AND NOT EXISTS (
-                   SELECT 1 FROM askbox_mutes m
-                    WHERE m.muted_user_id = i.sender_user_id AND m.author_id = ?
-                 )
            ORDER BY i.created_at DESC, i.id DESC
            LIMIT 200`,
     args: [author.id, author.id, author.id],
@@ -125,33 +131,33 @@ export async function listAskboxPublicItems(
   const author = await loadAuthor(client, options.authorSlug);
   if (author === null || author.askbox_enabled !== 1) return [];
   const result = await client.execute({
-    sql: `SELECT i.*, w.visibility AS work_visibility, w.slug AS work_slug,
-                 CASE WHEN w.id IS NULL THEN 1 ELSE 0 END AS work_missing,
-                 (SELECT COUNT(*) FROM work_authors wa
-                   WHERE wa.work_id = w.id AND wa.is_revealed <> 1) AS unrevealed_credits
-            FROM askbox_items i
-            LEFT JOIN works w ON w.id = i.target_work_id
-           WHERE i.target_author_id = ?
-             AND i.status = 'answered_public'
-             AND i.answer_html IS NOT NULL
-             AND NOT EXISTS (
-                   SELECT 1 FROM askbox_mutes m
-                    WHERE m.muted_user_id = i.sender_user_id AND m.author_id = ?
-                 )
-           ORDER BY COALESCE(i.answered_at, i.created_at) DESC, i.id DESC
-           LIMIT ?`,
-    args: [author.id, author.id, options.limit ?? 50],
+    sql: `SELECT i.*, w.visibility AS work_visibility
+             FROM askbox_items i LEFT JOIN works w ON w.id = i.target_work_id
+            WHERE ${VISIBLE_TO_ASKBOX_RECIPIENT}
+              AND i.status = 'answered_public' AND i.answer_html IS NOT NULL
+              AND (i.target_work_id IS NULL OR (
+                w.visibility IN ('published', ?)
+                AND NOT EXISTS (SELECT 1 FROM work_authors wa
+                                 WHERE wa.work_id = w.id AND wa.is_revealed <> 1)
+              ))
+            ORDER BY COALESCE(i.answered_at, i.created_at) DESC, i.id DESC
+            LIMIT ?`,
+    args: [
+      author.id,
+      author.id,
+      author.id,
+      options.audience === "member" ? "members_only" : "published",
+      options.limit ?? 50,
+    ],
   });
   const items: AskboxPublicItem[] = [];
   for (const row of result.rows) {
     const record = row as unknown as AskboxItemRow;
     let work: { visibility: "published" | "members_only"; isRevealed: boolean } | null = null;
     if (record.target_work_id !== null) {
-      if (n(row["work_missing"]) === 1) continue;
       const visibility = s(row["work_visibility"]);
       if (visibility !== "published" && visibility !== "members_only") continue;
       if (options.audience === "guest" && visibility !== "published") continue;
-      if (n(row["unrevealed_credits"]) > 0) continue;
       work = { visibility: visibility as "published" | "members_only", isRevealed: true };
     }
     const dto = toAskboxItemDto(record, work, options.audience);

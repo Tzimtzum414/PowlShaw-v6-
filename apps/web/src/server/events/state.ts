@@ -20,7 +20,10 @@ import {
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
-import { revealWorkCreditsInTransaction } from "./reveal.ts";
+import { hasNeutralTrustee, isAdminEngagedWithEvent } from "./conflicts.ts";
+import { scheduleRevealSearchReindex } from "./reveal-drain.ts";
+import { releaseEventSealsInTransaction, revealEventCreditsInTransaction } from "./reveal.ts";
+import { eventDeadlineReached, readEventVisibility } from "./visibility.ts";
 
 export type EventWriteErrorCode =
   | "invalid_input"
@@ -125,61 +128,6 @@ async function countSubmissions(
   return Number(result.rows[0]?.["n"] ?? 0);
 }
 
-/**
- * A curator/admin participates in the event when they are a judge, or when a
- * work they claimed was submitted. Both checks stay on active V6 tables; the
- * dormant `event_participations` table is deliberately untouched (D73).
- */
-async function isStaffParticipant(
-  tx: Pick<LibsqlClient, "execute">,
-  eventId: string,
-  parentId: string | null,
-  actorId: string,
-): Promise<boolean> {
-  const judge = await tx.execute({
-    sql: `SELECT 1 FROM event_judges
-           WHERE user_id = ? AND (event_id = ? OR (? IS NOT NULL AND event_id = ?))
-           LIMIT 1`,
-    args: [actorId, eventId, parentId, parentId],
-  });
-  if (judge.rows.length > 0) return true;
-  const author = await tx.execute({
-    sql: `SELECT 1
-            FROM event_submissions es
-            JOIN work_authors wa ON wa.work_id = es.work_id
-            JOIN authors a ON a.id = wa.author_id
-           WHERE es.event_id IN (?, ?) AND a.claimed_by_user_id = ?
-           LIMIT 1`,
-    args: [eventId, parentId ?? eventId, actorId],
-  });
-  return author.rows.length > 0;
-}
-
-async function hasNonParticipatingCurator(
-  tx: Pick<LibsqlClient, "execute">,
-  eventId: string,
-  parentId: string | null,
-): Promise<boolean> {
-  const result = await tx.execute({
-    sql: `SELECT 1 FROM users u
-           WHERE u.role IN ('curator', 'admin') AND u.status = 'active' AND u.is_active = 1
-             AND NOT EXISTS (
-               SELECT 1 FROM event_judges ej
-                WHERE ej.user_id = u.id AND (ej.event_id = ? OR (? IS NOT NULL AND ej.event_id = ?))
-             )
-             AND NOT EXISTS (
-               SELECT 1
-                 FROM event_submissions es
-                 JOIN work_authors wa ON wa.work_id = es.work_id
-                 JOIN authors a ON a.id = wa.author_id
-                WHERE es.event_id IN (?, ?) AND a.claimed_by_user_id = u.id
-             )
-           LIMIT 1`,
-    args: [eventId, parentId, parentId, eventId, parentId ?? eventId],
-  });
-  return result.rows.length > 0;
-}
-
 function readCapabilities(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
@@ -269,7 +217,7 @@ export async function advanceEvent(
 ): Promise<AdvanceEventOutcome> {
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
-  return withWriteTransaction(client, async (tx) => {
+  const outcome = await withWriteTransaction(client, async (tx): Promise<AdvanceEventOutcome> => {
     const role = await loadStaffRole(tx, params.actorId);
     if (role !== "admin" && role !== "curator") {
       return eventWriteFailure("forbidden", 403);
@@ -293,15 +241,15 @@ export async function advanceEvent(
       return eventWriteFailure("invalid_transition", 409, { reason: `${from}->${to}` });
     }
 
-    if (from === "prep" && to === "writing") {
-      const capabilities = readCapabilities(event.capabilities_config_json);
-      const visibilityMode =
-        typeof capabilities === "object" && capabilities !== null
-          ? (capabilities as { visibilityMode?: unknown }).visibilityMode
-          : undefined;
-      if (visibilityMode === "stage_anonymous") {
-        const eligible = await hasNonParticipatingCurator(tx, event.id, event.parent_event_id);
-        if (!eligible) return eventWriteFailure("no_eligible_curator", 409);
+    const stageAnonymous =
+      readEventVisibility(event.capabilities_config_json).visibilityMode === "stage_anonymous";
+    if (
+      from === "prep" &&
+      to === "writing" &&
+      (stageAnonymous || event.blind_release_mode === "at_deadline")
+    ) {
+      if (!(await hasNeutralTrustee(tx, event.id))) {
+        return eventWriteFailure("no_eligible_curator", 409);
       }
     }
 
@@ -311,7 +259,7 @@ export async function advanceEvent(
     }
 
     if (from === "writing" && to === "review") {
-      if (event.writing_deadline_at === null || nowIso < event.writing_deadline_at) {
+      if (!eventDeadlineReached(event.writing_deadline_at, now)) {
         return eventWriteFailure("deadline_not_reached", 409);
       }
     }
@@ -323,15 +271,38 @@ export async function advanceEvent(
       if (extended.value === null || extended.value <= nowIso) {
         return eventWriteFailure("deadline_not_extended", 409);
       }
-      if (event.writing_deadline_at !== null && extended.value <= event.writing_deadline_at) {
+      if (
+        event.writing_deadline_at !== null &&
+        Date.parse(extended.value) <= Date.parse(event.writing_deadline_at)
+      ) {
         return eventWriteFailure("deadline_not_extended", 409);
       }
       nextWritingDeadline = extended.value;
     }
 
     if (from === "review" && to === "talk") {
-      if (event.review_deadline_at === null || nowIso < event.review_deadline_at) {
+      if (
+        !eventDeadlineReached(event.review_deadline_at, now) ||
+        (event.writing_deadline_at !== null &&
+          !eventDeadlineReached(event.writing_deadline_at, now))
+      ) {
         return eventWriteFailure("deadline_not_reached", 409);
+      }
+      const hasBlindEntries =
+        stageAnonymous ||
+        event.blind_release_mode === "at_deadline" ||
+        (
+          await tx.execute({
+            sql: `SELECT 1 FROM event_submissions es JOIN works w ON w.id = es.work_id
+                 WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'
+                   AND (w.visibility = 'submitted_sealed' OR EXISTS (
+                     SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.is_revealed <> 1
+                   )) LIMIT 1`,
+            args: [event.id],
+          })
+        ).rows.length > 0;
+      if (hasBlindEntries && (await isAdminEngagedWithEvent(tx, event.id, params.actorId))) {
+        return eventWriteFailure("forbidden", 403);
       }
     }
 
@@ -346,38 +317,16 @@ export async function advanceEvent(
       return eventWriteFailure("version_conflict", 409, { currentVersion: event.version });
     }
 
-    let revealedWorks = 0;
-    let releasedWorks = 0;
     const tags: string[] = eventTags(event.slug, event.id);
-    if (from === "review" && to === "talk") {
-      const submitted = await tx.execute({
-        sql: `SELECT es.work_id, w.visibility, w.slug
-                FROM event_submissions es
-                JOIN works w ON w.id = es.work_id
-               WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'`,
-        args: [event.id],
-      });
-      for (const row of submitted.rows) {
-        const workId = String(row["work_id"]);
-        const visibility = String(row["visibility"]);
-        if (visibility === "submitted_sealed") {
-          await tx.execute({
-            sql: `UPDATE works
-                     SET visibility = 'published', version = version + 1, needs_search_reindex = 1
-                   WHERE id = ? AND visibility = 'submitted_sealed'`,
-            args: [workId],
-          });
-          releasedWorks += 1;
-        }
-        const reveal = await revealWorkCreditsInTransaction(tx, workId, {
-          eventId: event.id,
-        });
-        if (reveal.ok) {
-          revealedWorks += 1;
-          tags.push(...reveal.cacheTags);
-        }
-      }
-    }
+    const released =
+      to === "review" || to === "talk"
+        ? await releaseEventSealsInTransaction(tx, event.id, nowIso)
+        : [];
+    for (const slug of released) tags.push(cacheTag.work(slug));
+    if (released.length > 0) tags.push(cacheTag.home(), cacheTag.feed());
+
+    const reveal = to === "talk" ? await revealEventCreditsInTransaction(tx, event.id) : null;
+    for (const tag of reveal?.cacheTags ?? []) tags.push(tag);
 
     const merge = await mergePendingTagsInTransaction(tx, dedupeTags(tags), now);
     return {
@@ -386,11 +335,15 @@ export async function advanceEvent(
       eventSlug: event.slug,
       status: to,
       version: nextVersion,
-      revealedWorks,
-      releasedWorks,
+      revealedWorks: reveal?.revealedWorks ?? 0,
+      releasedWorks: released.length,
       cacheTags: merge.requested,
     };
   });
+  if (outcome.ok && (outcome.revealedWorks > 0 || outcome.releasedWorks > 0)) {
+    scheduleRevealSearchReindex(client);
+  }
+  return outcome;
 }
 
 export async function createEvent(
@@ -587,7 +540,7 @@ export async function appendEventErratum(
     if (event.version !== input.expectedVersion) {
       return eventWriteFailure("version_conflict", 409, { currentVersion: event.version });
     }
-    const participating = await isStaffParticipant(tx, event.id, event.parent_event_id, actorId);
+    const participating = await isAdminEngagedWithEvent(tx, event.id, actorId);
     if (participating) {
       return eventWriteFailure("forbidden", 403, { reason: "participating_staff" });
     }

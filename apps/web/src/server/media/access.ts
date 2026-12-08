@@ -1,5 +1,8 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { SessionActor } from "../auth/session";
+import { isAdminEngagedWithWork } from "../events/conflicts.ts";
+
+export { isAdminEngagedWithEvent, isAdminEngagedWithWork } from "../events/conflicts.ts";
 
 export type MediaDenialStatus = 403 | 404;
 export type MediaDecision =
@@ -48,75 +51,6 @@ export async function isWorkAuthor(
             JOIN authors a ON a.id = wa.author_id
            WHERE wa.work_id = ? AND a.claimed_by_user_id = ? LIMIT 1`,
     args: [workId, userId],
-  });
-  return result.rows.length > 0;
-}
-
-/**
- * True when the admin is conflicted in the blind review of this work: a judge
- * of the containing event, an active contestant in that event (co-authors
- * included through `authors.claimed_by_user_id`, strict alias isolation), or a
- * recorded reviewer vote. 05 §4 R4 / D71 — a contestant curator/admin is
- * read-only for every work of that event, never a neutral staff reader.
- * `event_participations` stays dormant (D73) and is never consulted.
- */
-export async function isAdminEngagedWithWork(
-  client: LibsqlClient,
-  workId: string,
-  userId: string,
-): Promise<boolean> {
-  const result = await client.execute({
-    sql: `SELECT 1 AS ok FROM event_submissions target
-           WHERE target.work_id = ?
-             AND (
-               EXISTS (SELECT 1 FROM event_judges ej
-                        WHERE ej.event_id = target.event_id AND ej.user_id = ?)
-               OR EXISTS (SELECT 1 FROM event_submissions peer
-                            JOIN work_authors wa ON wa.work_id = peer.work_id
-                            JOIN authors a ON a.id = wa.author_id
-                           WHERE peer.event_id = target.event_id
-                             AND peer.advancement_status <> 'withdrawn'
-                             AND a.claimed_by_user_id = ?)
-               OR EXISTS (SELECT 1 FROM reviews r
-                           WHERE r.event_id = target.event_id
-                             AND r.reviewer_user_id = ?
-                             AND r.deleted_at IS NULL)
-             )
-           LIMIT 1`,
-    args: [workId, userId, userId, userId],
-  });
-  return result.rows.length > 0;
-}
-
-/**
- * True when the admin or curator is engaged in the blind review of an event:
- * a judge, an active contestant (co-authors included), or a recorded reviewer.
- * 05 §6 — the editorial desk degrades to blind read-only for such staff, so
- * event-level imports (reviews xlsx) must be refused at presign and commit.
- */
-export async function isAdminEngagedWithEvent(
-  client: LibsqlClient,
-  eventId: string,
-  userId: string,
-): Promise<boolean> {
-  const result = await client.execute({
-    sql: `SELECT 1 AS ok WHERE EXISTS (
-            SELECT 1 FROM event_judges ej
-             WHERE ej.event_id = ? AND ej.user_id = ?
-          ) OR EXISTS (
-            SELECT 1 FROM event_submissions peer
-              JOIN work_authors wa ON wa.work_id = peer.work_id
-              JOIN authors a ON a.id = wa.author_id
-             WHERE peer.event_id = ?
-               AND peer.advancement_status <> 'withdrawn'
-               AND a.claimed_by_user_id = ?
-          ) OR EXISTS (
-            SELECT 1 FROM reviews r
-             WHERE r.event_id = ?
-               AND r.reviewer_user_id = ?
-               AND r.deleted_at IS NULL
-          )`,
-    args: [eventId, userId, eventId, userId, eventId, userId],
   });
   return result.rows.length > 0;
 }

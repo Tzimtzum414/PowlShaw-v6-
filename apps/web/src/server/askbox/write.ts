@@ -170,31 +170,6 @@ async function resolveTarget(
   };
 }
 
-async function isShadowbanned(
-  tx: Pick<LibsqlClient, "execute">,
-  target: { targetAuthorId: string | null; targetWorkId: string | null },
-  senderUserId: string,
-): Promise<boolean> {
-  const authorIds = new Set<string>();
-  if (target.targetAuthorId !== null) authorIds.add(target.targetAuthorId);
-  if (target.targetWorkId !== null) {
-    const credits = await tx.execute({
-      sql: "SELECT author_id FROM work_authors WHERE work_id = ?",
-      args: [target.targetWorkId],
-    });
-    for (const row of credits.rows) authorIds.add(s(row["author_id"]));
-  }
-  if (authorIds.size === 0) return false;
-  const placeholders = [...authorIds].map(() => "?").join(", ");
-  const result = await tx.execute({
-    sql: `SELECT 1 FROM askbox_mutes
-           WHERE muted_user_id = ? AND author_id IN (${placeholders})
-           LIMIT 1`,
-    args: [senderUserId, ...authorIds],
-  });
-  return result.rows.length > 0;
-}
-
 /**
  * Member question. Author-room scope targets one author; event-talk may target
  * the event itself or one submitted work, never both a work and an author.
@@ -257,7 +232,8 @@ export async function submitAskboxQuestion(
       return failure("rate_limited", 429, { retryAfterSeconds: 86_400 });
     }
 
-    const shadowbanned = await isShadowbanned(tx, target, actorId);
+    // Persist the same status and rate-limit history regardless of recipient mutes.
+    // Each recipient's read path applies current mutes, so unmuting restores rows.
     const itemRef = randomUUID();
     await tx.execute({
       sql: `INSERT INTO askbox_items
@@ -279,10 +255,6 @@ export async function submitAskboxQuestion(
         now.toISOString(),
       ],
     });
-    // A shadowbanned row is indistinguishable from a pending row to its author.
-    void senderAuthorId;
-    void shadowbanned;
-
     const tags: CacheTag[] = [cacheTag.feed(), cacheTag.home()];
     if (target.authorSlug !== null) tags.push(cacheTag.author(target.authorSlug));
     if (target.eventSlug !== null) tags.push(cacheTag.event(target.eventSlug));
@@ -356,27 +328,32 @@ async function canAnswer(
   return false;
 }
 
-async function mutedForTarget(
+async function mutedForAnswerer(
   tx: Pick<LibsqlClient, "execute">,
   item: AnswerTargetRow,
+  actorId: string,
 ): Promise<boolean> {
-  const authorIds = new Set<string>();
-  if (item.target_author_id !== null) authorIds.add(item.target_author_id);
-  if (item.target_work_id !== null) {
-    const credits = await tx.execute({
-      sql: "SELECT author_id FROM work_authors WHERE work_id = ?",
-      args: [item.target_work_id],
+  if (item.target_author_id !== null) {
+    const result = await tx.execute({
+      sql: "SELECT 1 FROM askbox_mutes WHERE muted_user_id = ? AND author_id = ? LIMIT 1",
+      args: [item.sender_user_id, item.target_author_id],
     });
-    for (const row of credits.rows) authorIds.add(s(row["author_id"]));
+    return result.rows.length > 0;
   }
-  if (authorIds.size === 0) return false;
-  const placeholders = [...authorIds].map(() => "?").join(", ");
+  if (item.target_work_id === null) return false;
+
+  // A work-target question reaches every credit independently. A coauthor
+  // who muted the sender cannot answer from their inbox; another credit can.
+  // Staff/judges without a matching credit act on the event, not on a pen name.
   const result = await tx.execute({
-    sql: `SELECT 1 FROM askbox_mutes
-           WHERE muted_user_id = ? AND author_id IN (${placeholders}) LIMIT 1`,
-    args: [item.sender_user_id, ...authorIds],
+    sql: `SELECT COUNT(*) AS total, COUNT(m.author_id) AS muted
+            FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+            LEFT JOIN askbox_mutes m ON m.author_id = wa.author_id AND m.muted_user_id = ?
+           WHERE wa.work_id = ? AND a.claimed_by_user_id = ?`,
+    args: [item.sender_user_id, item.target_work_id, actorId],
   });
-  return result.rows.length > 0;
+  const total = n(result.rows[0]?.["total"]);
+  return total > 0 && n(result.rows[0]?.["muted"]) === total;
 }
 
 /** Owner / staff answer. Event-talk answers stay held until the reveal. */
@@ -394,9 +371,8 @@ export async function answerAskboxItem(
     if (item.status === "reported" || item.status === "archived_hidden") {
       return failure("not_found", 404);
     }
-    // A muted sender's item never becomes visible, so it cannot be answered.
-    if (await mutedForTarget(tx, item)) return failure("not_found", 404);
     if (!(await canAnswer(tx, item, actor))) return failure("forbidden", 403);
+    if (await mutedForAnswerer(tx, item, actorId)) return failure("not_found", 404);
     if (item.author_askbox_enabled === 0 && item.scope_type === "author_room") {
       return failure("askbox_disabled", 403);
     }
@@ -429,6 +405,15 @@ export async function answerAskboxItem(
     if (item.author_slug !== null) tags.push(cacheTag.author(item.author_slug));
     if (item.event_slug !== null) tags.push(cacheTag.event(item.event_slug));
     if (item.work_slug !== null) tags.push(cacheTag.work(item.work_slug));
+    if (item.target_work_id !== null && status === "answered_public") {
+      // Work-target answers are also projected onto each eligible credit's page.
+      const credits = await tx.execute({
+        sql: `SELECT a.slug FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+               WHERE wa.work_id = ?`,
+        args: [item.target_work_id],
+      });
+      for (const credit of credits.rows) tags.push(cacheTag.author(String(credit["slug"])));
+    }
     const merge = await mergePendingTagsInTransaction(tx, [...new Set(tags)], now);
     return { ok: true, itemRef: item.id, status, version, cacheTags: merge.requested };
   });

@@ -9,14 +9,13 @@
  * one write transaction. Event submissions are bound in the same transaction so
  * a published competition entry can never exist without its `initial_submitted_at`.
  *
- * Blind-review decision (explicit, per 05 R1/R2/R4 + D48): when the caller asks
- * for `published` and the targeted event is still in `writing`/`review` with
- * `blind_release_mode = 'at_deadline'`, the stored visibility is demoted to
- * `submitted_sealed`. The slug lock is recorded through `initial_published_at`
- * at seal time because I-05 makes the slug immutable from the first seal
- * onwards, even after the cron release flips the row to `published`.
+ * 05 R1/R2/R4 + D48: the event policy selects the track and publication
+ * visibility; a first blind entry never uses a caller-controlled slug. A
+ * seal freezes that slug just like a first publication.
  */
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
+
+import { readEventVisibility } from "../events/visibility.ts";
 
 import {
   WORK_MOTIF_TAG_MAX_LENGTH,
@@ -99,7 +98,8 @@ interface EventRow {
   readonly slug: string;
   readonly status: string;
   readonly blindReleaseMode: string;
-  readonly writingDeadlineAt: string | null;
+  readonly writingDeadlineMs: number | null;
+  readonly stageAnonymous: boolean;
 }
 
 interface TrackRow {
@@ -129,6 +129,7 @@ interface PublishDatabaseInput {
   readonly actorId: string;
   readonly workId: string;
   readonly workSlug: string;
+  readonly opaqueSlug: boolean;
   readonly existing: ExistingWork | null;
   readonly payload: PublishWorkPayload;
   readonly authorSlugs: readonly string[];
@@ -136,7 +137,7 @@ interface PublishDatabaseInput {
   readonly compiledCss: string;
   readonly wordCount: number;
   readonly cssWarnings: readonly CssSandboxWarningDto[];
-  readonly now: Date;
+  readonly now: Date | undefined;
 }
 
 const PUBLISH_LIKE_VISIBILITIES: ReadonlySet<WorkVisibility> = new Set<WorkVisibility>([
@@ -211,14 +212,25 @@ type SlugDecision =
       readonly failure: WorksWriteFailure;
     };
 
+function slugIsLocked(work: ExistingWork): boolean {
+  return isPublishedLike(work.visibility) || work.initialPublishedAt !== null;
+}
+
 async function resolveTargetSlug(
   client: Executor,
   existing: ExistingWork | null,
   payload: PublishWorkPayload,
+  opaque: boolean,
 ): Promise<SlugDecision> {
+  if (opaque) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const candidate = randomUUID();
+      if (!(await slugTaken(client, candidate))) return { ok: true, slug: candidate };
+    }
+    return { ok: false, failure: worksWriteFailure("slug_taken", 409) };
+  }
   if (existing !== null) {
-    const locked =
-      existing.visibility === "submitted_sealed" || existing.initialPublishedAt !== null;
+    const locked = slugIsLocked(existing);
     if (payload.slug === undefined) return { ok: true, slug: existing.slug };
     const normalized = normalizeWorkSlug(payload.slug);
     if (normalized === null || normalized.length < 2 || isReservedWorkSlug(normalized)) {
@@ -336,58 +348,70 @@ async function loadExistingCredits(
   return credits;
 }
 
-interface EventDecision {
-  readonly event: EventRow | null;
-  readonly track: TrackRow | null;
+async function loadEvent(client: Executor, slug: string): Promise<EventRow | null> {
+  const result = await client.execute({
+    sql: `SELECT id, slug, status, blind_release_mode, writing_deadline_at, capabilities_config_json
+            FROM events WHERE slug = ? LIMIT 1`,
+    args: [slug],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: readString(row["id"]),
+    slug: readString(row["slug"]),
+    status: readString(row["status"]),
+    blindReleaseMode: readString(row["blind_release_mode"]),
+    writingDeadlineMs:
+      typeof row["writing_deadline_at"] === "string"
+        ? Date.parse(row["writing_deadline_at"])
+        : null,
+    stageAnonymous:
+      readEventVisibility(readString(row["capabilities_config_json"])).visibilityMode ===
+      "stage_anonymous",
+  };
 }
 
-async function resolveEvent(
+function sealIsPending(event: EventRow, now: Date): boolean {
+  return (
+    event.blindReleaseMode === "at_deadline" &&
+    event.status === "writing" &&
+    (event.writingDeadlineMs === null || now.getTime() <= event.writingDeadlineMs)
+  );
+}
+
+function needsOpaqueSlug(event: EventRow, now: Date): boolean {
+  return event.stageAnonymous || sealIsPending(event, now);
+}
+
+async function loadSubmissionTrack(
   client: Executor,
-  payload: PublishWorkPayload,
-): Promise<{ ok: true; decision: EventDecision } | { ok: false; failure: WorksWriteFailure }> {
-  const eventSlug = payload.eventSlug ?? null;
-  if (eventSlug === null) {
-    return { ok: true, decision: { event: null, track: null } };
-  }
-  const eventResult = await client.execute({
-    sql: `SELECT id, slug, status, blind_release_mode, writing_deadline_at
-            FROM events WHERE slug = ? LIMIT 1`,
-    args: [eventSlug],
+  event: EventRow,
+  workId: string,
+): Promise<TrackRow | null> {
+  const result = await client.execute({
+    sql: `SELECT et.id, et.track_variant, et.is_out_of_comp_bucket
+            FROM event_submissions es JOIN event_tracks et ON et.id = es.track_id
+           WHERE es.event_id = ? AND es.work_id = ? LIMIT 1`,
+    args: [event.id, workId],
   });
-  const eventRow = eventResult.rows[0];
-  if (!eventRow) return { ok: false, failure: worksWriteFailure("event_not_found", 404) };
-  const event: EventRow = {
-    id: readString(eventRow["id"]),
-    slug: readString(eventRow["slug"]),
-    status: readString(eventRow["status"]),
-    blindReleaseMode: readString(eventRow["blind_release_mode"]),
-    writingDeadlineAt:
-      eventRow["writing_deadline_at"] === null ? null : readString(eventRow["writing_deadline_at"]),
-  };
+  return result.rows[0] ? toTrack(result.rows[0]) : null;
+}
 
-  const trackSlug = payload.trackSlug ?? null;
-  if (trackSlug !== null) {
-    const trackResult = await client.execute({
-      sql: `SELECT id, track_variant, is_out_of_comp_bucket
-              FROM event_tracks WHERE event_id = ? AND slug = ? LIMIT 1`,
-      args: [event.id, trackSlug],
-    });
-    const trackRow = trackResult.rows[0];
-    if (!trackRow) return { ok: false, failure: worksWriteFailure("track_not_found", 400) };
-    return { ok: true, decision: { event, track: toTrack(trackRow) } };
-  }
-
-  const defaultResult = await client.execute({
-    sql: `SELECT id, track_variant, is_out_of_comp_bucket
-            FROM event_tracks
-           WHERE event_id = ?
-           ORDER BY is_out_of_comp_bucket ASC, sort_order ASC, id ASC
-           LIMIT 1`,
-    args: [event.id],
+/** The first submission owns its timestamp and track; revisions do not reassign it. */
+async function chooseSubmissionTrack(
+  client: Executor,
+  event: EventRow,
+  trackSlug: string | null,
+  late: boolean,
+): Promise<TrackRow | null> {
+  const result = await client.execute({
+    sql: `SELECT id, track_variant, is_out_of_comp_bucket FROM event_tracks
+           WHERE event_id = ? AND is_tea_room = 0
+             AND ${late ? "is_out_of_comp_bucket = 1" : "(? IS NULL OR slug = ?)"}
+           ORDER BY is_out_of_comp_bucket ASC, sort_order ASC, id ASC LIMIT 1`,
+    args: late ? [event.id] : [event.id, trackSlug, trackSlug],
   });
-  const defaultRow = defaultResult.rows[0];
-  if (!defaultRow) return { ok: false, failure: worksWriteFailure("track_not_found", 400) };
-  return { ok: true, decision: { event, track: toTrack(defaultRow) } };
+  return result.rows[0] ? toTrack(result.rows[0]) : null;
 }
 
 function toTrack(row: Record<string, unknown>): TrackRow {
@@ -398,31 +422,32 @@ function toTrack(row: Record<string, unknown>): TrackRow {
   };
 }
 
-/** D48: a blind event that is still collecting/reviewing seals the work body. */
-function decideVisibility(requested: WorkVisibility, event: EventRow | null): WorkVisibility {
-  if (event === null || requested !== "published") return requested;
-  const blindActive =
-    event.blindReleaseMode === "at_deadline" &&
-    (event.status === "writing" || event.status === "review");
-  return blindActive ? "submitted_sealed" : requested;
-}
-
-/** 05 R2/R4: out-of-comp bucket tracks and late submissions stay unranked. */
-function computeOutOfComp(track: TrackRow | null, event: EventRow, nowIso: string): boolean {
-  if (track === null) return false;
-  if (track.isOutOfCompBucket === 1 || track.trackVariant === "out_of_comp") return true;
-  if (event.writingDeadlineAt === null) return false;
-  const deadlineMs = Date.parse(event.writingDeadlineAt);
-  return Number.isFinite(deadlineMs) && Date.parse(nowIso) > deadlineMs;
+async function allocateStageAlias(client: Executor, eventId: string | null): Promise<string> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const code = randomInt(36 ** 4)
+      .toString(36)
+      .padStart(4, "0")
+      .toUpperCase();
+    if (eventId === null) return code;
+    const duplicate = await client.execute({
+      sql: `SELECT 1 FROM event_submissions es JOIN work_authors wa ON wa.work_id = es.work_id
+             WHERE es.event_id = ? AND wa.stage_alias_code = ? LIMIT 1`,
+      args: [eventId, code],
+    });
+    if (duplicate.rows.length === 0) return code;
+  }
+  throw new Error("Unable to allocate an anonymous stage code");
 }
 
 async function publishIntoDatabase(
   client: LibsqlClient,
   input: PublishDatabaseInput,
 ): Promise<PublishCoreOutcome> {
-  const nowIso = input.now.toISOString();
   try {
     return await withWriteTransaction(client, async (tx) => {
+      // Stamp the first submission in the actual write transaction, not before sanitization.
+      const now = input.now ?? new Date();
+      const nowIso = now.toISOString();
       const current = input.existing === null ? null : await loadExistingWork(tx, input.workId);
       if (input.existing !== null && current === null) {
         return worksWriteFailure("not_found", 404);
@@ -434,13 +459,8 @@ async function publishIntoDatabase(
         ) {
           return worksWriteFailure("version_conflict", 409, current.version);
         }
-        const lockedNow =
-          current.visibility === "submitted_sealed" || current.initialPublishedAt !== null;
-        if (lockedNow && input.payload.slug !== undefined) {
-          const normalized = normalizeWorkSlug(input.payload.slug);
-          if (normalized !== null && normalized !== current.slug) {
-            return worksWriteFailure("slug_immutable", 409);
-          }
+        if (slugIsLocked(current) && input.workSlug !== current.slug) {
+          return worksWriteFailure("slug_immutable", 409);
         }
       }
 
@@ -477,16 +497,54 @@ async function publishIntoDatabase(
         }
       }
 
-      const eventOutcome = await resolveEvent(tx, input.payload);
-      if (!eventOutcome.ok) return eventOutcome.failure;
-      const { event, track } = eventOutcome.decision;
-
-      const requestedVisibility = decideVisibility(input.payload.visibility, event);
-      // D48/I-07: sealing is one-way until the system release path runs; an
-      // ordinary publish must never unseal a blind work, even without an event.
-      const finalVisibility =
-        current?.visibility === "submitted_sealed" ? "submitted_sealed" : requestedVisibility;
-      const assignedOutOfComp = event === null ? false : computeOutOfComp(track, event, nowIso);
+      let event: EventRow | null = null;
+      let track: TrackRow | null = null;
+      let isFirstEventSubmission = false;
+      let seal = current?.visibility === "submitted_sealed";
+      const hiddenCredit = [...existingCredits.values()].find((credit) => credit.isRevealed !== 1);
+      const eventSlug = input.payload.eventSlug ?? null;
+      if (eventSlug !== null) {
+        event = await loadEvent(tx, eventSlug);
+        if (event === null) return worksWriteFailure("event_not_found", 404);
+        track = current === null ? null : await loadSubmissionTrack(tx, event, current.id);
+        isFirstEventSubmission = track === null;
+        if (event.writingDeadlineMs !== null && !Number.isFinite(event.writingDeadlineMs)) {
+          return worksWriteFailure("event_closed", 409);
+        }
+        const late = event.writingDeadlineMs !== null && now.getTime() > event.writingDeadlineMs;
+        if (
+          event.status !== "writing" &&
+          !(event.status === "review" && (late || !isFirstEventSubmission))
+        ) {
+          return worksWriteFailure("event_closed", 409);
+        }
+        if (isFirstEventSubmission) {
+          if (seal || hiddenCredit !== undefined) return worksWriteFailure("event_conflict", 409);
+          if (needsOpaqueSlug(event, now) && !input.opaqueSlug) {
+            // An already-public work cannot enter blind, and a concurrent mode
+            // change must not let a caller-controlled slug through.
+            return worksWriteFailure("event_conflict", 409);
+          }
+          seal = sealIsPending(event, now);
+          track = await chooseSubmissionTrack(tx, event, input.payload.trackSlug ?? null, late);
+          if (track === null) return worksWriteFailure("track_not_found", 400);
+        }
+        if (!isPublishedLike(input.payload.visibility))
+          return worksWriteFailure("invalid_input", 400);
+      }
+      if (!seal && input.payload.visibility === "submitted_sealed") {
+        return worksWriteFailure("invalid_input", 400);
+      }
+      // Only the release path may remove a persisted seal, even when the
+      // caller does not pass an event on a subsequent revision.
+      const finalVisibility = seal ? "submitted_sealed" : input.payload.visibility;
+      const assignedOutOfComp =
+        track?.isOutOfCompBucket === 1 || track?.trackVariant === "out_of_comp";
+      const anonymous =
+        hiddenCredit !== undefined || (isFirstEventSubmission && event?.stageAnonymous === true);
+      const stageAlias = anonymous
+        ? (hiddenCredit?.stageAlias ?? (await allocateStageAlias(tx, event?.id ?? null)))
+        : null;
       const nextVersion = current === null ? 1 : current.version + 1;
       const initialPublishedAt =
         current?.initialPublishedAt ?? (isPublishedLike(finalVisibility) ? nowIso : null);
@@ -587,22 +645,20 @@ async function publishIntoDatabase(
             preserved?.sortOrder ?? index,
             preserved?.role ?? (index === 0 ? "owner" : "coauthor"),
             preserved?.postscript ?? "",
-            preserved?.stageAlias ?? null,
-            preserved?.isRevealed ?? 1,
+            stageAlias ?? preserved?.stageAlias ?? null,
+            anonymous ? 0 : (preserved?.isRevealed ?? 1),
           ],
         });
       }
 
-      let isFirstEventSubmission = false;
-      if (event !== null && track !== null) {
-        const inserted = await tx.execute({
-          sql: `INSERT OR IGNORE INTO event_submissions
+      if (isFirstEventSubmission && event !== null && track !== null) {
+        await tx.execute({
+          sql: `INSERT INTO event_submissions
                   (id, event_id, track_id, match_group_id, work_id, initial_submitted_at,
                    advancement_status, selected_keywords_json, sort_order)
                 VALUES (?, ?, ?, NULL, ?, ?, 'none', '[]', 0)`,
           args: [randomUUID(), event.id, track.id, input.workId, nowIso],
         });
-        isFirstEventSubmission = inserted.rowsAffected > 0;
       }
 
       await tx.execute({
@@ -658,7 +714,7 @@ async function publishIntoDatabase(
           authorSlugs: authors.slugs,
           events: event === null ? [] : [{ id: event.id, slug: event.slug }],
         },
-        input.now,
+        now,
       );
 
       return {
@@ -724,7 +780,12 @@ export async function publishWork(
     return worksWriteFailure("forbidden", 403);
   }
 
-  const slugDecision = await resolveTargetSlug(client, existing, payload);
+  const eventSlug = payload.eventSlug ?? null;
+  const event = eventSlug === null ? null : await loadEvent(client, eventSlug);
+  if (eventSlug !== null && event === null) return worksWriteFailure("event_not_found", 404);
+  const opaqueSlug =
+    event !== null && (existing === null || !slugIsLocked(existing)) && needsOpaqueSlug(event, now);
+  const slugDecision = await resolveTargetSlug(client, existing, payload, opaqueSlug);
   if (!slugDecision.ok) return slugDecision.failure;
 
   const workId = existing?.id ?? randomUUID();
@@ -741,6 +802,7 @@ export async function publishWork(
     actorId: params.actorId,
     workId,
     workSlug: slugDecision.slug,
+    opaqueSlug,
     existing,
     payload,
     authorSlugs,
@@ -748,7 +810,7 @@ export async function publishWork(
     compiledCss: sanitized.css,
     wordCount,
     cssWarnings: sanitized.warnings,
-    now,
+    now: params.now,
   };
 
   if (existing !== null) {
@@ -757,10 +819,10 @@ export async function publishWork(
 
   // A derived slug is the only retryable UNIQUE collision: regenerate entropy
   // and rerun the whole transaction (the failed attempt rolled back).
-  const explicitSlug = payload.slug !== undefined;
+  const explicitSlug = !opaqueSlug && payload.slug !== undefined;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const candidateDecision =
-      attempt === 0 ? slugDecision : await resolveTargetSlug(client, null, payload);
+      attempt === 0 ? slugDecision : await resolveTargetSlug(client, null, payload, opaqueSlug);
     if (!candidateDecision.ok) return candidateDecision.failure;
     if (attempt > 0) {
       const retried = sanitizeWorkDocument(

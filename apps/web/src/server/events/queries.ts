@@ -1,9 +1,8 @@
 /**
  * P4 — 05 §3/§4 event volume, cycle wheel and event index projections.
  *
- * Blind-audit rule: projections only expose contract DTO fields. They never
- * select `created_at`, second-precision submission timestamps or submission
- * order, so no rendered page can leak a side channel during anonymous review.
+ * Public projections exclude sealed rows and use deterministic hash order
+ * rather than submission chronology while entries are anonymous.
  */
 import {
   toEventDto,
@@ -11,15 +10,18 @@ import {
   toWorkIndexListEntryDto,
   type CycleWheelItemDto,
   type EventDto,
+  type EventRow,
   type EventVolumeViewDto,
+  type TrackVariant,
   type EventVolumeSectionDto,
   type WorkIndexListEntryDto,
   type WorkRow,
 } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
-import type { EventRow } from "@powlshaw/contracts";
+import { blindOrderKey, isBlindEvent } from "../works/adjacent.ts";
 import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
+import { readEventVisibility } from "./visibility.ts";
 
 const STATUS_LABELS: Record<string, string> = {
   prep: "筹备",
@@ -57,23 +59,53 @@ interface EventCounts {
   readonly longReviewCount: number;
 }
 
-async function loadEventCounts(client: LibsqlClient, eventId: string): Promise<EventCounts> {
-  const works = await client.execute({
-    sql: `SELECT COUNT(*) AS n FROM event_submissions
-           WHERE event_id = ? AND advancement_status <> 'withdrawn'`,
-    args: [eventId],
+export async function loadEventCountsById(
+  client: LibsqlClient,
+  eventId?: string,
+): Promise<ReadonlyMap<string, EventCounts>> {
+  const counts = await client.execute({
+    sql: `WITH scope AS (
+            SELECT id, blind_release_mode = 'at_deadline' OR CASE
+              WHEN json_valid(capabilities_config_json) THEN COALESCE(
+                json_extract(capabilities_config_json, '$.visibilityMode') = 'stage_anonymous', 0
+              ) ELSE 0 END AS is_protected
+              FROM events ${eventId === undefined ? "" : "WHERE id = ?"}
+          ), work_counts AS (
+            SELECT es.event_id, COUNT(*) AS works
+              FROM event_submissions es
+              JOIN scope s ON s.id = es.event_id
+              JOIN works w ON w.id = es.work_id
+             WHERE es.advancement_status <> 'withdrawn'
+               AND (s.is_protected = 0 OR w.visibility = 'published')
+             GROUP BY es.event_id
+          ), review_counts AS (
+            SELECT r.event_id, COUNT(*) AS reviews, SUM(r.is_long_review = 1) AS long_reviews
+              FROM reviews r
+              JOIN scope s ON s.id = r.event_id
+              LEFT JOIN event_submissions es ON es.id = r.submission_id AND es.event_id = r.event_id
+              LEFT JOIN works w ON w.id = es.work_id
+             WHERE r.deleted_at IS NULL AND (r.submission_id IS NULL OR (
+               es.advancement_status <> 'withdrawn' AND w.visibility = 'published' AND NOT EXISTS (
+                 SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.is_revealed <> 1
+               )
+             ))
+             GROUP BY r.event_id
+          )
+          SELECT s.id, w.works, r.reviews, r.long_reviews FROM scope s
+            LEFT JOIN work_counts w ON w.event_id = s.id
+            LEFT JOIN review_counts r ON r.event_id = s.id`,
+    args: eventId === undefined ? [] : [eventId],
   });
-  const reviews = await client.execute({
-    sql: `SELECT COUNT(*) AS n,
-                 COALESCE(SUM(CASE WHEN is_long_review = 1 THEN 1 ELSE 0 END), 0) AS long_n
-            FROM reviews WHERE event_id = ? AND deleted_at IS NULL`,
-    args: [eventId],
-  });
-  return {
-    workCount: Number(works.rows[0]?.["n"] ?? 0),
-    reviewCount: Number(reviews.rows[0]?.["n"] ?? 0),
-    longReviewCount: Number(reviews.rows[0]?.["long_n"] ?? 0),
-  };
+  return new Map(
+    counts.rows.map((row) => [
+      String(row["id"]),
+      {
+        workCount: Number(row["works"] ?? 0),
+        reviewCount: Number(row["reviews"] ?? 0),
+        longReviewCount: Number(row["long_reviews"] ?? 0),
+      },
+    ]),
+  );
 }
 
 export interface ReviewsIndexItem {
@@ -110,9 +142,10 @@ export async function getReviewsIndexView(client: LibsqlClient): Promise<Reviews
   const rows = result.rows as unknown as EventRow[];
   const mainEvents: ReviewsIndexItem[] = [];
   const specialEvents: ReviewsIndexItem[] = [];
+  const countsById = await loadEventCountsById(client);
   for (const row of rows) {
-    const counts = await loadEventCounts(client, row.id);
-    if (counts.reviewCount === 0) continue;
+    const counts = countsById.get(row.id);
+    if (!counts || counts.reviewCount === 0) continue;
     const item: ReviewsIndexItem = {
       eventSlug: row.slug,
       eventTitle: row.title,
@@ -194,17 +227,19 @@ export async function getEventVolumeView(
   const eventRow = await loadEventRowBySlug(client, options.eventSlug);
   if (eventRow === null) return null;
   const audience = options.audience ?? "guest";
+  const visibility = readEventVisibility(eventRow.capabilities_config_json);
 
   const submissions = await client.execute({
-    sql: `SELECT w.*, es.track_id, es.round_code_snapshot, es.selected_keywords_json,
+    sql: `SELECT w.*, es.selected_keywords_json, et.sort_order AS track_order,
                  et.slug AS track_slug, et.name AS track_name,
-                 et.track_variant AS track_variant, et.is_tea_room AS is_tea_room
+                 et.track_variant AS track_variant
             FROM event_submissions es
             JOIN works w ON w.id = es.work_id
             JOIN event_tracks et ON et.id = es.track_id
            WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'
-           ORDER BY et.sort_order ASC, es.sort_order ASC, w.initial_published_at ASC, w.id ASC`,
-    args: [eventRow.id],
+             AND w.visibility IN ('published', 'members_only') AND (? IS NULL OR et.slug = ?)
+           ORDER BY et.sort_order ASC, et.slug ASC, es.sort_order ASC, w.initial_published_at ASC, w.id ASC`,
+    args: [eventRow.id, options.trackSlug ?? null, options.trackSlug ?? null],
   });
   const workIds = submissions.rows.map((row) => String(row["id"]));
   const credits = await loadWorkCreditsByWorkIds(client, workIds);
@@ -212,11 +247,33 @@ export async function getEventVolumeView(
   type VolumeBucket = { header: EventVolumeSectionDto; entries: WorkIndexListEntryDto[] };
   const sectionsByKey = new Map<string, VolumeBucket>();
   const keywords = new Set<string>();
-  for (const row of submissions.rows) {
+  const blind =
+    isBlindEvent(eventRow, new Date().toISOString()) ||
+    [...credits.values()].some((bylines) => bylines.some(({ credit }) => credit.is_revealed !== 1));
+  const rows = blind
+    ? submissions.rows
+        .map((row) => ({ row, key: blindOrderKey(eventRow.id, String(row["id"])) }))
+        .sort(
+          (a, b) =>
+            Number(a.row["track_order"]) - Number(b.row["track_order"]) ||
+            String(a.row["track_slug"]).localeCompare(String(b.row["track_slug"])) ||
+            a.key.localeCompare(b.key),
+        )
+        .map(({ row }) => row)
+    : submissions.rows;
+  for (const row of rows) {
     const work = row as unknown as WorkRow;
     const trackSlug = String(row["track_slug"]);
-    if (options.trackSlug !== undefined && options.trackSlug !== trackSlug) continue;
-    const roundCode = (row["round_code_snapshot"] as string | null) ?? null;
+    const roundCode = eventRow.round_code;
+    // A guest D22 placeholder must not depend on the private byline being available.
+    const bylines =
+      work.visibility === "members_only" && audience === "guest"
+        ? { kind: "signed" as const, authors: [] }
+        : toPublicWorkBylinesDto(
+            work.visibility === "members_only" ? { ...work, visibility: "published" } : work,
+            credits.get(work.id) ?? [],
+          );
+    if (bylines === null) continue;
     const key = `${trackSlug}:${roundCode ?? ""}`;
     let bucket = sectionsByKey.get(key);
     if (bucket === undefined) {
@@ -225,24 +282,21 @@ export async function getEventVolumeView(
           sectionKey: key,
           roundCode,
           title: String(row["track_name"]),
-          trackVariant: row["track_variant"] as never,
+          trackVariant: row["track_variant"] as TrackVariant,
           entries: [],
         },
         entries: [],
       };
       sectionsByKey.set(key, bucket);
     }
-    const workCredits = credits.get(work.id) ?? [];
-    const bylines = toPublicWorkBylinesDto(work, workCredits);
-    if (bylines === null) continue;
     const entry = toWorkIndexListEntryDto({
       indexLabel: String(bucket.entries.length + 1),
       work,
       bylines,
-      trackVariant: row["track_variant"] as never,
+      trackVariant: row["track_variant"] as TrackVariant,
       trackName: String(row["track_name"]),
       publishedDateLabel:
-        work.initial_published_at === null ? null : work.initial_published_at.slice(0, 7),
+        blind || work.initial_published_at === null ? null : work.initial_published_at.slice(0, 7),
       eventBadge: {
         slug: eventRow.slug,
         title: eventRow.title,
@@ -254,8 +308,9 @@ export async function getEventVolumeView(
     });
     if (entry === null) continue;
     bucket.entries.push(entry);
+    if (work.visibility === "members_only" && audience === "guest") continue;
     const selected = row["selected_keywords_json"];
-    if (typeof selected === "string") {
+    if (!blind && visibility.allowOfflineKeywordsDisplay && typeof selected === "string") {
       try {
         const parsed = JSON.parse(selected) as unknown;
         if (Array.isArray(parsed)) {
@@ -272,14 +327,15 @@ export async function getEventVolumeView(
   const sections: EventVolumeSectionDto[] = [...sectionsByKey.values()].map(
     ({ header, entries }) => ({ ...header, entries }),
   );
-  const counts = await loadEventCounts(client, eventRow.id);
+  const reviewCount =
+    (await loadEventCountsById(client, eventRow.id)).get(eventRow.id)?.reviewCount ?? 0;
   return {
     event: toEventDto(eventRow),
     wheelItems: await getCycleWheelItems(client),
     keywords: [...keywords],
     sections,
-    reviewsHref: counts.reviewCount > 0 ? `/reviews/${eventRow.slug}` : null,
-    reviewCount: counts.reviewCount,
+    reviewsHref: reviewCount > 0 ? `/reviews/${eventRow.slug}` : null,
+    reviewCount,
     anthologyWorkSlugs: [],
   };
 }
