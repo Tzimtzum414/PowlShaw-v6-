@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { TOWER_TONE_KEYS } from "../../../packages/contracts/src/constants.ts";
+import { TOWER_TONE_KEYS } from "@powlshaw/contracts";
 
 function shortHash(buffer) {
   return createHash("sha256").update(buffer).digest("hex").slice(0, 10);

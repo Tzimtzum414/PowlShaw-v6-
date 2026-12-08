@@ -1,0 +1,42 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import Forbidden from "@/app/forbidden";
+import {
+  loadCuratorDashboardData,
+  loadCuratorEventDetailData,
+  requireCuratorActor,
+} from "@/app/(editorial)/desk/curator/_data";
+import { CuratorConsoleClient } from "@/components/desk/CuratorConsoleClient";
+import { SITE_COPY } from "@/config/site-copy";
+
+export const instant = false;
+
+export const metadata: Metadata = {
+  title: SITE_COPY.desk.curator.title,
+  robots: { index: false, follow: false },
+};
+
+export default async function DeskCuratorDetailPage({
+  params,
+}: Readonly<{
+  params: Promise<{ slug: string }>;
+}>) {
+  const { slug } = await params;
+  const actor = await requireCuratorActor(`/desk/curator/${slug}`);
+  if (!actor) {
+    return <Forbidden />;
+  }
+
+  const [detail, dashboard] = await Promise.all([
+    loadCuratorEventDetailData(actor, slug),
+    loadCuratorDashboardData(actor),
+  ]);
+
+  if (!detail) {
+    notFound();
+  }
+
+  return (
+    <CuratorConsoleClient mode="detail" detail={detail} salonThreads={dashboard.salonThreads} />
+  );
+}

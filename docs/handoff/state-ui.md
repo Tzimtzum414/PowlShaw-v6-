@@ -1,4 +1,4 @@
-Status: approved (2026-12-08)
+Status: approved (2026-12-09)
 
 # PowlShaw（破晓）UI 工作树阶段状态指针（`powlshaw-ui` · `feat/ui`）
 
@@ -10,7 +10,7 @@ Status: approved (2026-12-08)
 ## 1. 当前工作树与分支状态
 
 - **工作树**：`e:\Tzimtzum\powlshaw-ui`（分支 `feat/ui`）
-- **基线同步**：已将 `feat/ui` 零冲突变基至 `feat/core`（`01b9f62`，P3 后端靶点验收基线；`main` 仍停留在 `v6.0.0-p1` `f891fcf`，未改动 `main` 或 `powlshaw-core` 工作树未提交文件），直连全部真实 P2/P3 `/api/*` 与 `@/server/{queries,actions}/*` 接口开发，零 Mock。
+- **基线同步**：`feat/ui` 已对齐 `main` 最新合流提交 `2f1a7ea`（集成 P5 Core Sol 封板 `ca3c675` / `630e964` 及 P5 UI 消费桥 `2f1a7ea`：双轨共读、圆滴气泡、私密抽屉、站内信箱、单篇气泡读路径、管理员共读建书/下架与书评工作区接口），直连全部真实 `@/server/{reading,notifications,works}` 与 `/api/*` 开发，零 Mock。
 - **前置已保留重资产与拍板项**：
   - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
   - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；天体采用「绛绯晚霞」昼 `#9E262B` / 夜 `#C4545A`；页脚奥付精简为墨鸟朱月 + 版权声明；`/home` 编目板块采用顺纸微沉 `--bg-panel` + 顺纸墨阶 `--bg-panel-hover` + 上下 `10%` 细线）；
@@ -131,10 +131,89 @@ Status: approved (2026-12-08)
 
 ---
 
-## 5. 下一阶段入口（P4）
+### 【P4】Core UI 核验对齐、正赛与活动循环转轮、独立评议 `/reviews`（悬链红丝 ⇄ 书评读本 + 自由署名写评）、和纸提问箱与 `/desk/curator` 编务台 — **DONE**
 
-- **开工前必做**：待 Core 修复上述 `visibility_scope` 不一致并合流 P2/P3/P4 后端至 `main` 后，在 `e:\Tzimtzum\powlshaw-ui` 执行 `git rebase main`。
-- **P4 施工范围**：`05-events.md` & `06-reviews-askbox.md` 正赛 `/powlshaw*` 与活动 `/events*` `CycleWheel` ⇄ `EditionStrip` 连卷、独立 `/reviews` 2D 悬链红丝展卷与书评读本 + 自由署名写评、和纸提问箱与 `/desk/curator` 编务台。
+1. **`powlshaw-core` UI 核验对齐与共享原语底座（W0）**：
+   - **架构 A `instant = false` 收口**：同步 `(prologue)/page.tsx`、`(editorial)/home/page.tsx`、`(editorial)/wander/page.tsx` 添加 `export const instant = false;`；为 `(editorial)/about/page.tsx` 及全部 P4 新建路由（`/powlshaw*`、`/events*`、`/reviews*`、`/desk/curator*`）统一施加外层 `await connection()` + `export const instant = false;`（保留内层 `'use cache'` 数据缓存与标签），消除 ISR 重生成后的 Flight inline 哈希失配风险；按约定暂保留 `/login`、`/register`、`/reset-password`、`/specimen`、`/_specimen`、`/specimen/wheel/1..10` 原状以兼容 Core 未合流的 `PENDING_UI_HANDOFF_ROUTES` 精确集合断言；
+   - **清理深路径导入**：`apps/web/scripts/build-tower-plates.mjs` 去除跨包相对深导入，改用 `@powlshaw/contracts`；
+   - **共享原语与微文案**：`apps/web/src/config/site-copy.ts` 保持 `SITE_COPY` 与 `CopyOverrideKey` 1:1 锁定不变，新增冻结导出 `P4_UI_COPY` 收口全阶段微文案；`globals.css` 新增 `::highlight(ps-citation)`、`ps-vertical-short-review`（同主衬线字体竖排）、`.ps-hover-preview`（`@supports (position-area: block-end)` + `@starting-style` + `prefers-reduced-motion`）、`.ps-matrix-wrap`（吸顶行列头）与细横向滚动条；新建 `apps/web/src/lib/ui/custom-highlight.ts`（`TreeWalker` + `CSS.highlights` 无 DOM 破坏三段式锚点高亮与降级）、`review-draft-idb.ts`（IndexedDB 断网草稿保护）与 `apps/web/src/components/editorial/WorkHoverPreview.tsx`（桌面 `@media (pointer: fine)` 全局单例作品悬停预览，`role="tooltip"` + `aria-describedby`，绝不抢焦点、绝不递归）。
+2. **Tier-A 主脑精雕**：
+   - **正赛 `/powlshaw*` 与活动 `/events*`**（`app/(editorial)/_lib/events-data.ts`、`powlshaw/{page,[edition]/page}.tsx`、`events/{page,[slug]/page}.tsx`、`components/events/EventVolumeClient.tsx`）：`>= 1024px` 左 3 栏吸顶竖排无遮挡 7 阶循环转轮 `CycleWheel`（正赛 `10/09` 阿拉伯巨数 + 条件 `<ViewTransition>`、活动 `冬²⁵` 节令巨字与年份上标、少于 7 项自动去重不重复渲染、首尾 `1px dashed` 接缝标、`↑/↓` 键盘切换），`< 1024px` 彻底卸载 `CycleWheel`（DOM 计数 `0`）并挂载独立横向 `EditionStrip`（热区 `>= 44×44px`）；右 9 栏抬升纯白书页连续连卷（零轮次 Tab，严守 Phase B 去图标纯排印并按赛道极简分节，兼容第 1–9 届奇幻/科幻/外场与第 10 届 `'literary'` 无硬分类主赛道，`?edition=` 兼容 `/home` 十年编年表跳转，支持整卷一键入订书机、可选卷尾 `talkSummaryThreadId`「本届/本期创作谈纪要 ↗」、归档勘误尾注与 `#askbox`）；
+   - **独立一级评议 `/reviews` 与 `/reviews/[eventSlug]`**（`app/(editorial)/reviews/{_data,page,[eventSlug]/page,[eventSlug]/actions}.ts`、`components/reviews/{ReviewWorkspaceClient,ReviewComposerPanel,ReviewSilkCanvas,ReviewBookReader,ReviewCrossMatrix}.tsx`）：
+     - `/reviews` 总览页按「正赛评议 / 活动评议」倒序呈现篇数、评议数与重评 `◉` 数；
+     - `/reviews/[eventSlug]` 采用缓存静态页眉 + 等高 `<Suspense>` 动态流（`400ms` 延迟纯排印 `正在取卷……`、`CLS = 0`）；桌面 `>= 1024px` 默认 2D 悬链红丝展卷（复用 P1 签收的 `SilkLayer` 纯 `<svg>`，0 `<canvas>`，0 滚动回流，`120ms` `ResizeObserver` 防抖；历史无绑定评议按公开展示名聚轨点亮跨篇星轨，夜间激活取 `#CC6258`、重评 `60–85` 字摘句、中评直出原文、`<= 36` 字极短评同主衬线字体可一键切「全部横排」，大场次支持 30 篇分段「继续展卷」）；`< 1024px` 默认无套框书评读本（顶部高频引述段落静默提示、桌面 `WorkHoverPreviewScope` 单例轻悬停预览、`J/K` 跳篇在输入框豁免、截稿前未评折叠同僚评语并支持原位手动展开、无评分筛选器、附议防重入锁、单层附言 `> 3` 条折叠、CSS Custom Highlight 无 DOM 破坏划词引述、可折叠吸顶交叉点阵与无 `_ps_meta` 阅览版 `.xlsx` 导出）；
+     - 登录专属原位宽素笺写评（**guest DOM 严格零写评按钮与零空白占位**）：自由署名 + `[换名]` 灵感池 + 可选公开档案绑定（默认关闭）+ 非本人作品三态通过票 + 可折叠非强制「评议维度参考」+ `[对照原文]` 侧栏 + IndexedDB 断网草稿保护（切篇防串写）。
+   - **和纸提问箱组件**（`app/(editorial)/_actions/askbox.ts`、`components/askbox/WashiAskbox.tsx`、`AuthorProfileClient.tsx`）：严格 `max-w-[560px]` 信笺版心，匿名访客零私有请求（`useSyncExternalStore` 读 `ps_logged_in=1`），支持 `author_room` 与 `event_talk`（指定作品强制 `targetAuthorSlug = null`）、实名/匿名切换、限流友好提示与个人主页无缝升级。
+3. **Tier-B `flash` 子代理交付（主脑全量审阅 diff 与双视角 `ff-review` 加固）**：
+   - `/desk/curator` 与 `/desk/curator/[slug]`（`desk/curator/{_data,actions,page,[slug]/page}.tsx`、`components/desk/{CuratorConsoleClient,CuratorAdvancementPanel,CuratorXlsxImportModal}.tsx`）：常规活动新建/克隆（严守 `D73` 仅显隐、线下关键词与可选 `talkSummaryThreadId`，零实验维度；支持第 10 届 `'literary'` 默认赛道与 5 档 `TOWER_TONE_KEYS`）、盲审参赛利益冲突全路径服务端与前端双锁、生命周期流转与揭面二次确认、归档勘误追加、正赛入围人工确认汇总台（`none / passed / finalist / loss_once / eliminated`，绝不自动入围）以及编务双轨 `.xlsx` 导出与上传 Diff 预览弹窗（`<del class="ps-diff-del">` / `<ins class="ps-diff-ins">` 形色双编码词级 Diff + CAS 与幂等落库）；
+   - `components/askbox/AskboxManageDrawer.tsx` & `DeskOverviewClient.tsx`：作者提问箱管理抽屉（待答 / 待揭面暂存 / 已公开三态、乐观锁作答、暂停收信、批量归档与严格 Shadowban 服务端静默屏蔽，前端零 `user_id` 暴露）。
+4. **`ff-review` 双视角终审清零（0 P0 / 0 P1 残留）**：
+   - 清零 1 项 P0（`desk/curator/actions.ts` 全写/导/预检入口补齐服务端 `isEventBlindConflictBlocked` 利益冲突阻断，`.xlsx` 提交补齐服务端全字段强校验，编务导出排除 `submitted_sealed`）；
+   - 清零 5 项 P1（`.xlsx` 导出与分页引述补齐目标评议软删及可见性/揭面双端过滤；`ReviewWorkspaceClient` / `ReviewComposerPanel` 补 `key` 与派生同步；`ReviewComposerPanel` 切篇防跨篇草稿串写及离线态转 `useSyncExternalStore`；`ReviewBookReader` 附议防重入锁与异常捕获、分页绑定评委 `opaqueTrailKey` 对齐 Core；`/powlshaw` 接住 `?edition=` 跳转兼容 `/home` 编年表）；
+   - 同步修复 P2（`reviews/[eventSlug]/page.tsx` 页眉走 `'use cache'` 并将 `searchParams` 下沉至 `<Suspense>` 内、`loadPublicReviewEventViewCached` 补挂 `CACHE_TAGS.reviews(eventId)`、`WorkHoverPreview` 防 220ms 移出残留与子元素闪烁、`--font-mono` 纯数字与 `--font-ui 12px 500` 中文字分离、移动端按钮热区 `>= 44px`）。
+
+### P4 双库四视口实机验收与门禁结论
+
+- **Pass A（只读副本 `p4-migration-reviews.db` · 10 届正赛 / 685 作品 / 5,133 条真实历史评议，内置 `browser` 子代理 + `BROWSER_HOST_FACTS` 截屏 + Edge Playwright 数值矩阵）**：
+  - `390×844` / `1024×768` / `1280×800 ([A+ 21px])` / `1440×900`（× 4 素纸 × 昼夜 × `prefers-reduced-motion: reduce`）全部 10 组实测：**`CLS = 0`（`<= 0.01`）、`smallZh = 0`、`noOverflow = true`、业务 `consoleErrors = 0`**；
+  - `CycleWheel` 在 `1440×900` 下滚动 `500px` 前后稳定吸顶于 `y = 92`、`ArrowDown` 键盘切届正常；在 `390×844` 下彻底卸载（`wheelCount = 0`、`stripCount = 1`，热区 `44×44px`）；
+  - `/reviews/legacy-10` 与 `/reviews/legacy-4`（106 篇 / 1,965 评，验证「继续展卷」30→60 篇）：guest DOM **`writeBtnCount = 0`**；纯 `<svg>` `SilkLayer`（`canvasCount = 0`、`data-scroll-listeners="0"`）滚动 `500px` 重测次数 `data-measure-count = 2` 零增长；点击星轨后 16 条激活路径与 17 枚菱形锚对齐偏差 `<= 2px`；夜间激活 `--accent-vermilion = #cc6258`；短竖排与正文字体 100% 一致（`shortVertFontSameAsProse = true`）且一键切「全部横排」清零；`390×844` 默认进入书评读本。
+- **Pass B（隔离副本 `local.db` · 验完即删，原库零改动，内置 `browser` 子代理全链路实测）**：
+  - 访客态：`/events` 节令转轮 `冬²⁵`（单活动去重不重复）、`本期创作谈纪要 ↗` 与 `#askbox` 正常；P2 `#7` `/works/lanterns-at-dawn` 访客只读 `[查看装帧源码]` 抽屉正常展示首段作者手记；`/reviews/spring-2026` guest 零写评钮；
+  - 登录 `shen`：`/reviews/spring-2026` 读本展示截稿前防从众折叠条并支持 `[手动展开查看]` 展开同僚评语，原位宽素笺验证 `[换名]`、`评议维度参考`、`[对照原文]`、`通过` 票型与自由署名 `海风书签` 提交落库；`/authors/lin` 和纸提问箱投递成功；
+  - 登录 `lin`：`/desk` `AskboxManageDrawer` 收到提问并原位回复公开呈现；
+  - 登录 `curator`：`/desk/curator` 新建第 10 届 `p4-demo-10` 自动生成 `文学组 ('literary')` 与 `破晓外场`；`spring-2026` 触发盲审利益冲突只读锁；`winter-2025` 入围人工确认（`finalist`）持久化保存、编务 `.xlsx` 导出及上传 `winter-2025-diff.xlsx` 差异预览弹窗与确认入库全链路通过。
+- **自动化门禁（全绿通过）**：
+  - `node apps/web/scripts/verify-tokens-contrast.mjs` — **`0` 违例**（`520` 对比度断言 + `280` 源码文件扫描 + `5` 色区）；
+  - `pnpm verify` — Prettier / ESLint (`--max-warnings 0`) / TypeScript / **`56 文件 / 1,274 例` Vitest 全绿** / `db:fk-check`（5 迁移 / 50 表 / FTS5 正常 / 0 FK 违规）；
+  - `pnpm build` — Next.js `16.4.6`（Turbopack + `cacheComponents: true` + `66` 条路由）+ `phase0-csp.mjs` SHA-256 脚本白名单，退出码 `0` 通过。
+- **跨端 Core / 迁移备忘（未越界修改后端或迁移代码）**：
+  1. **`PENDING_UI_HANDOFF_ROUTES` 同步说明**：本轮已按架构 A 完成 `/`/`/home`/`/wander` 的 `export const instant = false` 与 `/about` 的 `await connection()` + `export const instant = false`（`/about` 在生产构建已转为 `ƒ Dynamic`），新建 P4 页面亦全部采用动态/PPR 安全边界；待 Core 将未提交的 CSP 分支合入 `main` 后，可在下一个窗口同步把 Core `tests/flash-csp-nonce.test.ts` 的 `PENDING_UI_HANDOFF_ROUTES` 移除 `/about` 或按需收敛剩余 15 条纯静态登录/样张壳。
+  2. **离线迁移库 `legacy-4` 归并现象**：实测 `p4-migration-reviews.db` 中 `legacy-4` 归入了 128 篇作品（含奇幻组 106 篇 / 1,965 条评议、多轮同题稿件与标题 `"3"` 含 75 评），当前 UI 已通过赛道切换 + 30 篇分段加载兼容展示；后续若需细化历史届次归类，可在 Core `tools/legacy-migration` 侧复核。
+
+---
+
+### 【P5】双轨共读总厅、单栏浮层阅读室（`20px` 微红圆滴气泡 + 整章总批 `-1`）、单篇圆滴气泡、私密抽屉与站内信箱 — **DONE**
+
+1. **主仓 Core 合流与 4 项后端消费缺口补齐（经 `E:\Tzimtzum\powlshaw` Codex `step-5` 洁净执行）**：
+   - 将 `feat/core`（`630e964` P5 Core Sol 封板）零冲突合流至 `main`（`ca3c675`），并提交 4 项最小消费桥（`2f1a7ea`，`pnpm verify` 62 文件 / 1,385 例与 `pnpm build` 全绿）：`gateReading` 放行已登录未报名成员访问 `/reading/[slug]` 概览与 `/reading/[slug]/essays/*`（保留既有 P1 代理锁定测试零篡改）、`viewer-state.ts` 补齐单篇 `work`/`work_chapter` 气泡读路径与稳定 `slug` 解析、新增 `server/reading/admin.ts` + `/api/admin/reading` 与 `/api/admin/reading/[slug]/take-down`（单事务置 `taken_down` + 清 FTS + 失效标签）、以及 `GET /api/reading/[slug]/essays`（本书个人划线工作区 + 防剧透书评按需展开）。
+   - `powlshaw-ui`（`feat/ui`）零冲突变基至 `main`（`2f1a7ea`），直连全量真实后端接口与本地隔离库验证，零 Mock。
+2. **W0 共享底座升级**：
+   - `apps/web/src/config/site-copy.ts`：保持 `SITE_COPY` 与 `CopyOverrideKey` 1:1 锁定不变，新增冻结导出 `P5_UI_COPY` 集中收口全部 P5 微文案；
+   - `apps/web/src/styles/globals.css` & `components/primitives/overlays.tsx`：新增 `::highlight(ps-bubble-quote)` / `::highlight(ps-bubble-quote-active)` `1px dotted` 零抖动下划线、`.ps-reading-chapter-prose img` 固有宽高防 CLS 与夜间按需柔化、`.ps-selection-float-bar` 底部安全区浮条、以及 `PaperDrawer` 响应式底抽屉模式（`mobileBottom`：`>= 640px` 右滑抽屉、`< 640px` `68svh` 底抽屉）与 `@starting-style` + `transition-behavior: allow-discrete` 顶层进场动画；
+   - `apps/web/src/lib/ui/book-shell-context.tsx` & `components/book/BookShellFrame.tsx`：新增页面级内书眉栏槽位注册上下文，使 `/reading/[slug]/[chapter]` 呈现 `← 返回书目` / `☰ 目录抽屉` / `防剧透锁：开/关` / `共读气泡：开/关` / `共读便笺` / `A-/A+` 精简眉栏（`< 640px` 合并 `48px` 单栏），同时使 `/works/[slug]` 仅对已登录成员注册默认关闭的 `[ 共读气泡：关 ]` 开关（未登录 DOM 严格零开关）。
+3. **Tier-B `flash` 子代理并行交付（主脑逐文件审阅 diff 与门禁验证通过）**：
+   - **站内信箱 `/inbox` 与顶栏零红点消息数**（`EditorialHeader.tsx`、`app/(editorial)/inbox/page.tsx`、`components/inbox/InboxClient.tsx`）：顶栏仅在 `ps_logged_in=1` 时拉取 `GET /api/private/inbox/summary`（匿名访客严格零请求），呈现 `消息 N` / `消息`（严禁红点）；页内支持 `全部通知 / 仅看未读`、名下笔名与隔离马甲分组过滤、`50` 字摘要截断、单条/全部已读联动刷新顶栏，以及账号级与单笔名独立 RSS 一次性密钥管理抽屉；
+   - **本人私密抽屉 `/desk/drawer`**（`app/(editorial)/desk/drawer/page.tsx`、`components/desk/PrivateDrawerClient.tsx`）：`12×12` 单色 SVG 锁符（零 Emoji）、三签 `IndexTab` 聚合未发布作品/书评草稿、可检索全站个人划线与共读气泡库，以及复用 P4 `AskboxManageDrawer` 的提问箱待答队列；
+   - **共读书目管理与紧急版权下架台 `/desk/admin/reading`**（`AdminConsoleClient.tsx`、`app/(editorial)/desk/admin/reading/page.tsx`、`components/desk/AdminReadingClient.tsx`）：管理员建书/改书与 4 格周度日程配置、必选 `copyright_basis`、`.epub`/`.txt`/`.md` 流式上传拆章状态机（`presign -> PUT -> commit -> poll`），以及要求手输书目 `slug` 的 `taken_down` 原生 `<dialog>` 二次确认紧急下架。
+4. **Tier-A 主脑精雕**：
+   - **共读总厅 `/reading` 与书目主页 `/reading/[slug]`**（`app/(editorial)/reading/{_data.ts,page.tsx,[slug]/page.tsx}`、`components/reading/{ReadingHallClient,ReadingBookClient,EnrollDialog,ProgressMatrixSection}.tsx`）：零封面排印当期主推开本、4 格周度日程条、先验实时 `taken_down` 后入 `'use cache'` 的概览安全边界、原生报名 `<dialog>`（支持严格隔离马甲 + 默认勾选防剧透锁）、隔离于私有 `<Suspense>` 的可折叠柔和 `28×28px` 进度矩阵（零黑砖、`>= 44×44px` 触控热区、本人行「向前顺推标记至此章」并在开启防剧透锁跨越 `> 1` 章时弹出原生确认 `<dialog>`，`D75`）与防剧透折遮书评流（`[ 确认展开 ]` 按需拉取）；
+   - **单栏浮层共读阅读室 `app/(book)/reading/[slug]/[chapter]` 与单篇轨道一圆滴气泡**（`lib/ui/{bubble-anchors,reading-progress-beacon}.ts`、`components/reading/{ReadingRoomClient,TocOverlayDrawer,BubbleNotesDrawer,SelectionFloatBar}.tsx`、`app/(book)/reading/[slug]/[chapter]/page.tsx`、`components/book/WorkReadingClient.tsx`）：废除常驻三栏挤压，默认居中单栏黄金书页（`--measure-book`）+ 左侧覆盖式目录抽屉（防剧透锁下隐藏未读章气泡密度并标「未读锁定」）+ 右侧覆盖式/移动 `68svh` 底部便笺抽屉（顶部置顶复用 `CHAPTER_NOTE_PARAGRAPH_INDEX = -1` 的「整章总批」槽位、`12×12` 单色锁符 `私密划线`、`〔妙批〕`/`〔同感〕` 防重入表态、单层回应与 `[批注已撤回]`）+ Portal 挂载的段末 `20px` 无框半透微红圆滴 `<MarginBubbleDrop />` + CSS Custom Highlight API `1px dotted` 零抖动下划线 + `200ms` 防抖底部安全区 `selectionchange` 划线浮条 + `3.5s` 节流滚动心跳 / `sendBeacon` / `localStorage` 断网补传进度同步；`/works/[slug]` 同步接入轨道一单篇气泡（访客零开关零请求、登录默认关闭）；
+   - **长篇书评编辑器 `/reading/[slug]/essays/new`**（`app/(editorial)/reading/[slug]/essays/new/page.tsx`、`components/reading/ReadingEssayEditorClient.tsx`）：左栏正文与剧透章节配置 + 实时 `countNetWords` 公开书评引文 `1000` 字红线校验（超限实时拦截并提供一键转「仅成员可见」）+ 本地草稿保护；右栏/移动抽屉一键插入带章节出处 `<blockquote>` 的本书个人划线。
+
+### P5 四视口实机验收与门禁结论
+
+- **内置 `browser` 子代理全链路实机验收（`http://localhost:3015` 隔离临时验证库 `p5-qa.db`，原共享库零改动；主脑核对 `BROWSER_HOST_FACTS` 与 10 份真实截屏）**：
+  - **未登录单篇页 `/works/lanterns-at-dawn`（`1440×900`）**：DOM 中 `[data-bubbles-toggle]` 计数 **`=== 0`**，`/api/private/*` 请求数 **`=== 0`**，`htmlBox.width = 1425 <= 1440`；
+  - **登录 `lin` 单篇页 `/works/lanterns-at-dawn`（`1280×800`）**：默认 `[ 共读气泡：关 ]`；切开后呈现段末 `20px` 圆滴与 `1px dotted` 下划线，点击打开 `篇内共读便笺` 与 `[ 查看全章气泡 ]`；
+  - **共读总厅 `/reading`、书目主页 `/reading/shared-morning` 与报名流程（`1440×900`）**：`shen` 未报名直入 `/reading/shared-morning` 完成 `<dialog>` 报名；`lin` 展开柔和进度矩阵点击第 3 章触发顺推防剧透确认 `<dialog>`；剧透长评点击 `[ 确认展开 ]` 正常展开；
+  - **单栏浮层阅读室 `/reading/shared-morning/1`**：
+    - `1280×800` 连点 `[A+]` 至 `21px`：`htmlBox.width = 1265 <= 1280` 零水平溢出、单栏版心 `814px` 无三栏挤压；左目录抽屉对第 2/3 章展示 `未读锁定` 隐藏密度；右便笺抽屉置顶 `整章总批 (1)`、`12×12` 单色锁符 `私密划线` 与 `〔妙批〕` 实时落库；四套素纸（`washi / porcelain / dawn / gallery`）× 昼/夜高对比度切换正常；
+    - `390×844` 移动端：`htmlBox.width = 375 <= 390` 零溢出，选中第 2 段文本触发防抖 `[data-selection-float-bar="true"]`（`left=93.75..281.25 <= 390`），点击 `留泡评注` 呼出 `68svh` 底部便笺抽屉并预填引文与置顶整章总批；
+  - **长篇书评编辑器 `/reading/shared-morning/essays/new`（`1440×900`）**：右栏 `+ 插入引文` 自动生成 `<blockquote data-chapter-index="1">`；输入 `1020` 字引文触发公开书评 `1000` 字红线拦截并禁用提交，点 `改为仅成员可见` 解除阻断；
+  - **Tier-B 实机验证**：`lin` 顶栏显示 `消息 2`（零红点），`/inbox` 生成一次性账号 RSS 地址并全部标已读后顶栏同步回 `消息`；`/desk/drawer` 三签切换与 `12×12` 单色锁符正常；`admin` 在 `/desk/admin/reading` 创建 `qa-demo-book` 并经手输 `slug` 二次确认执行 `taken_down` 后，访问 `/reading/qa-demo-book` 首字节即返 `403`。
+- **自动化门禁（100% 全绿通过）**：
+  - `node apps/web/scripts/verify-tokens-contrast.mjs` — **`0` 违例**（`520` 对比度断言 + `332` 源码文件扫描 + `5` 色区）；
+  - `pnpm verify` — Prettier / ESLint (`--max-warnings 0`) / TypeScript / **`62 文件 / 1,385 例` Vitest 全绿**（含 P5 红队与 9 条 P5 消费桥测试） / `db:fk-check`（5 迁移 / 50 表 / FTS5 正常 / 0 FK 违规）；
+  - `pnpm build` — Next.js `16.4.6`（Turbopack + `cacheComponents: true` + `79` 条路由）+ `phase0-csp.mjs` SHA-256 脚本白名单，退出码 `0` 通过。
+- **独立 `ff-review` + `ui-a11y` 终审**：`0 P0 / 0 P1`（像素核验顺手收束了 `640–1023px` 眉栏章节名显隐、`SectionRule` 尾钮基线对齐与单段筛选重置文案）。
+
+---
+
+## 5. 下一阶段入口（P6）
+
+- **开工前必做**：待 Core 合流 P6 后端（讨论室 `NOTES / THREADS`、自动作品微匣与书单合订本接口）至 `main` 后，在 `e:\Tzimtzum\powlshaw-ui` 执行 `git rebase main`。
+- **P6 施工范围**：`08-salon-lore.md` & `09-home-archive-discovery.md` 讨论室纯白青瓷双子页 `/salon`、`/salon/notes`、`/salon/threads*`、实验室静态不可点击总厅 `/lab`（7 项 `D73` 编目）与合订本全站挂载。
 - **复现验证命令**：
   ```powershell
   node apps/web/scripts/verify-tokens-contrast.mjs
@@ -149,3 +228,24 @@ Status: approved (2026-12-08)
 2. **章节尾花 5 款定稿落地（`<Fleuron />`）**：
    - `apps/web/src/components/primitives/Fleuron.tsx` 与 `primitives/index.ts` 正式上线 Round 2 定稿 5 款带对称延伸细线的章节尾花（`cjk-rings` 东亚古典三连零 `〇〇〇`、`feather` 破晓白鸟孤羽、`twig` 东亚折枝新芽、`eclipse-phases` 日蚀三阶微相、`arch-portal` 微雕石拱门印），响应式宽 `180px`（mobile）/ `220px`（`>= 640px`）自适应书籍栏宽并继承 `--ink-muted` 昼夜变色；正面下线旧款 `floral`/`asterism` SVG 源码（内部仅保留对只读 `@powlshaw/contracts` `FLEURON_STYLES` 枚举 `"ivy" | "asterism" | "triple_zero"` 与 `"floral"` 的安全回退映射）；`/specimen` 与 `SpecimenBookReader` 同步展示全部 5 款。
    - **契约同步备忘**：`packages/contracts/src/dto/views.ts` 内的 `FLEURON_STYLES` 目前仍为只读契约旧三枚枚举，后续随主仓契约窗口同步扩充或切换至上述 5 键即可。
+
+---
+
+### 【P6 + 全站视觉重构与色彩治理（Wave 3 & Wave 4）】 — **DONE（2026-12-09）**
+
+1. **Wave 3：讨论室 P6 全套界面、实验室静态总厅 `/lab`、退役 `/specimen*` 与清零 CSP 悬空路由**：
+   - 接入主仓 `main`（`3f1772e`，含 P6 后端、R2 鉴权加固、每请求 CSP Nonce 与洁净 `v6-clean.db`）；
+   - 新建公共讨论室 4 路由 + 服务端胶水 + 写 Actions（全部直调 `getSessionActor()`）：`/salon`（5+7 纯白青瓷双舱，`1px dashed` 青瓷顶眉 `◇ NOTES` + `2px solid` 青瓷顶梁 `THREADS`，零绿底铺色）、`/salon/notes`（9+3 无标题轻动态流 + 月度刻度轨 + 单层短评）、`/salon/threads`（智能视图下划线筛选 + 排序 + 发起长谈）、`/salon/threads/[id]`（`max-w-[680px]` 居中书页、`#01/#02` 楼号、`只看楼主`、划词引用、30 分钟修订/删除、单篇朱砂作品微匣、`>= 3` 篇一键入订书机）；
+   - 新建 `/lab` 纯静态 7 项不可点击编目总厅（消费 `getLabHallViewCached()`，0 DB、0 `<a>` 链接、0 `/lab/*` 子路由，100% 通过 `flash-p6-d73-static-audit` 18/18）；
+   - 按用户审批 A4 退役 `/specimen`、`/_specimen`、`/%5Fspecimen`、`/specimen/wheel/[edition]`、`/specimen-book` 生产路由及 `SpecimenInteractiveLab` / `SpecimenBookReader` / `SPECIMEN_COPY`；为 `/login`、`/register`、`/reset-password` 补齐 `await connection()` + `export const instant = false`，彻底清空 `PENDING_UI_HANDOFF` 悬空清单。
+2. **Wave 4：全站色彩调和、三阶暗色表面阶梯、五色区动态联动与重点页面重构**：
+   - `tokens.css`：统一 `--brand-accent` 至朱砂红系（日 `#B2342C` / 夜 `#CC6258`），重塑 `--bg-panel` 昼夜三阶表面阶梯（暗色 `#141311 → #1C1A18 → #22201D`），提高 `--bg-header-frost` 至 `96%` 消除东京塔透色晕染；
+   - `EditorialZoneScope.tsx` + `(editorial)/layout.tsx` + `EditorialHeader.tsx`：激活 `resolveZoneForPathname` 挂载五色区 `data-zone`（顶栏活动下划线随讨论室青瓷 / 空房间墨银 / 核心朱砂自动变色），抽取共享 `useAuthCookie` 与 `downloadBlob`；
+   - `PaperSchemePopover.tsx`：升级为 2×2 具象中文纸名（宣白月晕 / 冷素瓷白 / 破晓玉白 / 极白画廊）与双层色块预览；
+   - `HomeEditorialExperience.tsx` + `globals.css`：东京塔贴顶 `top-0` 不侵入顶栏、去除刺穿塔身的横线、十年合轴编年表与公告放宽至全幅、收紧移动端首屏空白；
+   - `EventVolumeClient.tsx` + `EditionStrip.tsx` + `reviews/page.tsx` + `SilkLayer.tsx`：接入特活六色 `data-event-accent`、将行尾 `评议 ↗` 退红至 `--ink-secondary`、统一页眉按钮文法、隐藏移动端 `EditionStrip` 原生灰滚动条、去除 `/reviews` 重复届次与重复重评标、加固 `SilkLayer` `MutationObserver` + 稳定 `trailsKey`；
+   - `BookShellFrame.tsx` + `WorkReadingClient.tsx`：移除冗余 5 链副导航栏收归单层 34px 眉栏、将 `<Colophon />` 移出书页为全幅页脚、清理硬编码文案至 `P6_UI_COPY`；
+   - `EmptyRoomClient.tsx` + `SearchDirectoryClient.tsx` + `ReadingHallClient.tsx`：空房间收为单主钮 `ArictiaButton` 彻底消除十字准星撞车、回收银灰区泄漏红调并加入克制空画布引导语；修复检索 `<select>` 垂直居中；修正共读总厅期号排序。
+3. **生产实机终验（`next start` @ `http://127.0.0.1:3022`，隔离副本 `v6-clean.db` 694 作品 / 3,549 评议）**：
+   - 核对 `BROWSER_HOST_FACTS` 与 9 份实机截屏：**全站 0 控制台报错、0 Pageerror、0 CSP 违规、0 水合错误**，11/11 核验项全绿；
+   - `node apps/web/scripts/verify-tokens-contrast.mjs`：**520/520 对比度检查 0 违例**（358 源码文件 / 4 素纸 / 5 色区）；`pnpm build` 退出码 `0`。

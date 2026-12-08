@@ -81,11 +81,11 @@ export function HomeEditorialExperience({
           UPPER STAGE: Hero Cover (H-02 / Locked 3D Inverted Tokyo Tower) +
           Pure-Whitespace Literary Clock + Recent Works
           ══════════════════════════════════════════════════════════════════════ */}
-      <div className="relative">
+      <div className="relative overflow-x-clip">
         {cover.heroImagePath ? (
           <figure
             aria-label={coverTitle}
-            className="pointer-events-none absolute -top-[16px] -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px] lg:right-[calc(50%-50vw)] lg:w-[62.707vw] lg:max-w-[940.6px]"
+            className="pointer-events-none absolute top-0 -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px] lg:right-[calc(50%-50vw)] lg:w-[62.707vw] lg:max-w-[940.6px]"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -99,7 +99,7 @@ export function HomeEditorialExperience({
         ) : (
           <figure
             aria-label="倒悬东京塔视觉主图"
-            className="pointer-events-none absolute -top-[16px] -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px] lg:right-[calc(50%-50vw)] lg:w-[62.707vw] lg:max-w-[940.6px]"
+            className="pointer-events-none absolute top-0 -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px] lg:right-[calc(50%-50vw)] lg:w-[62.707vw] lg:max-w-[940.6px]"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -131,7 +131,7 @@ export function HomeEditorialExperience({
         {/* 1. HERO · 本期排印封面 */}
         <section
           aria-labelledby="home-issue-title"
-          className="relative z-[10] flex min-h-[clamp(420px,56vh,540px)] flex-col justify-between pt-[clamp(1.8rem,4.5vh,3.2rem)] pb-7"
+          className="relative z-[10] flex min-h-[clamp(260px,38vh,340px)] flex-col justify-between pt-[clamp(1.6rem,4vh,3rem)] pb-6 sm:min-h-[clamp(390px,52vh,520px)] sm:pb-7"
         >
           <div className="max-w-[68%] sm:max-w-[56%] lg:max-w-[52%]">
             {/* Editable Current Activity / Issue Eyebrow */}
@@ -275,7 +275,7 @@ export function HomeEditorialExperience({
 
       {/* 4. UNIFIED 10-YEAR CHRONICLE TABLE · 方案 B「十年合轴编年表」（2026→2017） */}
       <section aria-labelledby="home-chronicle-heading" className="relative z-[10] mt-14">
-        <div className="ps-home-track border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
+        <div className="w-full border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
           <div className="flex items-baseline justify-between gap-4">
             <h2
               id="home-chronicle-heading"
@@ -380,7 +380,7 @@ export function HomeEditorialExperience({
 
       {/* 5. BULLETINS · 公告（手风琴展开） */}
       <section aria-labelledby="home-bulletins-heading" className="relative z-[10] mt-14">
-        <div className="ps-home-track border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
+        <div className="w-full border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
           <h2
             id="home-bulletins-heading"
             className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] leading-none font-normal tracking-[0.12em] text-[var(--ink-primary)]"

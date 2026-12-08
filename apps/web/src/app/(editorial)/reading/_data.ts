@@ -1,0 +1,180 @@
+import "server-only";
+
+import { cacheLife, cacheTag } from "next/cache";
+import {
+  CACHE_TAGS,
+  type ReadingBookOverviewDto,
+  type ReadingProgressMatrixPrivateDto,
+} from "@powlshaw/contracts";
+import { getDatabase } from "@/server/db";
+import {
+  listPublicReadingBooks,
+  loadReadingBookOverview,
+  loadReadingProgressMatrix,
+  type PublicReadingBookListItemDto,
+} from "@/server/reading/queries";
+import { findReadingBookBySlug } from "@/server/reading/permissions";
+import type { SessionActor } from "@/server/auth/session";
+
+export interface ViewerAuthorOption {
+  readonly slug: string;
+  readonly displayName: string;
+  readonly linkVisibility: "public_grouped" | "strictly_isolated";
+}
+
+export interface ReadingBookPrivateContext {
+  readonly isLoggedIn: boolean;
+  readonly actorUsername: string | null;
+  readonly ownAuthors: readonly ViewerAuthorOption[];
+  readonly myEnrolledAuthorSlug: string | null;
+  readonly matrix: ReadingProgressMatrixPrivateDto | null;
+}
+
+export interface ReadingHallPrivateContext {
+  readonly isLoggedIn: boolean;
+  readonly actorUsername: string | null;
+  readonly ownAuthors: readonly ViewerAuthorOption[];
+  readonly enrolledBySlug: Readonly<
+    Record<
+      string,
+      {
+        readonly lastChapterIndex: number;
+        readonly spoilerLockEnabled: boolean;
+      }
+    >
+  >;
+}
+
+async function loadReadingBookOverviewCached(
+  bookSlug: string,
+): Promise<ReadingBookOverviewDto | null> {
+  "use cache";
+  cacheLife("hours");
+  cacheTag(CACHE_TAGS.reading(bookSlug));
+  const handle = await getDatabase();
+  return loadReadingBookOverview(handle.client, bookSlug);
+}
+
+/**
+ * 07 §4 R2 / state-core guard: check live `taken_down` status BEFORE entering the
+ * cached overview so an emergency copyright takedown blocks at second zero.
+ */
+export async function loadReadingBookOverviewSafe(bookSlug: string): Promise<{
+  readonly overview: ReadingBookOverviewDto;
+  readonly accessMode: "enrolled_only" | "concluded_members_readonly";
+} | null> {
+  const handle = await getDatabase();
+  const liveBook = await findReadingBookBySlug(handle.client, bookSlug);
+  if (!liveBook || liveBook.status === "taken_down") {
+    return null;
+  }
+  const overview = await loadReadingBookOverviewCached(bookSlug);
+  if (!overview) return null;
+  return {
+    overview,
+    accessMode: liveBook.access_mode,
+  };
+}
+
+export async function loadReadingCatalogLive(): Promise<readonly PublicReadingBookListItemDto[]> {
+  const handle = await getDatabase();
+  return listPublicReadingBooks(handle.client);
+}
+
+export async function loadViewerAuthors(actorId: string): Promise<readonly ViewerAuthorOption[]> {
+  const handle = await getDatabase();
+  const result = await handle.client.execute({
+    sql: `SELECT slug, display_name, link_visibility
+            FROM authors
+           WHERE claimed_by_user_id = ?
+           ORDER BY created_at ASC, id ASC`,
+    args: [actorId],
+  });
+  return result.rows.map((row) => ({
+    slug: String(row["slug"] ?? ""),
+    displayName: String(row["display_name"] ?? ""),
+    linkVisibility:
+      String(row["link_visibility"] ?? "") === "strictly_isolated"
+        ? "strictly_isolated"
+        : "public_grouped",
+  }));
+}
+
+export async function loadReadingHallPrivateContext(
+  actor: SessionActor | null,
+): Promise<ReadingHallPrivateContext> {
+  if (!actor) {
+    return {
+      isLoggedIn: false,
+      actorUsername: null,
+      ownAuthors: [],
+      enrolledBySlug: {},
+    };
+  }
+  const handle = await getDatabase();
+  const [ownAuthors, enrollRows] = await Promise.all([
+    loadViewerAuthors(actor.id),
+    handle.client.execute({
+      sql: `SELECT b.slug, enr.last_chapter_index, enr.spoiler_lock_enabled
+              FROM reading_enrollments enr
+              JOIN reading_books b ON b.id = enr.book_id
+             WHERE enr.user_id = ? AND b.status <> 'taken_down'`,
+      args: [actor.id],
+    }),
+  ]);
+  const enrolledBySlug: Record<
+    string,
+    { readonly lastChapterIndex: number; readonly spoilerLockEnabled: boolean }
+  > = {};
+  for (const row of enrollRows.rows) {
+    const slug = String(row["slug"] ?? "");
+    if (!slug) continue;
+    enrolledBySlug[slug] = {
+      lastChapterIndex: Math.max(1, Number(row["last_chapter_index"] ?? 1)),
+      spoilerLockEnabled: Number(row["spoiler_lock_enabled"] ?? 1) === 1,
+    };
+  }
+  return {
+    isLoggedIn: true,
+    actorUsername: actor.username,
+    ownAuthors,
+    enrolledBySlug,
+  };
+}
+
+export async function loadReadingBookPrivateContext(
+  actor: SessionActor | null,
+  bookSlug: string,
+): Promise<ReadingBookPrivateContext> {
+  if (!actor) {
+    return {
+      isLoggedIn: false,
+      actorUsername: null,
+      ownAuthors: [],
+      myEnrolledAuthorSlug: null,
+      matrix: null,
+    };
+  }
+  const handle = await getDatabase();
+  const [ownAuthors, matrix, myAuthorRes] = await Promise.all([
+    loadViewerAuthors(actor.id),
+    loadReadingProgressMatrix(handle.client, actor.id, bookSlug),
+    handle.client.execute({
+      sql: `SELECT a.slug AS author_slug
+              FROM reading_enrollments enr
+              JOIN reading_books b ON b.id = enr.book_id
+              LEFT JOIN authors a ON a.id = enr.author_id
+             WHERE b.slug = ? AND enr.user_id = ?
+             LIMIT 1`,
+      args: [bookSlug, actor.id],
+    }),
+  ]);
+  const rawSlug = myAuthorRes.rows[0]?.["author_slug"];
+  return {
+    isLoggedIn: true,
+    actorUsername: actor.username,
+    ownAuthors,
+    myEnrolledAuthorSlug: typeof rawSlug === "string" && rawSlug.length > 0 ? rawSlug : null,
+    matrix,
+  };
+}

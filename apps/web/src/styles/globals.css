@@ -43,6 +43,20 @@ body {
   color: var(--ink-primary);
 }
 
+select {
+  line-height: normal;
+  vertical-align: middle;
+}
+
+.ps-hide-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ps-hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 ::selection {
   background-color: var(--sel-bg);
   color: inherit;
@@ -950,15 +964,8 @@ dialog.ps-paper-drawer[open] {
   }
   .ps-pierced-rule-2px {
     height: 2px;
-    background: linear-gradient(
-      to left,
-      var(--ink-primary) 0,
-      var(--ink-primary) max(0px, calc(var(--spire-x-right) - 24px)),
-      transparent max(0px, calc(var(--spire-x-right) - 24px)),
-      transparent calc(var(--spire-x-right) + 24px),
-      var(--ink-primary) calc(var(--spire-x-right) + 24px),
-      var(--ink-primary) 100%
-    );
+    width: calc(100% - var(--track-mr));
+    background-color: var(--ink-primary);
   }
 }
 
@@ -1053,6 +1060,230 @@ dialog.ps-paper-drawer[open] {
   [data-shell="book"][data-header-collapsed="true"] .ps-book-main-bar {
     transform: none;
   }
+}
+
+/* CSS Custom Highlight API for Review Citations (`06 §4 R1`, `modern-web-guidance` `highlight-text-ranges`, zero DOM mutation) */
+::highlight(ps-citation) {
+  background-color: var(--hl-bg);
+  text-decoration: underline dotted var(--accent-vermilion-ink);
+  text-underline-offset: 0.22em;
+}
+
+/* Fallback subtle paragraph indicator when CSS Custom Highlight API is unavailable */
+.ps-citation-fallback-focus {
+  border-left: 2px solid var(--accent-vermilion);
+  background-color: var(--bg-whisper);
+  padding-left: 0.75rem;
+}
+
+/* Optional Vertical Layout for Short Reviews (`<= 36` chars, `06 §3.1`, strictly same primary serif font!) */
+.ps-vertical-short-review {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-family: var(--font-body-serif);
+  max-height: 15.5rem;
+  line-height: 1.85;
+}
+
+/* Global Singleton Desktop Work Link Hover Preview (`06 §3.1`, `D75`, `modern-web-guidance` `hovercard`) */
+.ps-hover-preview {
+  position: fixed;
+  z-index: 260;
+  width: min(340px, calc(100vw - 24px));
+  border: 1px solid var(--border-control);
+  border-top: 2px solid var(--accent-vermilion);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  padding: 0.85rem 1rem;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.ps-hover-preview[data-open="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@starting-style {
+  .ps-hover-preview[data-open="true"] {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@supports (position-area: block-end) {
+  .ps-hover-preview[data-anchored="true"] {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ps-hover-preview {
+    transition:
+      opacity 160ms var(--ease-editorial),
+      transform 160ms var(--ease-editorial);
+  }
+}
+
+/* Collapsible Review Cross-Matrix Sticky Table (`06 §3.1`, `modern-web-guidance` `responsive-table`) */
+.ps-matrix-wrap {
+  overflow: auto;
+  max-width: 100%;
+  max-height: min(560px, 72vh);
+  border: 1px solid var(--border-hair);
+  background-color: var(--bg-sheet);
+}
+
+.ps-matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.ps-matrix-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--bg-whisper);
+  border-bottom: 1px solid var(--border-hair);
+}
+
+.ps-matrix-table tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--bg-sheet);
+  border-right: 1px solid var(--border-hair);
+}
+
+.ps-matrix-table thead th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+/* Subtle thin scrollbar for horizontal edition strips & reviewer trail rails */
+[data-component="edition-strip"],
+.ps-thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-control) transparent;
+}
+
+/* P5 Co-Reading & Work Margin Bubble Dotted Underlines (`07 §3.1, §3.3`, zero line-height jitter, `in oklab`) */
+::highlight(ps-bubble-quote) {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in oklab, var(--accent-vermilion) 65%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.24em;
+  background-color: transparent;
+}
+
+::highlight(ps-bubble-quote-active) {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--accent-vermilion);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.24em;
+  background-color: var(--surface-bubble-drop);
+}
+
+.ps-bubble-quote-mark {
+  background-color: transparent;
+  color: inherit;
+  border-bottom: 1px dotted color-mix(in oklab, var(--accent-vermilion) 65%, transparent);
+  padding-bottom: 1px;
+  cursor: pointer;
+}
+
+.ps-bubble-quote-mark[data-active="true"] {
+  border-bottom-color: var(--accent-vermilion);
+  background-color: var(--surface-bubble-drop);
+}
+
+/* P5 Reading Room Embedded Book Illustrations (`07 §3.3`, intrinsic aspect ratio + smart night dim) */
+.ps-reading-chapter-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: var(--spacing-1);
+  margin-inline: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ps-reading-chapter-prose img[data-bright="true"] {
+    filter: brightness(0.88) contrast(0.95);
+  }
+}
+
+:root[data-theme="dark"] .ps-reading-chapter-prose img[data-bright="true"] {
+  filter: brightness(0.88) contrast(0.95);
+}
+
+/* P5 Responsive Top-Layer Overlay Drawer (`07 §3.3`, `modern-web-guidance` `animate-to-from-top-layer`) */
+dialog.ps-paper-drawer[data-mobile-bottom="true"] {
+  align-items: stretch;
+  justify-content: flex-end;
+}
+
+@media (max-width: 639px) {
+  dialog.ps-paper-drawer[data-mobile-bottom="true"] {
+    align-items: flex-end;
+    justify-content: stretch;
+  }
+
+  dialog.ps-paper-drawer[data-mobile-bottom="true"] > .ps-drawer-sheet {
+    height: 68svh;
+    max-height: 72svh;
+    width: 100%;
+    border-left-width: 0;
+    border-top: 2px solid var(--ink-primary);
+  }
+}
+
+/* Progressive top-layer entry transitions (`modern-web-guidance` `animate-to-from-top-layer`) */
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ps-modal-dialog,
+  dialog.ps-paper-drawer {
+    opacity: 0;
+    transition-property: opacity, display, overlay;
+    transition-duration: 180ms;
+    transition-timing-function: var(--ease-editorial);
+    transition-behavior: allow-discrete;
+  }
+
+  dialog.ps-modal-dialog[open],
+  dialog.ps-paper-drawer[open] {
+    opacity: 1;
+  }
+
+  @starting-style {
+    dialog.ps-modal-dialog[open],
+    dialog.ps-paper-drawer[open] {
+      opacity: 0;
+    }
+  }
+}
+
+/* P5 Mobile & Desktop Safe-Area Floating Selection Bar (`07 §4 R3`, zero horizontal overflow) */
+.ps-selection-float-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(0.85rem, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 140;
+  max-width: calc(100vw - 1.5rem);
+  border: 1px solid var(--border-control);
+  border-top: 2px solid var(--accent-vermilion);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-popover);
 }
 
 /* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */

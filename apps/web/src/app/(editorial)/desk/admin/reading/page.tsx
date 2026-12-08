@@ -1,0 +1,68 @@
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { requireDeskActor } from "@/app/(editorial)/desk/_data";
+import {
+  AdminReadingClient,
+  type AdminReadingBookItem,
+} from "@/components/desk/AdminReadingClient";
+import { SITE_COPY } from "@/config/site-copy";
+import { getDatabase } from "@/server/db";
+import { listAdminReadingBooks } from "@/server/reading/admin";
+
+export const instant = false;
+
+export const metadata: Metadata = {
+  title: SITE_COPY.desk.admin.readingAdminHeading,
+  robots: { index: false, follow: false },
+};
+
+function normalizeAccessMode(value: unknown): AdminReadingBookItem["accessMode"] {
+  return value === "concluded_members_readonly" ? "concluded_members_readonly" : "enrolled_only";
+}
+
+function normalizeCopyrightBasis(value: unknown): AdminReadingBookItem["copyrightBasis"] {
+  if (value === "licensed" || value === "club_internal_study") {
+    return value;
+  }
+  return "public_domain";
+}
+
+export default async function DeskAdminReadingPage() {
+  const actor = await requireDeskActor("/desk/admin/reading");
+  if (actor.role !== "admin") {
+    redirect("/home");
+  }
+
+  const handle = await getDatabase();
+  const books = await listAdminReadingBooks(handle.client);
+
+  const initialBooks: AdminReadingBookItem[] = books.map((book) => ({
+    id: book.id,
+    slug: book.slug,
+    title: book.title,
+    bookAuthor: book.bookAuthor,
+    introMarkdown: book.introMarkdown,
+    scheduleWeeks: book.scheduleWeeks.map((week) => ({
+      weekNumber: week.weekNumber,
+      label: week.label,
+      targetChapterIndex: week.targetChapterIndex,
+      ...(week.dueAt ? { dueAt: week.dueAt } : {}),
+    })),
+    status: book.status,
+    accessMode: normalizeAccessMode((book as { accessMode?: unknown }).accessMode),
+    copyrightBasis: normalizeCopyrightBasis(book.copyrightBasis),
+    copyrightNote: book.copyrightNote,
+    takenDownAt: book.takenDownAt,
+    totalChapters: book.totalChapters,
+    enrolledMemberCount: book.enrolledMemberCount,
+    totalSharedBubblesCount: book.totalSharedBubblesCount,
+    createdDateLabel: book.createdDateLabel,
+  }));
+
+  return (
+    <AdminReadingClient
+      actor={{ username: actor.username, role: actor.role }}
+      initialBooks={initialBooks}
+    />
+  );
+}

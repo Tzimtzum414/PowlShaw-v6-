@@ -17,7 +17,11 @@ function subscribeDesktopQuery(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
   const mq = window.matchMedia("(min-width: 1024px)");
   mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    mq.removeEventListener("change", onChange);
+    window.removeEventListener("resize", onChange);
+  };
 }
 
 function getDesktopSnapshot(): boolean | null {
@@ -62,7 +66,7 @@ export function EditionStrip({
       aria-label={ariaLabel}
       data-component="edition-strip"
       data-mode={mode}
-      className={`overflow-x-auto border-b border-[var(--border-hair)] bg-[var(--bg-page)] lg:hidden ${className}`.trim()}
+      className={`ps-hide-scrollbar overflow-x-auto border-b border-[var(--border-hair)] bg-[var(--bg-page)] lg:hidden ${className}`.trim()}
     >
       <ol className="m-0 flex list-none items-center gap-1 px-1 py-1.5">
         {items.map((item) => {

@@ -16,8 +16,9 @@ import {
   Stamp,
   StatusNotice,
 } from "@/components/primitives";
+import { AskboxManageDrawer } from "@/components/askbox/AskboxManageDrawer";
 import type { DeskOverviewData, DeskWorkSummary } from "@/app/(editorial)/desk/_data";
-import { formatSiteCopy, P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatSiteCopy, P2_UI_COPY, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
 
 export interface DeskOverviewClientProps {
   readonly initialData: DeskOverviewData;
@@ -121,6 +122,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [askboxDrawerOpen, setAskboxDrawerOpen] = useState(false);
 
   const filteredWorks =
     filter === "all" ? works : works.filter((work) => work.visibility === filter);
@@ -259,6 +261,25 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
           >
             {P2_UI_COPY.desk.claimsNavLink}
           </Link>
+          {authors.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setAskboxDrawerOpen(true)}
+              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border-0 bg-transparent px-0 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] underline-offset-[0.22em] transition-colors duration-[120ms] hover:text-[var(--ink-primary)] hover:underline"
+            >
+              <Icon name="inbox" size={14} />
+              <span>{P4_UI_COPY.askbox.manageDrawerTrigger}</span>
+            </button>
+          ) : null}
+          {actor.role === "curator" || actor.role === "admin" ? (
+            <Link
+              href="/desk/curator"
+              className="inline-flex min-h-[44px] items-center gap-1.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--accent-vermilion-ink)] underline-offset-[0.22em] transition-colors duration-[120ms] hover:underline"
+            >
+              <Icon name="sliders-horizontal" size={14} />
+              <span>{SITE_COPY.desk.navCuratorConsole}</span>
+            </Link>
+          ) : null}
           {actor.role === "admin" ? (
             <Link
               href="/desk/admin"
@@ -629,6 +650,15 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
           </form>
         </section>
       </article>
+
+      {authors.length > 0 ? (
+        <AskboxManageDrawer
+          open={askboxDrawerOpen}
+          onClose={() => setAskboxDrawerOpen(false)}
+          authors={authors.map((a) => ({ slug: a.slug, displayName: a.displayName }))}
+          onChanged={() => router.refresh()}
+        />
+      ) : null}
     </div>
   );
 }

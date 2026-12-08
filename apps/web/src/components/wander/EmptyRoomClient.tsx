@@ -36,7 +36,7 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
-import { formatSiteCopy, P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatSiteCopy, P3_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import {
   exportEmptyRoomPostcardPngDataUrl,
   type EmptyRoomExportBlock,
@@ -1234,9 +1234,9 @@ export function EmptyRoomClient({
             type="button"
             aria-pressed={block.pinned}
             onClick={() => patchPrimaryBlock((b) => ({ ...b, pinned: !b.pinned }))}
-            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 border px-2.5 transition-colors max-sm:min-h-[44px] ${
+            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 border px-2.5 transition-colors [@media(pointer:coarse)]:min-h-[44px] ${
               block.pinned
-                ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
                 : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
@@ -1248,9 +1248,9 @@ export function EmptyRoomClient({
             type="button"
             aria-pressed={linkingFromId === block.id}
             onClick={() => setLinkingFromId((curr) => (curr === block.id ? null : block.id))}
-            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 border px-2.5 transition-colors max-sm:min-h-[44px] ${
+            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 border px-2.5 transition-colors [@media(pointer:coarse)]:min-h-[44px] ${
               linkingFromId === block.id
-                ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
                 : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
@@ -1261,7 +1261,7 @@ export function EmptyRoomClient({
           <button
             type="button"
             onClick={() => handleRemoveBlocks([block.id])}
-            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 border border-[var(--border-control)] bg-transparent px-2.5 text-[var(--ink-muted)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)] max-sm:min-h-[44px]"
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 border border-[var(--border-control)] bg-transparent px-2.5 text-[var(--ink-muted)] hover:border-[var(--zone-wander-ink)] hover:text-[var(--ink-primary)] [@media(pointer:coarse)]:min-h-[44px]"
           >
             <Icon name="trash-2" size={13} />
             <span>{wanderCopy.axisRemoveAction}</span>
@@ -1289,20 +1289,20 @@ export function EmptyRoomClient({
         </h1>
       </header>
 
-      {/* Top Toolbar: Exact User Order (`抽取` -> `布置房间` -> `打乱房间`) + Pool Filter + Icon-only Tools + Exports */}
+      {/* Top Toolbar: Single primary `ArictiaButton` (`抽取`) + unified hairline `PaperButton`s (`布置房间` / `打乱房间`) + Pool Filter + Icon Tools + Exports */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3.5">
           <ArictiaButton tone="zone" leadingGlyph="✥" onClick={handleDraw}>
             {wanderCopy.drawAction}
           </ArictiaButton>
 
-          <ArictiaButton tone="secondary" onClick={handleArrangeRoom}>
+          <PaperButton variant="secondary" onClick={handleArrangeRoom}>
             {wanderCopy.arrangeRoomAction}
-          </ArictiaButton>
+          </PaperButton>
 
-          <ArictiaButton tone="ink" onClick={handleShuffleRoom}>
+          <PaperButton variant="secondary" onClick={handleShuffleRoom}>
             {wanderCopy.shuffleRoomAction}
-          </ArictiaButton>
+          </PaperButton>
 
           {/* Lightweight Pool Filter (`全站随机 / 作品摘句 / 评议金句`) */}
           <div
@@ -1318,7 +1318,7 @@ export function EmptyRoomClient({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setPoolFilter(poolKey)}
-                  className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors max-sm:min-h-[44px] ${
+                  className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[44px] ${
                     active
                       ? "bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
                       : "bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -1337,7 +1337,7 @@ export function EmptyRoomClient({
               aria-label={p3.addNoteIconAria}
               title={p3.addNoteIconAria}
               onClick={() => openAddNoteDialog()}
-              className="ps-icon-action h-[36px] w-[36px] max-sm:h-[44px] max-sm:w-[44px]"
+              className="ps-icon-action h-[36px] w-[36px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px]"
             >
               <Icon name="pen-line" size={16} />
             </button>
@@ -1347,7 +1347,7 @@ export function EmptyRoomClient({
               title={p3.gridToggleIconAria}
               aria-pressed={showGrid}
               onClick={() => setShowGrid((prev) => !prev)}
-              className={`ps-icon-action h-[36px] w-[36px] max-sm:h-[44px] max-sm:w-[44px] ${
+              className={`ps-icon-action h-[36px] w-[36px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px] ${
                 showGrid ? "text-[var(--ink-primary)]" : "text-[var(--ink-muted)]"
               }`}
             >
@@ -1380,12 +1380,12 @@ export function EmptyRoomClient({
       {/* Inline status / linking / 24-block limit notices */}
       {notice ? <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice> : null}
       {linkingFromId ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
           <span>{p3.linkingPrompt}</span>
           <button
             type="button"
             onClick={() => setLinkingFromId(null)}
-            className="min-h-[32px] cursor-pointer border border-[var(--accent-vermilion)] bg-transparent px-2 text-[var(--accent-vermilion-ink)] max-sm:min-h-[44px]"
+            className="min-h-[32px] cursor-pointer border border-[var(--zone-wander-ink)] bg-transparent px-2 text-[var(--ink-primary)] [@media(pointer:coarse)]:min-h-[44px]"
           >
             {p3.linkingCancelAction}
           </button>
@@ -1397,7 +1397,7 @@ export function EmptyRoomClient({
           <button
             type="button"
             onClick={() => handleRemoveBlocks(selectedIds)}
-            className="min-h-[32px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+            className="min-h-[32px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[var(--ink-primary)] hover:border-[var(--zone-wander-ink)] [@media(pointer:coarse)]:min-h-[44px]"
           >
             {wanderCopy.axisRemoveAction}
           </button>
@@ -1486,6 +1486,13 @@ export function EmptyRoomClient({
           />
         ) : null}
 
+        {/* Quiet typographic empty-canvas cue when blank (`pointer-events-none`, zero attribution) */}
+        {blocks.length === 0 ? (
+          <p className="pointer-events-none absolute inset-0 m-0 flex items-center justify-center px-6 text-center font-[family-name:var(--font-marginalia)] text-[0.95rem] tracking-[0.06em] text-[var(--ink-muted)] opacity-75">
+            {P6_UI_COPY.wander.emptyCanvasCue}
+          </p>
+        ) : null}
+
         {/* Pure-Text Blocks inside the Room (Zero Attribution!) */}
         {blocks.map((block) => {
           const isSelected = selectedIds.includes(block.id);
@@ -1557,7 +1564,7 @@ export function EmptyRoomClient({
                   onPointerDown={(e) => handleRotateHandleDown(e, block)}
                   onPointerMove={handleRotateHandleMove}
                   onPointerUp={handleRotateHandleUp}
-                  className="hidden h-5 w-5 cursor-crosshair items-center justify-center border border-[var(--zone-wander-ink)] bg-[var(--bg-sheet)] text-[var(--zone-wander-ink)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)] [@media(pointer:fine)]:absolute [@media(pointer:fine)]:-top-3 [@media(pointer:fine)]:-right-3 [@media(pointer:fine)]:inline-flex"
+                  className="hidden h-5 w-5 cursor-crosshair items-center justify-center border border-[var(--zone-wander-ink)] bg-[var(--bg-sheet)] text-[var(--zone-wander-ink)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)] [@media(pointer:fine)]:absolute [@media(pointer:fine)]:-top-3 [@media(pointer:fine)]:-right-3 [@media(pointer:fine)]:inline-flex"
                 >
                   <Icon name="rotate-ccw" size={11} />
                 </button>

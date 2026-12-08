@@ -41,7 +41,11 @@ function subscribeDesktopQuery(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
   const mq = window.matchMedia("(min-width: 1024px)");
   mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    mq.removeEventListener("change", onChange);
+    window.removeEventListener("resize", onChange);
+  };
 }
 
 function getDesktopSnapshot(): boolean | null {
@@ -161,10 +165,17 @@ export function CycleWheel({
     return null;
   }
 
-  const slots = WINDOW_OFFSETS.map((offset) => {
-    const itemIndex = wrapIndex(activeIndex + offset, items.length);
-    return { offset, itemIndex, item: items[itemIndex]! };
-  });
+  const slots =
+    items.length >= WINDOW_OFFSETS.length
+      ? WINDOW_OFFSETS.map((offset) => {
+          const itemIndex = wrapIndex(activeIndex + offset, items.length);
+          return { offset, itemIndex, item: items[itemIndex]! };
+        })
+      : items.map((item, itemIndex) => ({
+          offset: itemIndex - activeIndex,
+          itemIndex,
+          item,
+        }));
 
   const canAttachViewTransition =
     isDesktop === true && !reducedMotion && Boolean(focusViewTransitionName);

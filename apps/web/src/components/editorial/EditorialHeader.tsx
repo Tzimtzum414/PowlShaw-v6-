@@ -16,6 +16,7 @@ import {
   useAppearanceState,
   V6_PAPERS,
 } from "@/lib/ui/appearance";
+import { useAuthCookie } from "@/lib/ui/auth-cookie";
 import { useClientPathname } from "@/lib/ui/client-pathname";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
@@ -41,26 +42,6 @@ const emptySubscribe = () => () => {};
 const getIsAppleClient = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 const getIsAppleServer = () => false;
 
-function subscribeCookieState(onStoreChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const onFocus = () => onStoreChange();
-  window.addEventListener("focus", onFocus);
-  window.addEventListener("ps-auth-change", onFocus);
-  return () => {
-    window.removeEventListener("focus", onFocus);
-    window.removeEventListener("ps-auth-change", onFocus);
-  };
-}
-
-function getIsLoggedInClient(): boolean {
-  if (typeof document === "undefined") return false;
-  return /(?:^|;\s*)ps_logged_in=1(?:;|$)/.test(document.cookie);
-}
-
-function getIsLoggedInServer(): boolean {
-  return false;
-}
-
 /**
  * V6.0 Single-Layer 58px Sticky Translucent Masthead (`00 §4.2`, `02 §2.1`, `D70`, `D74`):
  * - Desktop (`>= 1024px`): Brand + `EST. 2017` + 6 primary channels (`正赛 / 活动 / 共读 / 实验室 [no dropdown] / 评议 / 讨论室`)
@@ -70,7 +51,7 @@ function getIsLoggedInServer(): boolean {
  */
 export function EditorialHeader({
   accountDisplayName,
-  unreadInboxCount = 0,
+  unreadInboxCount,
 }: Readonly<EditorialHeaderProps>) {
   useRoutePopoverCleanup();
   const pathname = useClientPathname();
@@ -83,6 +64,7 @@ export function EditorialHeader({
   const [accountOpen, setAccountOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [openSubmenuKey, setOpenSubmenuKey] = useState<string | null>(null);
+  const [liveUnreadCount, setLiveUnreadCount] = useState<number | null>(null);
   const { paper, effectiveTheme } = useAppearanceState();
 
   const isEditorStudioRoute = pathname === "/desk/editor" || pathname.startsWith("/desk/editor/");
@@ -103,11 +85,7 @@ export function EditorialHeader({
   };
 
   const isApple = useSyncExternalStore(emptySubscribe, getIsAppleClient, getIsAppleServer);
-  const isLoggedIn = useSyncExternalStore(
-    subscribeCookieState,
-    getIsLoggedInClient,
-    getIsLoggedInServer,
-  );
+  const isLoggedIn = useAuthCookie();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -132,6 +110,66 @@ export function EditorialHeader({
     el.addEventListener("toggle", onToggle);
     return () => el.removeEventListener("toggle", onToggle);
   }, [isLoggedIn]);
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      return;
+    }
+
+    let activeController: AbortController | null = null;
+    let disposed = false;
+
+    const syncInboxSummary = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void fetch("/api/private/inbox/summary", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok || disposed) return;
+          const data = (await res.json().catch(() => null)) as {
+            readonly unreadCount?: unknown;
+          } | null;
+          if (
+            !disposed &&
+            data &&
+            typeof data.unreadCount === "number" &&
+            Number.isFinite(data.unreadCount)
+          ) {
+            setLiveUnreadCount(Math.max(0, Math.trunc(data.unreadCount)));
+          }
+        })
+        .catch(() => {
+          // Ignore aborted or transient background sync errors.
+        });
+    };
+
+    syncInboxSummary();
+
+    const onFocus = () => syncInboxSummary();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncInboxSummary();
+      }
+    };
+    const onInboxChange = () => syncInboxSummary();
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("ps-inbox-change", onInboxChange);
+
+    return () => {
+      disposed = true;
+      activeController?.abort();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("ps-inbox-change", onInboxChange);
+    };
+  }, [isLoggedIn, pathname]);
 
   const { nav, topbar, colophon } = SITE_COPY.chrome;
   const { pages, prologue } = SITE_COPY;
@@ -185,9 +223,11 @@ export function EditorialHeader({
     },
   ];
 
+  const effectiveUnreadCount = isLoggedIn ? (liveUnreadCount ?? unreadInboxCount ?? 0) : 0;
+
   const inboxLabel =
-    unreadInboxCount > 0
-      ? nav.inboxUnreadTemplate.replace("{count}", String(unreadInboxCount))
+    effectiveUnreadCount > 0
+      ? nav.inboxUnreadTemplate.replace("{count}", String(effectiveUnreadCount))
       : nav.inbox;
 
   const displayAccount = accountDisplayName?.trim() || topbar.accountMenuProfile;
@@ -244,8 +284,8 @@ export function EditorialHeader({
                       onFocus={hasSub ? () => setOpenSubmenuKey(ch.key) : undefined}
                       className={`py-1 whitespace-nowrap no-underline transition-colors duration-[140ms] ${
                         isActive
-                          ? "border-b-2 border-[var(--accent-vermilion)] text-[var(--ink-primary)]"
-                          : "border-b-2 border-transparent text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion-ink)]"
+                          ? "border-b-2 border-[var(--zone-accent)] text-[var(--ink-primary)]"
+                          : "border-b-2 border-transparent text-[var(--ink-secondary)] hover:text-[var(--zone-accent-ink)]"
                       }`}
                     >
                       {ch.label}
@@ -266,7 +306,7 @@ export function EditorialHeader({
                               key={`${ch.key}-${sub.label}`}
                               href={sub.href}
                               onClick={() => setOpenSubmenuKey(null)}
-                              className="flex min-h-[34px] items-center px-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                              className="flex min-h-[34px] items-center px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                             >
                               {sub.label}
                             </Link>
@@ -295,19 +335,19 @@ export function EditorialHeader({
           </div>
 
           {/* Right Fixed Order: Frameless Icon Group (Search · Paper · Day/Night) | Inbox (logged-in) · AccountID▾ / Login · Drawer */}
-          <div className="flex shrink-0 items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
             <div className="flex items-center gap-0.5 sm:gap-1">
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
                 aria-label={searchTriggerLabel}
                 title={searchTriggerLabel}
-                className="ps-icon-action h-[34px] min-w-[34px] gap-1.5 px-1.5 max-sm:h-[44px] max-sm:min-w-[44px]"
+                className="ps-icon-action h-[34px] min-w-[34px] gap-1.5 px-1.5 [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
               >
                 <Icon name="search" size={18} />
                 <kbd
                   lang="en"
-                  className="hidden border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] leading-none text-[var(--ink-muted)] xl:inline-block"
+                  className="hidden border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px] leading-none text-[var(--ink-muted)] xl:inline-block"
                 >
                   {searchShortcut}
                 </kbd>

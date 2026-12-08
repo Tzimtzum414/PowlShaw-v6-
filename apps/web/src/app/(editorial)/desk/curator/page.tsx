@@ -1,0 +1,25 @@
+import type { Metadata } from "next";
+import Forbidden from "@/app/forbidden";
+import {
+  loadCuratorDashboardData,
+  requireCuratorActor,
+} from "@/app/(editorial)/desk/curator/_data";
+import { CuratorConsoleClient } from "@/components/desk/CuratorConsoleClient";
+import { SITE_COPY } from "@/config/site-copy";
+
+export const instant = false;
+
+export const metadata: Metadata = {
+  title: SITE_COPY.desk.curator.title,
+  robots: { index: false, follow: false },
+};
+
+export default async function DeskCuratorPage() {
+  const actor = await requireCuratorActor("/desk/curator");
+  if (!actor) {
+    return <Forbidden />;
+  }
+
+  const dashboard = await loadCuratorDashboardData(actor);
+  return <CuratorConsoleClient mode="dashboard" dashboard={dashboard} />;
+}
