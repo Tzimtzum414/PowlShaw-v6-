@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import type { DatabaseHandle } from "../packages/db/src/client.ts";
+import { createP2Database } from "./helpers/p2-db.ts";
 import {
   ACTIVE_FLEURON_STYLES,
   ALL_WORK_LAYOUTS,
@@ -56,6 +58,19 @@ import {
 } from "../apps/web/src/config/site-copy.ts";
 import robots, { AI_TRAINING_USER_AGENTS } from "../apps/web/src/app/robots.ts";
 import { getSitemapEntries } from "../apps/web/src/server/seo/sitemap.ts";
+
+const sitemapDb = vi.hoisted(() => ({ handle: undefined as DatabaseHandle | undefined }));
+vi.mock("../apps/web/src/server/db/index.ts", () => ({
+  getDatabase: async () => {
+    sitemapDb.handle ??= await createP2Database();
+    return sitemapDb.handle;
+  },
+}));
+
+afterAll(() => {
+  sitemapDb.handle?.client.close();
+  sitemapDb.handle = undefined;
+});
 
 describe("Phase 0c · V6.0 site-copy.ts, CopyOverrideKey & Prologue 12-epigraph pool", () => {
   it("keeps SITE_COPY leaf paths 1:1 identical with COPY_OVERRIDE_KEYS and covers all 6 namespaces", () => {
