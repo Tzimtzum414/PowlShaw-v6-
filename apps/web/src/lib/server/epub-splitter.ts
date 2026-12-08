@@ -195,9 +195,12 @@ export function sanitizeEpubHtml(input: string): string {
 }
 
 function attrValue(tag: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "iu").exec(tag);
-  if (!match) return null;
-  return decodeHtmlEntities(match[1] ?? match[2] ?? "");
+  for (const [, attr, doubleQuoted, singleQuoted] of tag.matchAll(
+    /\s([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu,
+  )) {
+    if (attr?.toLowerCase() === name) return decodeHtmlEntities(doubleQuoted ?? singleQuoted ?? "");
+  }
+  return null;
 }
 
 function normalizePath(path: string): string {
@@ -222,7 +225,7 @@ function decodePercent(value: string): string {
 function splitHref(href: string): { path: string; fragment: string | null } {
   const hash = href.indexOf("#");
   if (hash < 0) return { path: href, fragment: null };
-  return { path: href.slice(0, hash), fragment: href.slice(hash + 1) };
+  return { path: href.slice(0, hash), fragment: decodePercent(href.slice(hash + 1)) };
 }
 
 function resolveHref(baseDir: string, href: string): string {
@@ -327,28 +330,27 @@ function tocByPath(input: {
   return new Map();
 }
 
-function findFragmentIndex(html: string, fragment: string): number {
-  const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const pattern = new RegExp(
-    `<[a-zA-Z][\\w:-]*\\b[^>]*\\bid\\s*=\\s*(?:"${escaped}"|'${escaped}')[^>]*>`,
-    "iu",
-  );
-  const match = pattern.exec(html);
-  return match?.index ?? -1;
-}
-
 interface SplitSegment {
   title: string;
   html: string;
 }
 
 function splitAtFragments(html: string, toc: TocEntry[]): SplitSegment[] {
-  const anchors: Array<{ fragment: string; index: number; title: string }> = [];
-  for (const entry of toc) {
-    const index = findFragmentIndex(html, entry.fragment);
-    if (index >= 0) anchors.push({ fragment: entry.fragment, index, title: entry.title });
+  if (toc.length < 2) return [{ title: toc[0]?.title ?? "", html }];
+  const fragments = new Map(toc.map(({ fragment, title }) => [fragment, title]));
+  const anchors: Array<{ index: number; title: string }> = [];
+  for (const match of html.matchAll(
+    /<!--[\s\S]*?-->|<[a-zA-Z][\w:-]*(?=[\s/>])(?:[^<>'"]|"[^"]*"|'[^']*')*>/gu,
+  )) {
+    if (match[0].startsWith("<!--")) continue;
+    const id = attrValue(match[0], "id");
+    if (id === null) continue;
+    const title = fragments.get(id);
+    if (title === undefined) continue;
+    anchors.push({ index: match.index, title });
+    fragments.delete(id);
+    if (fragments.size === 0) break;
   }
-  anchors.sort((left, right) => left.index - right.index);
   if (anchors.length < 2) return [{ title: toc[0]?.title ?? "", html }];
   const segments: SplitSegment[] = [];
   for (let index = 0; index < anchors.length; index += 1) {
@@ -372,15 +374,14 @@ function collectImages(input: {
   const seen = new Set<string>();
   for (const img of input.html.matchAll(/<img\b[^>]*>/giu)) {
     const src = attrValue(img[0], "src");
-    if (!src) continue;
+    if (!src || seen.has(src)) continue;
     const resolved = resolveHref(dirOf(input.itemHref), src);
-    if (seen.has(resolved)) continue;
     const imageItem = [...input.manifest.values()].find(
       (candidate) => candidate.href === resolved && candidate.mediaType.startsWith("image/"),
     );
     const imageBytes = input.entries.get(resolved);
     if (!imageItem || !imageBytes) continue;
-    seen.add(resolved);
+    seen.add(src);
     images.push({ href: resolved, src, bytes: imageBytes, mimeType: imageItem.mediaType });
   }
   return images;
@@ -398,6 +399,7 @@ const SLICES_PER_YIELD = 16;
 const NOT_A_ZIP_MESSAGE = "EPUB is not a readable ZIP archive";
 const TOO_MANY_ENTRIES_MESSAGE = `EPUB has more than ${EPUB_MAX_ENTRIES} entries`;
 const TOO_MUCH_DATA_MESSAGE = "EPUB archive expands beyond the size cap";
+const DRM_MESSAGE = "EPUB is DRM-protected or font-obfuscated (META-INF/encryption.xml)";
 
 function hasZipSignature(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 4) return false;
@@ -435,30 +437,34 @@ async function readArchiveEntries(bytes: Uint8Array): Promise<Map<string, Uint8A
   archive.onfile = (file) => {
     entryCount += 1;
     if (entryCount > EPUB_MAX_ENTRIES) {
-      failure ??= new Error(TOO_MANY_ENTRIES_MESSAGE);
-      file.terminate();
-      return;
+      failure = new Error(TOO_MANY_ENTRIES_MESSAGE);
+      throw failure;
     }
-    // Directory records carry no bytes; consume them without keeping a row.
-    if (file.name.endsWith("/")) {
-      file.ondata = () => undefined;
-      file.start();
-      return;
+    if (normalizePath(file.name).toLowerCase() === "meta-inf/encryption.xml") {
+      failure = new Error(DRM_MESSAGE);
+      throw failure;
     }
+    if ((file.originalSize ?? 0) > EPUB_MAX_UNCOMPRESSED_BYTES - expandedBytes) {
+      failure = new Error(TOO_MUCH_DATA_MESSAGE);
+      throw failure;
+    }
+    const directory = file.name.endsWith("/");
     const chunks: Uint8Array[] = [];
     let byteLength = 0;
     file.ondata = (error, chunk, final) => {
       if (error) {
-        failure ??= new Error(NOT_A_ZIP_MESSAGE);
-        return;
+        failure = new Error(NOT_A_ZIP_MESSAGE);
+        throw failure;
       }
+      expandedBytes += chunk.byteLength;
+      if (expandedBytes > EPUB_MAX_UNCOMPRESSED_BYTES) {
+        failure = new Error(TOO_MUCH_DATA_MESSAGE);
+        throw failure;
+      }
+      if (directory) return;
       if (chunk.byteLength > 0) {
         chunks.push(chunk);
         byteLength += chunk.byteLength;
-        expandedBytes += chunk.byteLength;
-        if (expandedBytes > EPUB_MAX_UNCOMPRESSED_BYTES) {
-          failure ??= new Error(TOO_MUCH_DATA_MESSAGE);
-        }
       }
       if (final) entries.set(file.name, concatChunks(chunks, byteLength));
     };
@@ -477,7 +483,7 @@ async function readArchiveEntries(bytes: Uint8Array): Promise<Map<string, Uint8A
       }
     }
   } catch {
-    throw new Error(NOT_A_ZIP_MESSAGE);
+    throw failure ?? new Error(NOT_A_ZIP_MESSAGE);
   }
   if (failure) throw failure;
   if (entries.size === 0) throw new Error(NOT_A_ZIP_MESSAGE);
@@ -486,10 +492,6 @@ async function readArchiveEntries(bytes: Uint8Array): Promise<Map<string, Uint8A
 
 export async function splitEpub(bytes: Uint8Array): Promise<EpubChapter[]> {
   const entries = await readArchiveEntries(bytes);
-  // 07 §4 R2 — DRM/obfuscation must fail before any content is trusted.
-  if (entries.has("META-INF/encryption.xml")) {
-    throw new Error("EPUB is DRM-protected or font-obfuscated (META-INF/encryption.xml)");
-  }
   const container = entries.get("META-INF/container.xml");
   if (!container) throw new Error("EPUB is missing META-INF/container.xml");
   const containerXml = new TextDecoder("utf-8").decode(container);
@@ -539,11 +541,12 @@ export async function splitEpub(bytes: Uint8Array): Promise<EpubChapter[]> {
         /<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/iu.exec(segment.html) ??
         /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(raw);
       const title = segment.title || textOf(titleMatch?.[1] ?? "") || `第${chapters.length + 1}章`;
+      const html = sanitizeEpubHtml(segment.html);
       chapters.push({
         index: chapters.length + 1,
         title,
-        html: sanitizeEpubHtml(segment.html),
-        images: collectImages({ html: segment.html, itemHref: item.href, manifest, entries }),
+        html,
+        images: collectImages({ html, itemHref: item.href, manifest, entries }),
       });
     }
   }

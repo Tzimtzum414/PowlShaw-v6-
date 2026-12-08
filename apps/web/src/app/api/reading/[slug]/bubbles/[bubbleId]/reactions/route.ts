@@ -8,7 +8,6 @@ import { authenticateRequest } from "../../../../../../../server/auth/session-st
 import { getDatabase } from "../../../../../../../server/db";
 import { privateJson } from "../../../../../../../server/http/private-response";
 import { toggleMarginBubbleReaction } from "../../../../../../../server/reading/bubbles";
-import { schedulePendingTagDrain } from "../../../../../../../server/cache/drain";
 
 export async function POST(
   request: Request,
@@ -23,7 +22,6 @@ export async function POST(
   try {
     raw = await request.json();
   } catch {
-    schedulePendingTagDrain();
     return privateJson({ error: "invalid_json" }, 400);
   }
   const record =
@@ -34,14 +32,21 @@ export async function POST(
   if (!parsed.success) return privateJson({ error: "invalid_input" }, 400);
 
   const outcome = await toggleMarginBubbleReaction(handle.client, actor.id, parsed.data);
-  if (!outcome.ok) return privateJson({ error: outcome.code }, outcome.status);
+  if (!outcome.ok) {
+    const retryAfter = outcome.retryAfterSeconds;
+    return privateJson(
+      { error: outcome.code },
+      outcome.status,
+      retryAfter === undefined ? undefined : { "retry-after": String(retryAfter) },
+    );
+  }
   return privateJson(
     {
       ok: true,
       cleverCount: outcome.cleverCount,
       agreeCount: outcome.agreeCount,
-      myClever: outcome.kind === "clever" ? outcome.added : null,
-      myAgree: outcome.kind === "agree" ? outcome.added : null,
+      myClever: outcome.kind === "clever" ? outcome.active : null,
+      myAgree: outcome.kind === "agree" ? outcome.active : null,
     },
     200,
   );

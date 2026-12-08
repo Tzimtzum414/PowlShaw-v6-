@@ -20,6 +20,7 @@ import {
 } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
+import { sanitizeReadingEssayHtml } from "./essays.ts";
 import { enrollmentFromRow, findEnrollment, findReadingBookBySlug } from "./permissions.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
@@ -81,7 +82,7 @@ function asEssay(row: Record<string, unknown>): ReadingEssayRow {
     book_id: s(row["book_id"]),
     author_id: s(row["author_id"]),
     title: s(row["title"]),
-    content_html: s(row["content_html"]),
+    content_html: sanitizeReadingEssayHtml(s(row["content_html"])),
     content_doc_json: s(row["content_doc_json"]),
     has_spoiler_warning: n(row["has_spoiler_warning"]) === 1 ? 1 : 0,
     max_spoiler_chapter_index:

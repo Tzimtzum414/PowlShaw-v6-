@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import type { LibsqlClient } from "../db/index.ts";
 import { resolveSiteOrigin } from "../seo/sitemap.ts";
 import { WITHDRAWN_BUBBLE_PLACEHOLDER } from "../reading/drawer.ts";
+import { READING_GATE_SQL } from "../reading/permissions.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
 
@@ -44,7 +45,7 @@ function safeLink(origin: string, targetUrl: string): string {
 export async function renderInboxRss(client: Reader, token: string): Promise<string | null> {
   const tokenHash = hashInboxRssToken(token);
   const userRows = await client.execute({
-    sql: "SELECT id FROM users WHERE inbox_rss_token_hash = ? LIMIT 1",
+    sql: "SELECT id FROM users WHERE inbox_rss_token_hash = ? AND status = 'active' AND is_active = 1 LIMIT 1",
     args: [tokenHash],
   });
   const accountUserId = userRows.rows[0]?.["id"];
@@ -55,9 +56,9 @@ export async function renderInboxRss(client: Reader, token: string): Promise<str
 
   if (!identity) {
     const authorRows = await client.execute({
-      sql: `SELECT id, slug, display_name, claimed_by_user_id
-            FROM authors
-           WHERE inbox_rss_token_hash = ? AND claimed_by_user_id IS NOT NULL
+      sql: `SELECT a.id, a.slug, a.display_name, a.claimed_by_user_id
+            FROM authors a JOIN users u ON u.id = a.claimed_by_user_id
+           WHERE a.inbox_rss_token_hash = ? AND u.status = 'active' AND u.is_active = 1
            LIMIT 1`,
       args: [tokenHash],
     });
@@ -71,11 +72,14 @@ export async function renderInboxRss(client: Reader, token: string): Promise<str
     };
   }
 
+  // Unenrolled readers retain notices on their own historical notes only.
   const result = await client.execute({
     sql: `SELECT n.id, n.actor_display, n.target_url, n.excerpt, n.created_at
           FROM notifications n
+           LEFT JOIN authors recipient ON recipient.id = n.recipient_author_id
          WHERE n.recipient_user_id = ?
-           AND (? IS NULL OR n.recipient_author_id = ?)
+           AND ((? IS NULL AND COALESCE(recipient.link_visibility, '') <> 'strictly_isolated')
+                 OR n.recipient_author_id = ?)
            AND (
              (n.target_type = 'work' AND EXISTS (
                 SELECT 1 FROM works w WHERE w.id = n.target_id AND w.visibility = 'published'
@@ -90,24 +94,28 @@ export async function renderInboxRss(client: Reader, token: string): Promise<str
                  )
              ))
              OR (n.target_type = 'bubble' AND EXISTS (
-                SELECT 1 FROM margin_bubbles b
-               WHERE b.id = n.target_id AND b.visibility = 'co_reading_shared'
-                 AND b.note_text <> ?
-                 AND (
-                   (b.target_type IN ('work', 'work_chapter') AND EXISTS (
-                     SELECT 1 FROM works w
-                      WHERE w.id = CASE WHEN b.target_type = 'work' THEN b.target_id
-                                        ELSE (SELECT c.work_id FROM work_chapters c WHERE c.id = b.target_id) END
-                        AND w.visibility = 'published'
-                   ))
-                   OR (b.target_type = 'book_chapter' AND EXISTS (
-                     SELECT 1 FROM reading_chapters c
-                     JOIN reading_books rb ON rb.id = c.book_id
-                      WHERE c.id = b.target_id AND rb.status <> 'taken_down'
-                   ))
-                 )
-             ))
-             OR (n.target_type = 'askbox' AND EXISTS (
+                 SELECT 1 FROM margin_bubbles mb
+                WHERE mb.id = n.target_id AND mb.visibility = 'co_reading_shared'
+                  AND mb.note_text <> ?
+                  AND (
+                    (mb.target_type IN ('work', 'work_chapter') AND EXISTS (
+                      SELECT 1 FROM works w
+                       WHERE w.id = CASE WHEN mb.target_type = 'work' THEN mb.target_id
+                                         ELSE (SELECT c.work_id FROM work_chapters c
+                                                WHERE c.id = mb.target_id AND c.visibility = 'published') END
+                         AND w.visibility = 'published'
+                    ))
+                    OR (mb.target_type = 'book_chapter' AND EXISTS (
+                      SELECT 1 FROM reading_chapters ch
+                      JOIN reading_books b ON b.id = ch.book_id
+                      LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = n.recipient_user_id
+                       WHERE ch.id = mb.target_id AND b.status <> 'taken_down'
+                         AND (${READING_GATE_SQL}
+                              OR (enr.id IS NULL AND mb.user_id = n.recipient_user_id))
+                    ))
+                  )
+              ))
+              OR (n.target_type = 'askbox' AND EXISTS (
                 SELECT 1 FROM askbox_items i
                WHERE i.id = n.target_id AND i.status = 'answered_public'
                  AND NOT EXISTS (
@@ -119,12 +127,12 @@ export async function renderInboxRss(client: Reader, token: string): Promise<str
                  ))
              ))
              OR (n.target_type = 'comment' AND EXISTS (
-                SELECT 1 FROM comments c
-                 WHERE c.id = n.target_id AND c.deleted_at IS NULL
+                SELECT 1 FROM comments c JOIN works w ON w.id = c.work_id
+                 WHERE c.id = n.target_id AND c.deleted_at IS NULL AND w.visibility = 'published'
              ))
              OR (n.target_type = 'salon_post' AND EXISTS (
                 SELECT 1 FROM salon_posts p
-                 WHERE p.id = n.target_id AND p.deleted_at IS NULL
+                 WHERE p.id = n.target_id AND p.deleted_at IS NULL AND p.visibility = 'public'
              ))
              OR n.target_type IN ('claim', 'event')
            )

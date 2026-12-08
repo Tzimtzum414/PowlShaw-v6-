@@ -4,26 +4,12 @@
  * This is a per-viewer payload: it embeds bubble bodies and the enrollment
  * frontier, so its route answers with `no-store` and never enters a public cache.
  */
-import {
-  type MarginBubbleViewDto,
-  type ReadingBookRow,
-  type ReadingChapterRow,
-  type ReadingWorkbenchDto,
-} from "@powlshaw/contracts";
+import type { MarginBubbleViewDto, ReadingWorkbenchDto } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
 import { listMarginBubbles } from "./bubble-queries.ts";
-import {
-  accessFor,
-  chapterFromRow,
-  findEnrollment,
-  findReadingBookBySlug,
-  isChapterUnlocked,
-  type ReadingAccess,
-} from "./permissions.ts";
+import { findEnrollment, findReadingBookBySlug, loadChapterAccess } from "./permissions.ts";
 import { listReadingChapterShells, loadReadingToc } from "./queries.ts";
-
-type Reader = Pick<LibsqlClient, "execute">;
 
 export type WorkbenchDenial =
   "not_found" | "login_required" | "not_enrolled" | "spoiler_locked" | "invalid_input";
@@ -47,52 +33,43 @@ function coReaderOptions(
     );
 }
 
-async function readChapter(
-  client: Reader,
-  bookId: string,
-  chapterIndex: number,
-): Promise<ReadingChapterRow | null> {
-  const result = await client.execute({
-    sql: "SELECT * FROM reading_chapters WHERE book_id = ? AND chapter_index = ? LIMIT 1",
-    args: [bookId, chapterIndex],
-  });
-  const row = result.rows[0];
-  return row ? chapterFromRow(row) : null;
-}
-
 export async function loadReadingWorkbench(
   client: LibsqlClient,
   actorId: string,
   bookSlug: string,
   chapterIndex: number | null,
 ): Promise<WorkbenchResult> {
-  const book: ReadingBookRow | null = await findReadingBookBySlug(client, bookSlug);
-  if (!book || book.status === "taken_down") return { ok: false, reason: "not_found" };
+  const candidate = await findReadingBookBySlug(client, bookSlug);
+  if (!candidate || candidate.status === "taken_down") return { ok: false, reason: "not_found" };
 
-  const enrollment = await findEnrollment(client, book.id, actorId);
-  if (!enrollment && book.access_mode !== "concluded_members_readonly") {
-    return { ok: false, reason: "not_enrolled" };
-  }
-  const access: ReadingAccess = accessFor(book, enrollment);
-
-  const shells = await listReadingChapterShells(client, book.id);
-  const firstIndex = shells[0]?.chapterIndex ?? 1;
-  const lastIndex = shells[shells.length - 1]?.chapterIndex ?? firstIndex;
+  const shells = await listReadingChapterShells(client, candidate.id);
+  // Body-free retired chapters remain reachable by a historical link or the TOC,
+  // but do not extend the current edition's sequential reading range.
+  const currentShells =
+    candidate.total_chapters > 0
+      ? shells.filter((shell) => shell.chapterIndex <= candidate.total_chapters)
+      : shells;
+  const firstIndex = currentShells[0]?.chapterIndex ?? 1;
+  const lastIndex = currentShells.at(-1)?.chapterIndex ?? firstIndex;
   const requested =
-    chapterIndex === null || chapterIndex === undefined
-      ? (enrollment?.last_chapter_index ?? firstIndex)
-      : chapterIndex;
-  const resolved = Math.min(Math.max(requested, firstIndex), lastIndex);
-
-  if (!isChapterUnlocked(access, resolved)) {
+    chapterIndex ?? (await findEnrollment(client, candidate.id, actorId))?.last_chapter_index;
+  const historical =
+    chapterIndex !== null &&
+    chapterIndex > lastIndex &&
+    shells.some((shell) => shell.chapterIndex === chapterIndex);
+  const resolved = historical
+    ? chapterIndex
+    : Math.min(Math.max(requested ?? firstIndex, firstIndex), lastIndex);
+  const lookup = await loadChapterAccess(client, candidate.id, actorId, resolved);
+  if (!lookup.ok) {
+    const { reason } = lookup;
     return {
       ok: false,
-      reason: access.enrollment === null ? "not_enrolled" : "spoiler_locked",
+      reason: reason === "taken_down" || reason === "forbidden" ? "not_found" : reason,
     };
   }
-
-  const chapter = await readChapter(client, book.id, resolved);
-  if (!chapter) return { ok: false, reason: "not_found" };
+  const { access, chapter } = lookup;
+  const { book, enrollment } = access;
 
   const [tocChapters, bubbleResult] = await Promise.all([
     loadReadingToc(client, book, enrollment),
@@ -106,16 +83,10 @@ export async function loadReadingWorkbench(
   }
   const bubbles = bubbleResult.bubbles;
 
-  const position = shells.findIndex((shell) => shell.chapterIndex === resolved);
-  const prevChapterIndex = position > 0 ? (shells[position - 1]?.chapterIndex ?? null) : null;
-  const nextChapterIndex =
-    position >= 0 && position < shells.length - 1
-      ? (shells[position + 1]?.chapterIndex ?? null)
-      : null;
-
-  const completed = enrollment
-    ? (JSON.parse(enrollment.completed_chapters_json || "[]") as unknown)
-    : [];
+  const navigation = historical ? shells : currentShells;
+  const position = navigation.findIndex((shell) => shell.chapterIndex === resolved);
+  const prevChapterIndex = position > 0 ? (navigation[position - 1]?.chapterIndex ?? null) : null;
+  const nextChapterIndex = position >= 0 ? (navigation[position + 1]?.chapterIndex ?? null) : null;
 
   return {
     ok: true,
@@ -132,9 +103,7 @@ export async function loadReadingWorkbench(
         canWriteBubbles: access.canWriteBubbles,
         lastChapterIndex: enrollment?.last_chapter_index ?? 0,
         lastScrollParagraph: enrollment?.last_scroll_paragraph ?? 0,
-        completedChapterIndices: Array.isArray(completed)
-          ? completed.filter((entry): entry is number => typeof entry === "number")
-          : [],
+        completedChapterIndices: access.completedChapterIndices,
         spoilerLockEnabled: enrollment?.spoiler_lock_enabled === 1,
       },
       tocChapters,
@@ -145,7 +114,7 @@ export async function loadReadingWorkbench(
         wordCount: chapter.word_count,
         prevChapterIndex,
         nextChapterIndex,
-        isFinalChapter: chapter.chapter_index >= lastIndex,
+        isFinalChapter: !historical && chapter.chapter_index >= lastIndex,
       },
       bubbles,
       coReaderOptions: coReaderOptions(bubbles),

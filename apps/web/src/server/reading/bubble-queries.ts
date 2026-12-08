@@ -18,9 +18,14 @@ import { CHAPTER_NOTE_PARAGRAPH_INDEX, type MarginBubbleViewDto } from "@powlsha
 
 import type { LibsqlClient } from "../db/index.ts";
 import { WITHDRAWN_BUBBLE_PLACEHOLDER } from "./bubbles.ts";
-import { findReadingBookBySlug, loadChapterAccess, type ReadingDenial } from "./permissions.ts";
+import {
+  findReadingBookBySlug,
+  loadChapterAccess,
+  READING_GATE_SQL,
+  type ReadingDenial,
+} from "./permissions.ts";
 
-type Reader = Pick<LibsqlClient, "execute">;
+type Reader = Pick<LibsqlClient, "execute" | "batch">;
 
 export type BubbleListErrorCode =
   Exclude<ReadingDenial, "forbidden" | "login_required"> | "invalid_input";
@@ -48,16 +53,12 @@ function n(value: unknown): number {
   return typeof value === "number" ? value : Number(value ?? 0);
 }
 
-/** libSQL caps bound parameters per statement; chunk the `IN (...)` lists. */
-const IN_CHUNK = 400;
-
-function chunked(values: readonly string[], size = IN_CHUNK): string[][] {
-  const chunks: string[][] = [];
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-  return chunks;
-}
+const READABLE_BUBBLES = `
+  JOIN reading_chapters ch ON m.target_type = 'book_chapter' AND ch.id = m.target_id
+  JOIN reading_books b ON b.id = ch.book_id
+  LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?`;
+const BUBBLE_VISIBILITY = `ch.id = ? AND ${READING_GATE_SQL}
+  AND (m.visibility = 'co_reading_shared' OR m.user_id = ?)`;
 
 /**
  * Every gate denial the list can surface. `forbidden` is the catch-all denial for
@@ -133,24 +134,43 @@ export async function listMarginBubbles(
     return failure(GATE_DENIAL[reason], 403);
   }
 
-  const rows = await client.execute({
-    sql: `SELECT m.id AS id, m.display_name AS display_name, m.user_id AS user_id,
-                 m.visibility AS visibility, m.paragraph_index AS paragraph_index,
-                 m.char_offset_start AS char_offset_start, m.char_offset_end AS char_offset_end,
-                 m.quote_exact AS quote_exact, m.quote_prefix AS quote_prefix,
-                 m.quote_suffix AS quote_suffix, m.note_text AS note_text,
-                 m.created_at AS created_at, m.updated_at AS updated_at,
-                 a.slug AS author_slug
-            FROM margin_bubbles m
-            LEFT JOIN authors a ON a.id = m.author_id
-           WHERE m.target_type = 'book_chapter' AND m.target_id = ?
-             AND (m.visibility = 'co_reading_shared' OR m.user_id = ?)
-           ORDER BY (CASE WHEN m.paragraph_index = ? THEN 0 ELSE 1 END),
-                    m.paragraph_index ASC, m.created_at ASC, m.id ASC`,
-    args: [lookup.chapter.id, actorId, CHAPTER_NOTE_PARAGRAPH_INDEX],
-  });
+  const gateArgs = [actorId, lookup.chapter.id, actorId];
+  const [rows, reactionResult, replyResult] = await client.batch(
+    [
+      {
+        sql: `SELECT m.id, m.display_name, m.user_id, m.visibility, m.paragraph_index,
+                   m.char_offset_start, m.char_offset_end, m.quote_exact, m.quote_prefix,
+                   m.quote_suffix, m.note_text, m.created_at, m.updated_at, a.slug AS author_slug
+              FROM margin_bubbles m ${READABLE_BUBBLES}
+              LEFT JOIN authors a ON a.id = m.author_id
+             WHERE ${BUBBLE_VISIBILITY}
+             ORDER BY (CASE WHEN m.paragraph_index = ? THEN 0 ELSE 1 END),
+                      m.paragraph_index ASC, m.created_at ASC, m.id ASC`,
+        args: [...gateArgs, CHAPTER_NOTE_PARAGRAPH_INDEX],
+      },
+      {
+        sql: `SELECT r.bubble_id, r.user_id, r.display_name, r.kind
+              FROM margin_bubbles m ${READABLE_BUBBLES}
+              JOIN margin_bubble_reactions r ON r.bubble_id = m.id
+             WHERE ${BUBBLE_VISIBILITY}
+             ORDER BY r.created_at ASC, r.id ASC`,
+        args: gateArgs,
+      },
+      {
+        sql: `SELECT r.id, r.bubble_id, r.user_id, r.display_name, r.content_text, r.created_at,
+                   a.slug AS author_slug
+              FROM margin_bubbles m ${READABLE_BUBBLES}
+              JOIN margin_bubble_replies r ON r.bubble_id = m.id
+              LEFT JOIN authors a ON a.id = r.author_id
+             WHERE ${BUBBLE_VISIBILITY}
+             ORDER BY r.created_at ASC, r.id ASC`,
+        args: gateArgs,
+      },
+    ],
+    "read",
+  );
 
-  const bubbles: BubbleRow[] = rows.rows.map((row) => ({
+  const bubbles: BubbleRow[] = (rows?.rows ?? []).map((row) => ({
     id: s(row["id"]),
     display_name: s(row["display_name"]),
     author_slug: row["author_slug"] === null ? null : s(row["author_slug"]),
@@ -168,51 +188,21 @@ export async function listMarginBubbles(
   }));
   if (bubbles.length === 0) return { ok: true, bubbles: [] };
 
-  const ids = bubbles.map((bubble) => bubble.id);
-  const reactions: ReactionRow[] = [];
-  for (const chunk of chunked(ids)) {
-    const placeholders = chunk.map(() => "?").join(", ");
-    const result = await client.execute({
-      sql: `SELECT bubble_id, user_id, display_name, kind
-              FROM margin_bubble_reactions
-             WHERE bubble_id IN (${placeholders})
-             ORDER BY created_at ASC, id ASC`,
-      args: [...chunk],
-    });
-    for (const row of result.rows) {
-      reactions.push({
-        bubble_id: s(row["bubble_id"]),
-        user_id: s(row["user_id"]),
-        display_name: s(row["display_name"]),
-        kind: s(row["kind"]) === "agree" ? "agree" : "clever",
-      });
-    }
-  }
-
-  const replyRows: ReplyRow[] = [];
-  for (const chunk of chunked(ids)) {
-    const placeholders = chunk.map(() => "?").join(", ");
-    const result = await client.execute({
-      sql: `SELECT r.id, r.bubble_id, r.user_id, r.display_name, r.content_text, r.created_at,
-                   a.slug AS author_slug
-              FROM margin_bubble_replies r
-              LEFT JOIN authors a ON a.id = r.author_id
-             WHERE r.bubble_id IN (${placeholders})
-             ORDER BY r.created_at ASC, r.id ASC`,
-      args: [...chunk],
-    });
-    for (const row of result.rows) {
-      replyRows.push({
-        id: s(row["id"]),
-        bubble_id: s(row["bubble_id"]),
-        user_id: s(row["user_id"]),
-        display_name: s(row["display_name"]),
-        author_slug: row["author_slug"] === null ? null : s(row["author_slug"]),
-        content_text: s(row["content_text"]),
-        created_at: s(row["created_at"]),
-      });
-    }
-  }
+  const reactions: ReactionRow[] = (reactionResult?.rows ?? []).map((row) => ({
+    bubble_id: s(row["bubble_id"]),
+    user_id: s(row["user_id"]),
+    display_name: s(row["display_name"]),
+    kind: s(row["kind"]) === "agree" ? "agree" : "clever",
+  }));
+  const replyRows: ReplyRow[] = (replyResult?.rows ?? []).map((row) => ({
+    id: s(row["id"]),
+    bubble_id: s(row["bubble_id"]),
+    user_id: s(row["user_id"]),
+    display_name: s(row["display_name"]),
+    author_slug: row["author_slug"] === null ? null : s(row["author_slug"]),
+    content_text: s(row["content_text"]),
+    created_at: s(row["created_at"]),
+  }));
 
   const reactionsByBubble = new Map<string, ReactionRow[]>();
   for (const reaction of reactions) {

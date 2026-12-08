@@ -5,6 +5,7 @@
  * blockquote itself so edited or lying clients cannot bypass the public limit.
  */
 import { randomUUID } from "node:crypto";
+import sanitizeHtml from "sanitize-html";
 
 import {
   cacheTag,
@@ -39,7 +40,7 @@ function asEssay(row: Record<string, unknown>): ReadingEssayRow {
     book_id: String(row["book_id"] ?? ""),
     author_id: String(row["author_id"] ?? ""),
     title: String(row["title"] ?? ""),
-    content_html: String(row["content_html"] ?? ""),
+    content_html: sanitizeReadingEssayHtml(String(row["content_html"] ?? "")),
     content_doc_json: String(row["content_doc_json"] ?? "{}"),
     has_spoiler_warning: Number(row["has_spoiler_warning"] ?? 0) === 1 ? 1 : 0,
     max_spoiler_chapter_index:
@@ -51,13 +52,30 @@ function asEssay(row: Record<string, unknown>): ReadingEssayRow {
   };
 }
 
-/** Sum visible net words inside complete blockquote elements, excluding hidden subtrees. */
+export function sanitizeReadingEssayHtml(contentHtml: string): string {
+  return sanitizeHtml(contentHtml, {
+    allowedTags: [...sanitizeHtml.defaults.allowedTags, "ruby", "rt", "rp"],
+    allowedAttributes: { a: ["href", "title"], blockquote: ["cite", "data-chapter-index"] },
+    allowedSchemes: ["http", "https", "mailto"],
+    allowProtocolRelative: false,
+  });
+}
+
+/** Count each outermost quotation once, including text after nested quotations. */
 export function countQuotedBlockquoteWords(contentHtml: string): number {
   let total = 0;
-  for (const match of contentHtml.matchAll(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote\s*>/gi)) {
-    total += countNetWords(match[1] ?? "");
+  let depth = 0;
+  let start = 0;
+  for (const match of contentHtml.matchAll(
+    /<(\/?)blockquote(?=[\s>])(?:[^<>"']|"[^"]*"|'[^']*')*>/giu,
+  )) {
+    if (match[1] !== "/") {
+      if (depth++ === 0) start = match.index + match[0].length;
+    } else if (depth > 0 && --depth === 0) {
+      total += countNetWords(contentHtml.slice(start, match.index));
+    }
   }
-  return total;
+  return depth === 0 ? total : total + countNetWords(contentHtml.slice(start));
 }
 
 export async function upsertReadingEssay(
@@ -80,8 +98,9 @@ export async function upsertReadingEssay(
     return { ok: false, code: "author_invalid", status: 403 };
   }
 
+  const contentHtml = sanitizeReadingEssayHtml(input.contentHtml);
   const quotedWords = Math.max(
-    countQuotedBlockquoteWords(input.contentHtml),
+    countQuotedBlockquoteWords(contentHtml),
     input.quotedOriginalWordsCount,
   );
   if (input.visibility === "public" && quotedWords > READING_ESSAY_MAX_PUBLIC_QUOTE_WORDS) {
@@ -98,6 +117,10 @@ export async function upsertReadingEssay(
 
   const nowIso = now.toISOString();
   const result = await withWriteTransaction(client, async (tx) => {
+    const current = await findReadingBookBySlug(tx, input.bookSlug);
+    if (!current || current.id !== book.id || current.status === "taken_down") {
+      return { ok: false, code: "book_unavailable", status: 404 } as const;
+    }
     const existing = await tx.execute({
       sql: "SELECT id FROM reading_essays WHERE book_id = ? AND author_id = ? ORDER BY created_at DESC LIMIT 1",
       args: [book.id, authorId],
@@ -116,7 +139,7 @@ export async function upsertReadingEssay(
           book.id,
           authorId,
           input.title,
-          input.contentHtml,
+          contentHtml,
           input.contentDocJson,
           input.hasSpoilerWarning ? 1 : 0,
           chapter,
@@ -133,7 +156,7 @@ export async function upsertReadingEssay(
                WHERE book_id = ? AND author_id = ?`,
         args: [
           input.title,
-          input.contentHtml,
+          contentHtml,
           input.contentDocJson,
           input.hasSpoilerWarning ? 1 : 0,
           chapter,
@@ -159,9 +182,9 @@ export async function listPublicReadingEssays(
   const book: ReadingBookRow | null = await findReadingBookBySlug(client, bookSlug);
   if (!book || book.status === "taken_down") return [];
   const result = await client.execute({
-    sql: `SELECT * FROM reading_essays
-           WHERE book_id = ? AND visibility = 'public'
-           ORDER BY created_at DESC, id DESC`,
+    sql: `SELECT e.* FROM reading_essays e JOIN reading_books b ON b.id = e.book_id
+           WHERE e.book_id = ? AND e.visibility = 'public' AND b.status <> 'taken_down'
+           ORDER BY e.created_at DESC, e.id DESC`,
     args: [book.id],
   });
   const essays: PublicReadingEssayDto[] = [];

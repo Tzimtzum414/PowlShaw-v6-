@@ -1,6 +1,7 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { SessionActor } from "../auth/session";
 import { isAdminEngagedWithWork } from "../events/conflicts.ts";
+import { readingGateSql } from "../reading/permissions.ts";
 
 export { isAdminEngagedWithEvent, isAdminEngagedWithWork } from "../events/conflicts.ts";
 
@@ -102,44 +103,34 @@ export async function resolveBookMedia(
   client: LibsqlClient,
   input: { bookId: string; fileName: string; actor: SessionActor | null },
 ): Promise<MediaDecision> {
-  const bookResult = await client.execute({
-    sql: "SELECT * FROM reading_books WHERE id = ? AND status <> 'taken_down' LIMIT 1",
-    args: [input.bookId],
+  const result = await client.execute({
+    sql: `SELECT a.storage_key, a.file_name, a.mime_type, a.chapter_index,
+                 ${readingGateSql("COALESCE(a.chapter_index, enr.last_chapter_index)")} AS can_read
+            FROM reading_books b
+            LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?
+            LEFT JOIN media_assets a ON a.owner_type = 'reading_book' AND a.owner_id = b.id
+                  AND a.file_name = ? AND a.status = 'active'
+           WHERE b.id = ? AND b.status <> 'taken_down'
+           LIMIT 1`,
+    args: [input.actor?.id ?? null, input.fileName, input.bookId],
   });
-  const book = bookResult.rows[0];
-  if (!book) return DENY_NOT_FOUND;
-  if (!input.actor) return DENY_FORBIDDEN;
-
-  const accessMode = String(book["access_mode"]);
-  const enrollment = await client.execute({
-    sql: "SELECT * FROM reading_enrollments WHERE book_id = ? AND user_id = ? LIMIT 1",
-    args: [input.bookId, input.actor.id],
-  });
-  const row = enrollment.rows[0];
-  if (!row && accessMode !== "concluded_members_readonly") return DENY_FORBIDDEN;
-
-  const asset = await findAsset(client, "reading_book", input.bookId, input.fileName);
-  if (!asset) return DENY_NOT_FOUND;
-  const chapterIndex = asset.chapter_index === null ? null : Number(asset.chapter_index);
-  // 07 §4 R2 — only per-chapter illustrations are routable. A legacy whole-book
-  // package (chapter_index NULL) or a non-image asset never serves bytes.
+  const row = result.rows[0];
+  if (!row) return DENY_NOT_FOUND;
+  if (!input.actor || Number(row["can_read"]) !== 1) return DENY_FORBIDDEN;
+  // Only resolved, chapter-scoped illustrations can be signed (never a whole book).
+  const chapterIndex = Number(row["chapter_index"]);
   if (
-    chapterIndex === null ||
     !Number.isSafeInteger(chapterIndex) ||
     chapterIndex < 1 ||
-    !String(asset.mime_type).startsWith("image/")
+    !String(row["mime_type"]).startsWith("image/")
   ) {
     return DENY_NOT_FOUND;
   }
-
-  if (row) {
-    const lockEnabled = Number(row["spoiler_lock_enabled"]) === 1;
-    const lastChapter = Number(row["last_chapter_index"]);
-    if (lockEnabled && chapterIndex > lastChapter) {
-      return DENY_FORBIDDEN;
-    }
-  }
-  return allow(asset);
+  return {
+    allow: true,
+    storageKey: String(row["storage_key"]),
+    fileName: String(row["file_name"]),
+  };
 }
 
 /** 01 §4 — the private drawer is visible to its owner only. */

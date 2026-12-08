@@ -10,7 +10,8 @@ import { getDatabase } from "../../../../../server/db";
 import { PRIVATE_VARY } from "../../../../../server/http/private-response";
 import { loadReadingBookOverview } from "../../../../../server/reading/queries";
 
-export const OVERVIEW_CACHE_CONTROL = "public, s-maxage=60, stale-while-revalidate=300";
+// A cached overview must not outlive the live book status after a takedown.
+export const OVERVIEW_CACHE_CONTROL = "public, max-age=0, s-maxage=0, must-revalidate";
 
 export async function GET(
   _request: Request,

@@ -19,16 +19,21 @@ import type { LibsqlClient } from "../db/index.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
 
-export const READING_GATE_SQL = `(
-  b.status <> 'taken_down'
-  AND (
-    (enr.id IS NULL AND b.access_mode = 'concluded_members_readonly')
-    OR (
-      enr.id IS NOT NULL
-      AND (enr.spoiler_lock_enabled = 0 OR ch.chapter_index <= enr.last_chapter_index)
+/** Callers bind the viewer separately and supply only static SQL expressions. */
+export function readingGateSql(chapterIndexSql = "ch.chapter_index"): string {
+  return `(
+    b.status <> 'taken_down'
+    AND (
+      (enr.id IS NULL AND b.access_mode = 'concluded_members_readonly')
+      OR (
+        enr.id IS NOT NULL
+        AND (enr.spoiler_lock_enabled = 0 OR ${chapterIndexSql} <= enr.last_chapter_index)
+      )
     )
-  )
-)` as const;
+  )`;
+}
+
+export const READING_GATE_SQL = readingGateSql();
 
 export type ReadingDenial =
   "not_found" | "taken_down" | "login_required" | "not_enrolled" | "spoiler_locked" | "forbidden";
@@ -250,8 +255,12 @@ export async function loadChapterAccess(
     };
   }
   const result = await client.execute({
-    sql: "SELECT * FROM reading_chapters WHERE book_id = ? AND chapter_index = ? LIMIT 1",
-    args: [bookId, chapterIndex],
+    sql: `SELECT ch.* FROM reading_chapters ch
+            JOIN reading_books b ON b.id = ch.book_id
+            LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?
+           WHERE b.id = ? AND ch.chapter_index = ? AND ${READING_GATE_SQL}
+           LIMIT 1`,
+    args: [userId, bookId, chapterIndex],
   });
   const row = result.rows[0];
   if (!row) return { ok: false, reason: "not_found" };
@@ -267,6 +276,8 @@ export interface BubbleTarget {
     readonly id: string;
     readonly bookId: string;
     readonly chapterIndex: number;
+    readonly isEnrolled: boolean;
+    readonly enrollmentAuthorId: string | null;
   };
 }
 
@@ -309,7 +320,10 @@ export async function resolveBubbleTarget(
     if (workVisibility !== "published" && workVisibility !== "members_only") {
       return { ok: false, reason: "forbidden" };
     }
-    if (s(row["chapter_visibility"]) !== "published") return { ok: false, reason: "forbidden" };
+    const chapterVisibility = s(row["chapter_visibility"]);
+    if (chapterVisibility !== "published" && chapterVisibility !== "members_only") {
+      return { ok: false, reason: "forbidden" };
+    }
     return { ok: true, target: { targetType, targetId: s(row["id"]) } };
   }
 
@@ -333,7 +347,13 @@ export async function resolveBubbleTarget(
       targetType,
       targetId: s(row["id"]),
       book: { id: bookId, slug: s(row["book_slug"]), status: s(row["book_status"]) },
-      chapter: { id: s(row["id"]), bookId, chapterIndex },
+      chapter: {
+        id: s(row["id"]),
+        bookId,
+        chapterIndex,
+        isEnrolled: lookup.access.isEnrolled,
+        enrollmentAuthorId: lookup.access.enrollment?.author_id ?? null,
+      },
     },
   };
 }

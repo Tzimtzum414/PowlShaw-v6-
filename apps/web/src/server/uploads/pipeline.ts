@@ -229,10 +229,11 @@ const SRC_ATTR = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/iu;
 function rewriteImageSources(html: string, images: Map<string, StoredChapterImage>): string {
   return html.replace(IMG_TAG, (tag) => {
     const src = SRC_ATTR.exec(tag);
-    if (!src) return tag;
+    if (!src) return "";
     const raw = src[1] ?? src[2] ?? src[3] ?? "";
-    const stored = images.get(decodeHtmlEntities(raw)) ?? images.get(raw);
-    if (!stored) return tag;
+    const stored = images.get(decodeHtmlEntities(raw));
+    // Never emit an unprocessed relative illustration or unverified dimensions.
+    if (!stored) return "";
     let next = tag.replace(src[0], `src="${stored.url}"`);
     if (stored.width && stored.height) {
       next = next
@@ -253,12 +254,19 @@ async function storeChapterImages(
   assets: ReadingBookAsset[],
 ): Promise<Map<string, StoredChapterImage>> {
   const images = new Map<string, StoredChapterImage>();
+  const byHref = new Map<string, StoredChapterImage | null>();
   for (const image of chapter.images) {
+    const previous = byHref.get(image.href);
+    if (previous !== undefined) {
+      if (previous !== null) images.set(image.src, previous);
+      continue;
+    }
     let processed;
     try {
       processed = await processImage(image.bytes);
     } catch {
       // Vector/unsupported images are left out rather than failing the whole book.
+      byHref.set(image.href, null);
       continue;
     }
     const extension = EXTENSION_BY_MIME[processed.mime] ?? "bin";
@@ -277,90 +285,25 @@ async function storeChapterImages(
       chapterIndex: chapter.index,
       isBright: processed.isBright ? 1 : 0,
     });
-    images.set(image.src, {
+    const rendered = {
       url: `/api/private/media/books/${encodeURIComponent(bookId)}/${fileName}`,
       width: processed.width,
       height: processed.height,
-    });
+    };
+    byHref.set(image.href, rendered);
+    images.set(image.src, rendered);
   }
   return images;
 }
 
-/** 07 §4 R2 / D75 — split, sanitize and index a book; the original package is never persisted. */
-interface RetiredChapterBubble {
-  id: string;
-  quoteExact: string;
-  quotePrefix: string;
-  quoteSuffix: string;
-  paragraphIndex: number;
-}
-
-function compactForMatch(text: string): string {
-  return text.replace(/\s+/gu, "");
-}
-
-/**
- * D75 / 07 R1 — a re-split may retire a chapter. A bubble is moved only when
- * its quote anchors with confidence in exactly one new chapter; ambiguous or
- * unmatched bubbles stay on the retired chapter id (the historical fold)
- * instead of being force-migrated to an unrelated chapter.
- */
-function planChapterBubbleRebinds(
-  chapters: readonly EpubChapter[],
-  chapterIds: readonly string[],
-  bubbles: readonly RetiredChapterBubble[],
-): Map<string, string> {
-  const candidates = chapters
-    .map((chapter, position) => ({
-      id: chapterIds[position]!,
-      visibleText: extractVisibleText(chapter.html, "anchor"),
-    }))
-    .filter((candidate) => candidate.visibleText.trim().length > 0)
-    .map((candidate) => ({ ...candidate, compact: compactForMatch(candidate.visibleText) }));
-  const moves = new Map<string, string>();
-  for (const bubble of bubbles) {
-    const exact = bubble.quoteExact.trim();
-    if (!exact || bubble.paragraphIndex === CHAPTER_NOTE_PARAGRAPH_INDEX) continue;
-    const compactQuote = compactForMatch(exact);
-    if (!compactQuote) continue;
-    const matches = new Set<string>();
-    for (const candidate of candidates) {
-      if (!candidate.compact.includes(compactQuote)) continue;
-      const result = rebindTextAnchor(
-        [candidate.visibleText],
-        {
-          paragraphIndex: 0,
-          start: -1,
-          end: -1,
-          exact,
-          ...(bubble.quotePrefix ? { prefix: bubble.quotePrefix } : {}),
-          ...(bubble.quoteSuffix ? { suffix: bubble.quoteSuffix } : {}),
-        },
-        "bubble",
-      );
-      if (result.status === "exact" || result.status === "context" || result.status === "fuzzy") {
-        matches.add(candidate.id);
-      }
-    }
-    if (matches.size === 1) moves.set(bubble.id, [...matches][0]!);
-  }
-  return moves;
-}
-
-async function commitReadingBook(input: {
-  deps: ProcessDeps;
-  job: UploadJobRow;
-  fence: number;
-  staged: Uint8Array;
-  timestamp: string;
-}): Promise<ProcessOutcome> {
-  const { deps, job, fence, staged, timestamp } = input;
-  const bookId = job.targetEntityId;
-  if (!bookId) {
-    throw new UploadValidationError("missing_target", "reading_book upload requires a book id");
-  }
-  const book = await deps.client.execute({
-    sql: "SELECT id, status, copyright_basis FROM reading_books WHERE id = ?",
+async function loadImportableReadingBook(
+  client: Pick<ProcessDeps["client"], "execute">,
+  bookId: string,
+): Promise<{ unopened: boolean }> {
+  const book = await client.execute({
+    sql: `SELECT b.status, b.access_mode, b.copyright_basis,
+                 EXISTS (SELECT 1 FROM reading_enrollments e WHERE e.book_id = b.id) AS has_enrollment
+            FROM reading_books b WHERE b.id = ?`,
     args: [bookId],
   });
   const bookRow = book.rows[0];
@@ -385,58 +328,85 @@ async function commitReadingBook(input: {
       "reading book copyright_basis is not publishable",
     );
   }
+  return {
+    unopened:
+      bookRow.status === "recruiting" &&
+      bookRow.access_mode === "enrolled_only" &&
+      Number(bookRow.has_enrollment) === 0,
+  };
+}
 
-  // Capture the current chapter/media inventory *before* the split so a
-  // re-upload can reuse chapter ids (margin bubbles point at them by id) and
-  // can retire the storage objects of the superseded version.
-  const previousChapters = await deps.client.execute({
-    sql: "SELECT id, chapter_index FROM reading_chapters WHERE book_id = ? ORDER BY chapter_index",
-    args: [bookId],
+async function rebindUnopenedBookNotes(
+  tx: Pick<ProcessDeps["client"], "execute">,
+  bookId: string,
+  chapters: readonly EpubChapter[],
+  chapterIds: ReadonlyMap<number, string>,
+): Promise<void> {
+  const retired = await tx.execute({
+    sql: `SELECT mb.id, mb.quote_exact, mb.quote_prefix, mb.quote_suffix
+            FROM reading_chapters ch JOIN margin_bubbles mb
+              ON mb.target_type = 'book_chapter' AND mb.target_id = ch.id
+           WHERE ch.book_id = ? AND ch.chapter_index > ? AND mb.paragraph_index <> ?`,
+    args: [bookId, chapters.length, CHAPTER_NOTE_PARAGRAPH_INDEX],
   });
-  const previousAssets = await deps.client.execute({
-    sql: "SELECT storage_key FROM media_assets WHERE owner_type = 'reading_book' AND owner_id = ?",
-    args: [bookId],
-  });
-  // D75: bubbles on a retired chapter are re-anchored by quote below; capture
-  // them before the chapter rows disappear.
-  const previousBubbles = await deps.client.execute({
-    sql: `SELECT b.id, b.quote_exact, b.quote_prefix, b.quote_suffix, b.paragraph_index
-            FROM margin_bubbles b
-            JOIN reading_chapters c ON c.id = b.target_id
-           WHERE b.target_type = 'book_chapter' AND c.book_id = ?`,
-    args: [bookId],
-  });
+  if (retired.rows.length === 0) return;
 
-  const chapters = await splitEpub(staged);
-  const chapterIdByIndex = new Map<number, string>();
-  for (const row of previousChapters.rows) {
-    const index = Number(row.chapter_index);
-    if (Number.isInteger(index) && index >= 1) chapterIdByIndex.set(index, String(row.id));
+  const candidates = chapters.map((chapter) => {
+    const text = extractVisibleText(chapter.html, "anchor");
+    return { id: chapterIds.get(chapter.index), text, compact: text.replace(/\s+/gu, "") };
+  });
+  const moves: [string, string][] = [];
+  for (const row of retired.rows) {
+    const exact = String(row.quote_exact).trim();
+    const quote = exact.replace(/\s+/gu, "");
+    if (!quote) continue;
+    const matches = candidates.filter((chapter) => chapter.compact.includes(quote));
+    const match = matches[0];
+    if (matches.length !== 1 || !match?.id) continue;
+    const result = rebindTextAnchor([match.text], {
+      paragraphIndex: 0,
+      start: -1,
+      end: -1,
+      exact,
+      prefix: String(row.quote_prefix),
+      suffix: String(row.quote_suffix),
+    });
+    if (result.status === "exact" || result.status === "context") {
+      moves.push([String(row.id), match.id]);
+    }
   }
-  const chapterIds = chapters.map((chapter) => chapterIdByIndex.get(chapter.index) ?? randomUUID());
-  const previousStorageKeys = previousAssets.rows
-    .map((row) => String(row.storage_key))
-    .filter((key) => key.length > 0);
+  if (moves.length === 0) return;
+  await tx.execute({
+    sql: `UPDATE margin_bubbles AS mb SET target_id = json_extract(move.value, '$[1]')
+            FROM json_each(?) move
+           WHERE mb.id = json_extract(move.value, '$[0]') AND mb.target_type = 'book_chapter'`,
+    args: [JSON.stringify(moves)],
+  });
+}
 
+/** 07 §4 R2 / D75 — split and sanitize a book; its original package is never persisted. */
+async function commitReadingBook(input: {
+  deps: ProcessDeps;
+  job: UploadJobRow;
+  fence: number;
+  staged: Uint8Array;
+  timestamp: string;
+}): Promise<ProcessOutcome> {
+  const { deps, job, fence, staged, timestamp } = input;
+  const bookId = job.targetEntityId;
+  if (!bookId) {
+    throw new UploadValidationError("missing_target", "reading_book upload requires a book id");
+  }
+  await loadImportableReadingBook(deps.client, bookId);
+  const chapters = await splitEpub(staged);
   const written: string[] = [];
   const assets: ReadingBookAsset[] = [];
+  let previousStorageKeys: string[] = [];
   try {
     for (const chapter of chapters) {
       const images = await storeChapterImages(chapter, fence, bookId, deps, written, assets);
       chapter.html = rewriteImageSources(chapter.html, images);
     }
-
-    const bubbleRebinds = planChapterBubbleRebinds(
-      chapters,
-      chapterIds,
-      previousBubbles.rows.map((row) => ({
-        id: String(row.id),
-        quoteExact: String(row.quote_exact ?? ""),
-        quotePrefix: String(row.quote_prefix ?? ""),
-        quoteSuffix: String(row.quote_suffix ?? ""),
-        paragraphIndex: Number(row.paragraph_index ?? 0),
-      })),
-    );
 
     const first = assets[0];
     const resultJson = JSON.stringify({
@@ -464,10 +434,14 @@ async function commitReadingBook(input: {
         );
         return { status: "fenced_out", jobId: job.id };
       }
-      await tx.execute({
-        sql: "DELETE FROM reading_chapters WHERE book_id = ?",
+      // Storage writes may take time; use the status and inventory under the write lock.
+      const { unopened } = await loadImportableReadingBook(tx, bookId);
+      const previousAssets = await tx.execute({
+        sql: "SELECT storage_key FROM media_assets WHERE owner_type = 'reading_book' AND owner_id = ?",
         args: [bookId],
       });
+      previousStorageKeys = previousAssets.rows.map((row) => String(row.storage_key));
+
       // Retire every previous asset row, including legacy whole-package
       // originals that carried no chapter index.
       await tx.execute({
@@ -496,14 +470,18 @@ async function commitReadingBook(input: {
           ],
         });
       }
-      for (let position = 0; position < chapters.length; position += 1) {
-        const chapter = chapters[position]!;
-        await tx.execute({
+      const chapterIds = new Map<number, string>();
+      for (const chapter of chapters) {
+        const saved = await tx.execute({
           sql: `INSERT INTO reading_chapters
                   (id, book_id, chapter_index, title, sanitized_html, word_count)
-                VALUES (?, ?, ?, ?, ?, ?)`,
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(book_id, chapter_index) DO UPDATE SET
+                  title = excluded.title, sanitized_html = excluded.sanitized_html,
+                  word_count = excluded.word_count
+                 RETURNING id`,
           args: [
-            chapterIds[position]!,
+            randomUUID(),
             bookId,
             chapter.index,
             chapter.title,
@@ -511,19 +489,39 @@ async function commitReadingBook(input: {
             epubWordCount(chapter.html),
           ],
         });
+        const id = saved.rows[0]?.id;
+        if (typeof id !== "string") throw new Error("Reading chapter upsert returned no id");
+        chapterIds.set(chapter.index, id);
       }
-      // D75: bubbles are keyed by chapter id. Chapters that survived the
-      // re-split keep their id; only a quote that anchors unambiguously in a
-      // single new chapter is moved. Everything else deliberately stays on the
-      // retired id so the reader's note is preserved in the historical fold.
-      for (const [bubbleId, targetId] of bubbleRebinds) {
+
+      // Only a still-closed recruiting book with no enrollments has no reader
+      // frontier to preserve when reattaching a legacy exact quote.
+      if (unopened) await rebindUnopenedBookNotes(tx, bookId, chapters, chapterIds);
+
+      const retiredSearchRows = `SELECT sd.rowid FROM search_documents sd
+        JOIN reading_chapters ch ON ch.id = sd.entity_id
+        WHERE sd.doc_type = 'book_chapter' AND ch.book_id = ? AND ch.chapter_index > ?`;
+      for (const table of ["search_documents_fts", "search_documents"]) {
         await tx.execute({
-          sql: `UPDATE margin_bubbles
-                   SET target_id = ?, updated_at = ?
-                 WHERE id = ? AND target_type = 'book_chapter'`,
-          args: [targetId, timestamp, bubbleId],
+          sql: `DELETE FROM ${table} WHERE rowid IN (${retiredSearchRows})`,
+          args: [bookId, chapters.length],
         });
       }
+
+      // Keep chapter notes and valid historical anchors at their original index.
+      // In a never-opened book, a detached legacy excerpt without a usable span
+      // still keeps its note row, but does not create an empty chapter entry.
+      await tx.execute({
+        sql: `DELETE FROM reading_chapters WHERE book_id = ? AND chapter_index > ?
+               AND NOT EXISTS (SELECT 1 FROM margin_bubbles m
+                  WHERE m.target_type = 'book_chapter' AND m.target_id = reading_chapters.id
+                    AND (? = 0 OR m.paragraph_index = ? OR m.char_offset_end > m.char_offset_start))`,
+        args: [bookId, chapters.length, unopened ? 1 : 0, CHAPTER_NOTE_PARAGRAPH_INDEX],
+      });
+      await tx.execute({
+        sql: "UPDATE reading_chapters SET sanitized_html = '', word_count = 0 WHERE book_id = ? AND chapter_index > ?",
+        args: [bookId, chapters.length],
+      });
       await tx.execute({
         sql: "UPDATE reading_books SET total_chapters = ? WHERE id = ?",
         args: [chapters.length, bookId],

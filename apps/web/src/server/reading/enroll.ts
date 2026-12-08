@@ -19,13 +19,7 @@ import {
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
-import {
-  findEnrollment,
-  findReadingBookBySlug,
-  mergeCompletedIndices,
-  parseCompletedIndices,
-  serializeCompletedIndices,
-} from "./permissions.ts";
+import { findEnrollment, findReadingBookBySlug, parseCompletedIndices } from "./permissions.ts";
 
 type Reader = Pick<LibsqlClient, "execute">;
 
@@ -185,62 +179,71 @@ export async function syncReadingProgress(
   const actor = await loadActiveActor(client, actorId);
   if (!actor) return failure("unauthorized", 401);
 
-  const book = await findReadingBookBySlug(client, input.bookSlug);
-  if (!book || book.status === "taken_down") return failure("not_found", 404);
-  if (book.total_chapters > 0 && input.lastChapterIndex > book.total_chapters) {
-    return failure("invalid_input", 400);
-  }
-
-  const timestamp = now.toISOString();
-  return withWriteTransaction(client, async (tx) => {
-    const enrollment = await findEnrollment(tx, book.id, actorId);
-    if (!enrollment) return failure("not_enrolled", 403);
-
-    const nextLastChapter = Math.max(enrollment.last_chapter_index, input.lastChapterIndex);
-    const merged = mergeCompletedIndices(
-      parseCompletedIndices(enrollment.completed_chapters_json),
-      input.completedChapterIndices,
-      book.total_chapters,
-    );
-    // A stale beacon from an earlier chapter must not rewind the scroll position
-    // of the frontier chapter; a beacon at or past the frontier may move it
-    // forward or backwards (the reader scrolled up).
-    const nextScroll =
-      input.lastChapterIndex >= enrollment.last_chapter_index
-        ? Math.max(0, input.lastScrollParagraph)
-        : enrollment.last_scroll_paragraph;
-    const nextSpoilerLock =
-      input.spoilerLockEnabled === undefined
-        ? enrollment.spoiler_lock_enabled
-        : input.spoilerLockEnabled
-          ? 1
-          : 0;
-
-    await tx.execute({
-      sql: `UPDATE reading_enrollments
-               SET last_chapter_index = ?, last_scroll_paragraph = ?,
-                   completed_chapters_json = ?, spoiler_lock_enabled = ?, updated_at = ?
-             WHERE id = ? AND user_id = ?`,
-      args: [
-        nextLastChapter,
-        nextScroll,
-        serializeCompletedIndices(merged),
-        nextSpoilerLock,
-        timestamp,
-        enrollment.id,
-        actorId,
-      ],
-    });
-    await mergePendingTagsInTransaction(tx, [cacheTag.reading(book.slug)], now);
-    return {
-      ok: true,
-      lastChapterIndex: nextLastChapter,
-      lastScrollParagraph: nextScroll,
-      completedChapterIndices: merged,
-      spoilerLockEnabled: nextSpoilerLock === 1,
-      updatedAt: timestamp,
-    };
+  const recordedAt = Date.parse(input.clientRecordedAt ?? "");
+  const timestamp = Number.isFinite(recordedAt)
+    ? new Date(Math.min(recordedAt, now.getTime())).toISOString()
+    : now.toISOString();
+  // Merge at the write point instead of holding a connection across awaits.
+  // A newer cursor may scroll up. Earlier chapters add completions without
+  // advancing the cursor clock unless the message carries a lock preference.
+  const result = await client.execute({
+    sql: `WITH incoming(chapter, paragraph, completed, spoiler_lock, recorded_at) AS (VALUES (?, ?, ?, ?, ?))
+          UPDATE reading_enrollments AS enr
+             SET last_chapter_index = MAX(enr.last_chapter_index, incoming.chapter),
+                 last_scroll_paragraph = CASE WHEN incoming.chapter > enr.last_chapter_index
+                   OR (incoming.chapter = enr.last_chapter_index AND incoming.recorded_at >= enr.updated_at)
+                   THEN incoming.paragraph ELSE enr.last_scroll_paragraph END,
+                 completed_chapters_json = (
+                   SELECT json_group_array(chapter) FROM (
+                     SELECT value AS chapter FROM json_each(
+                       CASE WHEN json_valid(enr.completed_chapters_json) THEN
+                         CASE WHEN json_type(enr.completed_chapters_json) = 'array'
+                           THEN enr.completed_chapters_json ELSE '[]' END
+                       ELSE '[]' END
+                     ) WHERE type = 'integer'
+                     UNION
+                     SELECT value AS chapter FROM json_each(incoming.completed) WHERE type = 'integer'
+                     ORDER BY chapter
+                   ) WHERE chapter >= 1 AND (b.total_chapters <= 0 OR chapter <= b.total_chapters)
+                 ),
+                 spoiler_lock_enabled = CASE WHEN incoming.recorded_at >= enr.updated_at
+                   THEN COALESCE(incoming.spoiler_lock, enr.spoiler_lock_enabled)
+                   ELSE enr.spoiler_lock_enabled END,
+                 updated_at = CASE WHEN incoming.chapter >= enr.last_chapter_index
+                   OR incoming.spoiler_lock IS NOT NULL THEN MAX(enr.updated_at, incoming.recorded_at)
+                   ELSE enr.updated_at END
+            FROM reading_books b, incoming
+           WHERE enr.book_id = b.id AND b.slug = ? AND b.status <> 'taken_down' AND enr.user_id = ?
+             AND (b.total_chapters <= 0 OR incoming.chapter <= b.total_chapters)
+          RETURNING last_chapter_index, last_scroll_paragraph, completed_chapters_json,
+                    spoiler_lock_enabled, updated_at`,
+    args: [
+      input.lastChapterIndex,
+      Math.max(0, input.lastScrollParagraph),
+      JSON.stringify(input.completedChapterIndices),
+      input.spoilerLockEnabled === undefined ? null : Number(input.spoilerLockEnabled),
+      timestamp,
+      input.bookSlug,
+      actorId,
+    ],
   });
+  const row = result.rows[0];
+  if (!row) {
+    const book = await findReadingBookBySlug(client, input.bookSlug);
+    if (!book || book.status === "taken_down") return failure("not_found", 404);
+    if (book.total_chapters > 0 && input.lastChapterIndex > book.total_chapters) {
+      return failure("invalid_input", 400);
+    }
+    return failure("not_enrolled", 403);
+  }
+  return {
+    ok: true,
+    lastChapterIndex: n(row["last_chapter_index"]),
+    lastScrollParagraph: n(row["last_scroll_paragraph"]),
+    completedChapterIndices: parseCompletedIndices(s(row["completed_chapters_json"])),
+    spoilerLockEnabled: n(row["spoiler_lock_enabled"]) === 1,
+    updatedAt: s(row["updated_at"]),
+  };
 }
 
 /**
