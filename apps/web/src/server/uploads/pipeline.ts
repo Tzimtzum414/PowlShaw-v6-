@@ -8,6 +8,7 @@ import {
   splitEpub,
   type EpubChapter,
 } from "../../lib/server/epub-splitter";
+import { rebuildBookChapterSearchDocument } from "../search/documents";
 import type { StorageProvider } from "../storage/types";
 import { randomMediaFileName } from "../storage/types";
 import { processImage } from "./image";
@@ -522,6 +523,15 @@ async function commitReadingBook(input: {
         sql: "UPDATE reading_chapters SET sanitized_html = '', word_count = 0 WHERE book_id = ? AND chapter_index > ?",
         args: [bookId, chapters.length],
       });
+      // 09 §"maintain the derived index synchronously": EPUB import rewrites
+      // chapter bodies in place, so rebuild their search documents before the
+      // transaction commits. Retired chapters were already dropped above.
+      // `Transaction` and the search-writer interface differ only in readonly
+      // parameter typing; both execute the same statements on the same handle.
+      const searchWriter = tx as unknown as Parameters<typeof rebuildBookChapterSearchDocument>[0];
+      for (const chapterId of chapterIds.values()) {
+        await rebuildBookChapterSearchDocument(searchWriter, chapterId, timestamp);
+      }
       await tx.execute({
         sql: "UPDATE reading_books SET total_chapters = ? WHERE id = ?",
         args: [chapters.length, bookId],

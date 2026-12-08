@@ -374,6 +374,45 @@ describe("P5.1 reading book re-upload identity", () => {
     expect(await storage.getObject("media", oldKey)).toBeNull();
   });
 
+  it("writes canonical members-only book_chapter search documents on import", async () => {
+    const bookId = await seedReadingBook(handle.client, {
+      id: "rb-p5-search",
+      slug: "p5-search",
+      uploadedById: ADMIN_ID,
+      status: "active",
+    });
+    const first = await upload(bookId, twoChapterEpub());
+    expect(first.status).toBe("committed");
+
+    const chapters = await handle.client.execute({
+      sql: "SELECT id, chapter_index, title FROM reading_chapters WHERE book_id = ? ORDER BY chapter_index",
+      args: [bookId],
+    });
+    const docs = await handle.client.execute({
+      sql: `SELECT sd.entity_id, sd.visibility_scope, sd.plain_excerpt_text
+              FROM search_documents sd
+              JOIN reading_chapters c ON c.id = sd.entity_id
+             WHERE sd.doc_type = 'book_chapter' AND c.book_id = ?
+             ORDER BY c.chapter_index`,
+      args: [bookId],
+    });
+    expect(docs.rows.length).toBe(2);
+    for (const [index, row] of docs.rows.entries()) {
+      expect(String(row["entity_id"])).toBe(String(chapters.rows[index]?.["id"]));
+      expect(row["visibility_scope"]).toBe("members_only");
+      expect(String(row["plain_excerpt_text"]).length).toBeGreaterThan(0);
+    }
+    const second = await upload(bookId, twoChapterEpub());
+    expect(second.status).toBe("committed");
+    const afterSecond = await handle.client.execute({
+      sql: `SELECT COUNT(*) AS count FROM search_documents sd
+              JOIN reading_chapters c ON c.id = sd.entity_id
+             WHERE sd.doc_type = 'book_chapter' AND c.book_id = ?`,
+      args: [bookId],
+    });
+    expect(Number(afterSecond.rows[0]?.["count"])).toBe(2);
+  });
+
   it("rejects a taken-down book and leaves chapters and media untouched", async () => {
     const bookId = await seedReadingBook(handle.client, {
       id: "rb-p5-taken-down",

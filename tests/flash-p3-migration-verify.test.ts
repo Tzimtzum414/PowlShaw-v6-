@@ -448,4 +448,84 @@ describe("verify-migration historical gates", () => {
     const result = await verify(context);
     expect(check(result, "high_risk_pii_zero").ok).toBe(false);
   });
+
+  it("flags an imported review whose search document is missing", async () => {
+    const context = await setup();
+    await context.client.execute({
+      sql: `DELETE FROM search_documents_fts
+             WHERE rowid IN (SELECT rowid FROM search_documents WHERE doc_type = 'review')`,
+    });
+    await context.client.execute({
+      sql: "DELETE FROM search_documents WHERE doc_type = 'review'",
+    });
+
+    const result = await verify(context);
+    const search = check(result, "search_index_complete");
+    expect(search.ok).toBe(false);
+    expect(search.detail).toContain("missing_review_docs=1");
+  });
+
+  it("rejects a review document whose excerpt drifted from the canonical body", async () => {
+    const context = await setup();
+    await context.client.execute({
+      sql: "UPDATE search_documents SET plain_excerpt_text = '漂移摘要' WHERE doc_type = 'review'",
+    });
+
+    const result = await verify(context);
+    const projection = check(result, "search_projection_canonical");
+    expect(projection.ok).toBe(false);
+    expect(projection.detail).toContain("excerpt");
+  });
+
+  it("rejects a residual review document after the review is soft-deleted", async () => {
+    const context = await setup();
+    await context.client.execute({
+      sql: "UPDATE reviews SET deleted_at = ? WHERE id = ?",
+      args: [P2_NOW, ID.review],
+    });
+
+    const result = await verify(context);
+    const projection = check(result, "search_projection_canonical");
+    expect(projection.ok).toBe(false);
+    expect(projection.detail).toContain("residual");
+  });
+
+  it("rejects sealed work and review documents that still expose the real title or body", async () => {
+    const context = await setup();
+    await context.client.execute({
+      sql: "UPDATE works SET visibility = 'submitted_sealed' WHERE id = ?",
+      args: [ID.work],
+    });
+
+    const result = await verify(context);
+    const projection = check(result, "search_projection_canonical");
+    expect(projection.ok).toBe(false);
+    expect(projection.detail.match(/title_encoding/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(projection.detail.match(/body_encoding/g)?.length ?? 0).toBeGreaterThanOrEqual(1);
+  });
+
+  it("flags a sealed work with a stage alias but no canonical document", async () => {
+    const context = await setup();
+    await context.client.execute({
+      sql: "UPDATE works SET visibility = 'submitted_sealed' WHERE id = ?",
+      args: [ID.work],
+    });
+    await context.client.execute({
+      sql: "UPDATE work_authors SET stage_alias_code = '青梧', is_revealed = 0 WHERE work_id = ?",
+      args: [ID.work],
+    });
+    await context.client.execute({
+      sql: "DELETE FROM search_documents_fts WHERE rowid IN (SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ?)",
+      args: [ID.work],
+    });
+    await context.client.execute({
+      sql: "DELETE FROM search_documents WHERE doc_type = 'work' AND entity_id = ?",
+      args: [ID.work],
+    });
+
+    const result = await verify(context);
+    const search = check(result, "search_index_complete");
+    expect(search.ok).toBe(false);
+    expect(search.detail).toContain("missing_sealed_docs=1");
+  });
 });

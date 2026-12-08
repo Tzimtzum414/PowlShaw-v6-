@@ -7,11 +7,13 @@
  * review event into talk: the reveal stays a human decision.
  */
 import { cacheTag, type CacheTag } from "@powlshaw/contracts";
-import { extractVisibleText } from "../reviews/queries.ts";
 
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
-import { buildSegmentedColumns } from "../../lib/server/search-segmenter.ts";
+import {
+  rebuildWorkChapterSearchDocument,
+  rebuildWorkSearchDocument,
+} from "../search/documents.ts";
 import type { LibsqlClient } from "../db/index.ts";
 import { releaseEventSealsInTransaction } from "./reveal.ts";
 import { eventDeadlineReached } from "./visibility.ts";
@@ -42,95 +44,9 @@ function numberValue(value: unknown): number {
   return typeof value === "number" ? value : Number(value ?? 0);
 }
 
-function excerpt(text: string): string {
-  return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 120).join("");
-}
-
 interface ReindexWorkRow {
   readonly id: string;
   readonly slug: string;
-  readonly title: string;
-  readonly subtitle_hook: string;
-  readonly content_html: string;
-  readonly visibility: string;
-}
-
-async function rebuildSearchDocument(
-  tx: Pick<LibsqlClient, "execute">,
-  work: ReindexWorkRow,
-  nowIso: string,
-): Promise<void> {
-  const readable = work.visibility === "published" || work.visibility === "members_only";
-  const existing = await tx.execute({
-    sql: `SELECT rowid FROM search_documents
-           WHERE doc_type = 'work' AND entity_id = ? LIMIT 1`,
-    args: [work.id],
-  });
-  const existingRowid = numberValue(existing.rows[0]?.["rowid"]);
-
-  if (!readable) {
-    if (existingRowid > 0) {
-      await tx.execute({
-        sql: "DELETE FROM search_documents_fts WHERE rowid = ?",
-        args: [existingRowid],
-      });
-      await tx.execute({
-        sql: "DELETE FROM search_documents WHERE rowid = ?",
-        args: [existingRowid],
-      });
-    }
-    await tx.execute({
-      sql: "UPDATE works SET needs_search_reindex = 0 WHERE id = ?",
-      args: [work.id],
-    });
-    return;
-  }
-
-  const bodyPlain = extractVisibleText(work.content_html, "count");
-  const titleText = `${work.title} ${work.subtitle_hook}`.trim();
-  const title = buildSegmentedColumns(titleText);
-  const body = buildSegmentedColumns(bodyPlain);
-  const visibilityScope = work.visibility === "published" ? "public" : "members_only";
-
-  let rowid = existingRowid;
-  if (rowid === 0) {
-    await tx.execute({
-      sql: `INSERT INTO search_documents
-              (doc_type, entity_id, related_work_id, visibility_scope, is_spoiler_zone,
-               plain_excerpt_text, updated_at)
-            VALUES ('work', ?, NULL, ?, 0, ?, ?)`,
-      args: [work.id, visibilityScope, excerpt(bodyPlain), nowIso],
-    });
-    const inserted = await tx.execute({
-      sql: `SELECT rowid FROM search_documents
-             WHERE doc_type = 'work' AND entity_id = ? LIMIT 1`,
-      args: [work.id],
-    });
-    rowid = numberValue(inserted.rows[0]?.["rowid"]);
-    if (rowid === 0) return;
-  } else {
-    await tx.execute({
-      sql: `UPDATE search_documents
-               SET visibility_scope = ?, plain_excerpt_text = ?, updated_at = ?
-             WHERE rowid = ?`,
-      args: [visibilityScope, excerpt(bodyPlain), nowIso, rowid],
-    });
-  }
-
-  await tx.execute({
-    sql: "DELETE FROM search_documents_fts WHERE rowid = ?",
-    args: [rowid],
-  });
-  await tx.execute({
-    sql: `INSERT INTO search_documents_fts
-            (rowid, title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens)
-          VALUES (?, ?, ?, ?, ?)`,
-    args: [rowid, title.segTokens, title.bigramTokens, body.segTokens, body.bigramTokens],
-  });
-  await tx.execute({
-    sql: "UPDATE works SET needs_search_reindex = 0 WHERE id = ?",
-    args: [work.id],
-  });
 }
 
 /**
@@ -144,7 +60,7 @@ export async function reindexPendingWorksInTransaction(
   limit: number,
 ): Promise<{ reindexedWorks: number; cacheTags: string[] }> {
   const stale = await tx.execute({
-    sql: `SELECT w.id, w.slug, w.title, w.subtitle_hook, w.content_html, w.visibility
+    sql: `SELECT w.id, w.slug
             FROM works w
            WHERE w.needs_search_reindex = 1
            ORDER BY w.content_updated_at ASC
@@ -155,7 +71,21 @@ export async function reindexPendingWorksInTransaction(
   let reindexedWorks = 0;
   for (const raw of stale.rows) {
     const work = raw as unknown as ReindexWorkRow;
-    await rebuildSearchDocument(tx, work, nowIso);
+    await rebuildWorkSearchDocument(tx, work.id, nowIso);
+    // Chapters follow their parent: the same stale bit rebuilds (or deletes) each
+    // chapter document so a reveal/narrow/withdraw never leaves a chapter title or
+    // body behind that the work row no longer allows.
+    const chapters = await tx.execute({
+      sql: "SELECT id FROM work_chapters WHERE work_id = ?",
+      args: [work.id],
+    });
+    for (const chapter of chapters.rows) {
+      await rebuildWorkChapterSearchDocument(tx, String(chapter["id"]), nowIso);
+    }
+    await tx.execute({
+      sql: "UPDATE works SET needs_search_reindex = 0 WHERE id = ?",
+      args: [work.id],
+    });
     reindexedWorks += 1;
     cacheTags.push(
       cacheTag.work(work.slug),

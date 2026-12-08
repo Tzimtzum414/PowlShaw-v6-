@@ -13,8 +13,35 @@
 import { CACHE_TAGS, type CacheTag } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
+import { rebuildReviewSearchDocument } from "../search/documents.ts";
 
 type Executor = Pick<LibsqlClient, "execute">;
+
+/**
+ * Spec 01 §R7 — a sealed review document carries only the shared stage alias, so
+ * the same transaction that flips the work to `published` must rebuild each of its
+ * review documents with the real title. Chapters and the work doc converge through
+ * `needs_search_reindex` + the cron drain; review titles would otherwise stay
+ * alias-only forever because the work reindex does not touch `review` docs.
+ */
+async function rebuildWorkReviewDocuments(
+  tx: Executor,
+  workIds: readonly string[],
+  nowIso: string,
+): Promise<void> {
+  if (workIds.length === 0) return;
+  const placeholders = workIds.map(() => "?").join(", ");
+  const reviews = await tx.execute({
+    sql: `SELECT r.id
+            FROM reviews r
+            JOIN event_submissions es ON es.id = r.submission_id
+           WHERE es.work_id IN (${placeholders}) AND r.deleted_at IS NULL`,
+    args: [...workIds],
+  });
+  for (const row of reviews.rows) {
+    await rebuildReviewSearchDocument(tx, String(row["id"]), nowIso);
+  }
+}
 
 /** Caller checks the writing cutoff; releasing a seal never reveals credits. */
 export async function releaseEventSealsInTransaction(
@@ -29,9 +56,16 @@ export async function releaseEventSealsInTransaction(
            WHERE visibility = 'submitted_sealed'
              AND id IN (SELECT work_id FROM event_submissions
                          WHERE event_id = ? AND advancement_status <> 'withdrawn')
-           RETURNING slug`,
+           RETURNING id, slug`,
     args: [nowIso, eventId],
   });
+  if (released.rows.length > 0) {
+    await rebuildWorkReviewDocuments(
+      tx,
+      released.rows.map((row) => String(row["id"])),
+      nowIso,
+    );
+  }
   return released.rows.map((row) => String(row["slug"]));
 }
 
@@ -64,6 +98,7 @@ async function revealPublishedScope(
   workScope: typeof ONE_PUBLIC_WORK | typeof PUBLIC_EVENT_WORKS,
   scopeRef: string,
   eventId: string | null,
+  nowIso: string = new Date().toISOString(),
 ): Promise<{
   revealedWorks: number;
   creditsRevealed: number;
@@ -71,12 +106,17 @@ async function revealPublishedScope(
   cacheTags: CacheTag[];
 }> {
   const works = await tx.execute({
-    sql: `UPDATE works SET needs_search_reindex = 1 WHERE id IN (${workScope}) RETURNING slug`,
+    sql: `UPDATE works SET needs_search_reindex = 1 WHERE id IN (${workScope}) RETURNING id, slug`,
     args: [scopeRef],
   });
   if (works.rows.length === 0) {
     return { revealedWorks: 0, creditsRevealed: 0, askboxItemsPublished: 0, cacheTags: [] };
   }
+  await rebuildWorkReviewDocuments(
+    tx,
+    works.rows.map((row) => String(row["id"])),
+    nowIso,
+  );
 
   const credits = await tx.execute({
     sql: `UPDATE work_authors SET is_revealed = 1

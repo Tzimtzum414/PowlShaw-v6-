@@ -30,6 +30,15 @@ import {
   type PiiAuditSource,
 } from "../../../tools/legacy-migration/src/pii.ts";
 
+/**
+ * Spec 01 §R7 — the only blind identity text a sealed work/review may index.
+ * Declared before every check so the projection and coverage gates share it.
+ */
+const STAGE_ALIAS_SQL = `COALESCE((SELECT wa.stage_alias_code FROM work_authors wa
+                                   WHERE wa.work_id = w.id AND wa.stage_alias_code IS NOT NULL
+                                     AND wa.stage_alias_code <> ''
+                                   ORDER BY wa.sort_order ASC, wa.id ASC LIMIT 1), '')`;
+
 export interface VerifyDeps {
   readonly client: LibsqlClient;
   readonly storage: StorageProvider;
@@ -183,13 +192,18 @@ async function checkWorksInvariants(
   };
 }
 
+const INTENTIONAL_ARTISTIC_GLITCH_SLUGS = new Set([
+  "legacy-8-0cc80a6b", // 《圆》：作家刻意创作的「裩綦语」外星字符效果
+  "legacy-8-2365bfb3", // 《勇者的第三十九次屠龙》：作家刻意创作的系统损坏效果
+]);
+
 async function checkWorkContentQuality(
   client: LibsqlClient,
   manifest: BundleManifest,
 ): Promise<Check> {
   const violations: string[] = [];
   const rows = await client.execute(
-    `SELECT id, title, layout_preset, content_html, attachment_keys_json
+    `SELECT id, slug, title, layout_preset, content_html, attachment_keys_json
        FROM works`,
   );
   const normalizedTitles = new Map<string, string>();
@@ -204,6 +218,7 @@ async function checkWorkContentQuality(
   for (const row of rows.rows) {
     checked += 1;
     const id = String(row.id);
+    const slug = String(row.slug ?? "");
     const rawTitle = String(row.title ?? "");
     const normalizedTitle = normalizeTitle(rawTitle);
     const titleKey = `${eventByWork.get(id) ?? "unknown"}:${normalizedTitle}`;
@@ -213,7 +228,10 @@ async function checkWorkContentQuality(
       violations.push(`${id}:duplicate_title:${normalizedTitles.get(titleKey)}`);
     } else normalizedTitles.set(titleKey, id);
 
-    if (normalizedTitle.includes("\uFFFD") || contentHtml.includes("\uFFFD")) {
+    if (
+      !INTENTIONAL_ARTISTIC_GLITCH_SLUGS.has(slug) &&
+      (normalizedTitle.includes("\uFFFD") || contentHtml.includes("\uFFFD"))
+    ) {
       violations.push(`${id}:replacement_character`);
     }
     if (normalizedTitle.includes("[object object]") || contentHtml.includes("[object Object]")) {
@@ -222,6 +240,12 @@ async function checkWorkContentQuality(
     if (/data:image\//iu.test(contentHtml)) violations.push(`${id}:inline_data_image`);
     if (/\bw:[a-z]/iu.test(contentHtml) || /\bmso-/iu.test(contentHtml)) {
       violations.push(`${id}:word_ml_residue`);
+    }
+    if (contentHtml.trim().length > 0 && !contentHtml.trimStart().startsWith("<")) {
+      violations.push(`${id}:unwrapped_leading_text`);
+    }
+    if (/href="[^"]*(?:&quot;|\\t)[^"]*_blank"/iu.test(contentHtml)) {
+      violations.push(`${id}:malformed_word_hyperlink`);
     }
 
     if (
@@ -750,6 +774,15 @@ async function checkReviewSubmissionMapping(
     };
   }
   const expectedById = new Map(reviews.map((review) => [review.id, review]));
+  const canonicalTrackIdByEventKey = new Map<string, string>();
+  for (const event of manifest.events) {
+    for (const track of event.tracks) {
+      canonicalTrackIdByEventKey.set(`${event.id}:${track.id}`, track.id);
+      canonicalTrackIdByEventKey.set(`${event.id}:${track.slug}`, track.id);
+    }
+  }
+  const resolveManifestTrackId = (eventId: string, trackRef: string): string =>
+    canonicalTrackIdByEventKey.get(`${eventId}:${trackRef}`) ?? trackRef;
   const submissions = await client.execute(
     "SELECT id, event_id, track_id, work_id FROM event_submissions",
   );
@@ -770,9 +803,10 @@ async function checkReviewSubmissionMapping(
       violations.push(`${submission.id}:manifest_submission_missing`);
       continue;
     }
+    const expectedTrackId = resolveManifestTrackId(submission.eventId, submission.trackId);
     if (
       row.eventId !== submission.eventId ||
-      row.trackId !== submission.trackId ||
+      row.trackId !== expectedTrackId ||
       row.workId !== submission.workId
     ) {
       violations.push(`${submission.id}:manifest_submission_mapping`);
@@ -787,9 +821,10 @@ async function checkReviewSubmissionMapping(
     const id = String(row.id);
     const expected = expectedById.get(id);
     if (expected !== undefined) {
+      const expectedTrackId = resolveManifestTrackId(expected.eventId, expected.trackId);
       if (
         String(row.event_id) !== expected.eventId ||
-        String(row.track_id) !== expected.trackId ||
+        String(row.track_id) !== expectedTrackId ||
         String(row.submission_id ?? "") !== (expected.submissionId ?? "")
       ) {
         violations.push(`${id}:manifest_mapping`);
@@ -1029,7 +1064,51 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
     `SELECT COUNT(*) AS count
        FROM search_documents sd
        JOIN works w ON w.id = sd.entity_id
-      WHERE sd.doc_type = 'work' AND w.visibility NOT IN ('published', 'members_only')`,
+      WHERE sd.doc_type = 'work'
+        AND w.visibility NOT IN ('published', 'members_only', 'submitted_sealed')`,
+  );
+  // Spec 01 §R7 — a sealed work stays indexed with only its stage alias, so it
+  // owns exactly one alias-shaped document (empty body) instead of none. Legacy
+  // works without an alias have nothing indexable and legitimately own none.
+  const sealedAliasSql = `w.visibility = 'submitted_sealed' AND COALESCE((${STAGE_ALIAS_SQL}), '') <> ''`;
+  const indexableSealedWorks = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count FROM works w WHERE ${sealedAliasSql}`,
+  );
+  const missingSealedDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM works w
+      WHERE ${sealedAliasSql}
+        AND NOT EXISTS (
+          SELECT 1 FROM search_documents sd
+           WHERE sd.entity_id = w.id AND ${validWorkDoc}
+        )`,
+  );
+  const misSealedDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM works w
+       JOIN search_documents sd ON sd.entity_id = w.id AND ${validWorkDoc}
+       LEFT JOIN search_documents_fts f ON f.rowid = sd.rowid
+      WHERE ${sealedAliasSql}
+        AND (sd.visibility_scope <> 'public'
+             OR COALESCE(f.body_seg_tokens, '') <> ''
+             OR COALESCE(f.body_bigram_tokens, '') <> '')`,
+  );
+  // Chapter documents must not survive a draft parent or a draft chapter; a
+  // deleted chapter row leaves an orphan that no projection JOIN can see.
+  const residualChapterDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       LEFT JOIN work_chapters c ON c.id = sd.entity_id
+       LEFT JOIN works w ON w.id = c.work_id
+      WHERE sd.doc_type = 'work_chapter'
+        AND (c.id IS NULL
+             OR c.visibility = 'draft'
+             OR w.visibility IS NULL
+             OR w.visibility NOT IN ('published', 'members_only', 'submitted_sealed'))`,
   );
   const duplicateIndexableDocs = await countWhere(
     client,
@@ -1045,6 +1124,10 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
   );
   // R7: every imported review must own a `review` document linked to its submission's
   // work. Reviews with no submission (historical free-standing sheets) stay public.
+  // Spec 01 §R7 — sealed works index only the stage alias, so their reviews are
+  // indexable too (projection enforces the alias title and real review body).
+  const reviewIndexableWorkSql = `(w.visibility IN ('published', 'members_only')
+        OR (w.visibility = 'submitted_sealed' AND ${STAGE_ALIAS_SQL} <> ''))`;
   const indexableReviews = await countWhere(
     client,
     `SELECT COUNT(*) AS count
@@ -1052,7 +1135,7 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
       WHERE r.deleted_at IS NULL
         AND (r.submission_id IS NULL OR EXISTS (
           SELECT 1 FROM event_submissions s JOIN works w ON w.id = s.work_id
-           WHERE s.id = r.submission_id AND w.visibility IN ('published', 'members_only')
+           WHERE s.id = r.submission_id AND ${reviewIndexableWorkSql}
         ))`,
   );
   const alignedReviewDocs = await countWhere(
@@ -1076,7 +1159,8 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
         AND (r.deleted_at IS NOT NULL
              OR (r.submission_id IS NOT NULL AND NOT EXISTS (
                SELECT 1 FROM event_submissions s JOIN works w ON w.id = s.work_id
-                WHERE s.id = r.submission_id AND w.visibility IN ('published', 'members_only'))))`,
+                WHERE s.id = r.submission_id AND ${reviewIndexableWorkSql}
+             )))`,
   );
   const inactiveAtLeast = indexableReviews - Math.min(indexableReviews, alignedReviewDocs);
   const indexed = canonical + operatorRestricted;
@@ -1093,13 +1177,16 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
     orphanWorkDocs === 0 &&
     invalidScope === 0 &&
     inactiveAtLeast === 0 &&
-    residualReviewDocs === 0;
+    residualReviewDocs === 0 &&
+    missingSealedDocs === 0 &&
+    misSealedDocs === 0 &&
+    residualChapterDocs === 0;
   return {
     name: "search_index_complete",
     ok,
     detail: ok
-      ? `${indexed}/${indexableWorks} indexable work documents (${canonical} public / ${operatorRestricted} operator-restricted) / ${alignedFts} aligned fts rows for ${works} works`
-      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} indexable_works=${indexableWorks} missing_scope=${missingScope} mis_scope=${misScope} residual_scope=${residualScope} duplicate=${duplicateIndexableDocs} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope} indexable_reviews=${indexableReviews} aligned_review_docs=${alignedReviewDocs} missing_review_docs=${inactiveAtLeast} residual_review_docs=${residualReviewDocs}`,
+      ? `${indexed}/${indexableWorks} indexable work documents (${canonical} public / ${operatorRestricted} operator-restricted, ${indexableSealedWorks} sealed alias) / ${alignedFts} aligned fts rows for ${works} works`
+      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} indexable_works=${indexableWorks} missing_scope=${missingScope} mis_scope=${misScope} residual_scope=${residualScope} duplicate=${duplicateIndexableDocs} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope} indexable_reviews=${indexableReviews} aligned_review_docs=${alignedReviewDocs} missing_review_docs=${inactiveAtLeast} residual_review_docs=${residualReviewDocs} indexable_sealed=${indexableSealedWorks} missing_sealed_docs=${missingSealedDocs} mis_sealed_docs=${misSealedDocs} residual_chapter_docs=${residualChapterDocs}`,
   };
 }
 
@@ -1192,24 +1279,45 @@ interface ProjectionRow {
 
 const PROJECTION_QUERIES: readonly string[] = [
   `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
-          sd.plain_excerpt_text, w.content_html AS body,
-          (w.title || ' ' || COALESCE(w.subtitle_hook, '')) AS title,
-          w.title AS title_alt,
-          NULL AS related_expected, w.visibility, NULL AS has_spoiler_warning,
-          NULL AS deleted_at, NULL AS book_status
+          sd.plain_excerpt_text,
+          CASE WHEN w.visibility = 'submitted_sealed' THEN '' ELSE w.content_html END AS body,
+          CASE WHEN w.visibility = 'submitted_sealed'
+               THEN ${STAGE_ALIAS_SQL}
+               ELSE (w.title || ' ' || COALESCE(w.subtitle_hook, '')) END AS title,
+          CASE WHEN w.visibility = 'submitted_sealed' THEN NULL ELSE w.title END AS title_alt,
+          NULL AS related_expected,
+          CASE WHEN w.visibility = 'submitted_sealed' THEN 'public' ELSE w.visibility END AS visibility,
+          NULL AS has_spoiler_warning, NULL AS deleted_at, NULL AS book_status
      FROM search_documents sd JOIN works w ON w.id = sd.entity_id
     WHERE sd.doc_type = 'work'`,
   `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
           sd.plain_excerpt_text, r.body_markdown AS body,
-          (COALESCE(w.title, '') || ' ' || COALESCE(r.judge_display_name, '')) AS title,
+          CASE WHEN w.visibility = 'submitted_sealed'
+               THEN ${STAGE_ALIAS_SQL}
+               ELSE (COALESCE(w.title, '') || ' ' || COALESCE(r.judge_display_name, '')) END AS title,
           NULL AS title_alt,
-          w.id AS related_expected, w.visibility, NULL AS has_spoiler_warning,
-          r.deleted_at, NULL AS book_status
+          w.id AS related_expected,
+          CASE WHEN w.visibility = 'submitted_sealed' THEN 'public' ELSE w.visibility END AS visibility,
+          NULL AS has_spoiler_warning, r.deleted_at, NULL AS book_status
      FROM search_documents sd
      JOIN reviews r ON r.id = sd.entity_id
      LEFT JOIN event_submissions s ON s.id = r.submission_id
      LEFT JOIN works w ON w.id = s.work_id
     WHERE sd.doc_type = 'review'`,
+  `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
+          sd.plain_excerpt_text,
+          CASE WHEN w.visibility = 'submitted_sealed' THEN '' ELSE c.content_html END AS body,
+          CASE WHEN w.visibility = 'submitted_sealed'
+               THEN ${STAGE_ALIAS_SQL}
+               ELSE (w.title || ' ' || c.title) END AS title,
+          NULL AS title_alt,
+          w.id AS related_expected,
+          CASE WHEN w.visibility = 'submitted_sealed' THEN 'public' ELSE c.visibility END AS visibility,
+          NULL AS has_spoiler_warning, NULL AS deleted_at, NULL AS book_status
+     FROM search_documents sd
+     JOIN work_chapters c ON c.id = sd.entity_id
+     JOIN works w ON w.id = c.work_id
+    WHERE sd.doc_type = 'work_chapter'`,
   `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
           sd.plain_excerpt_text, e.content_html AS body,
           (COALESCE(b.title, '') || ' ' || COALESCE(e.title, '')) AS title,
@@ -1246,10 +1354,16 @@ const PROJECTION_QUERIES: readonly string[] = [
  * reviews; essays/chapters/salon arrive at runtime), but any document that does
  * exist is verified, and residual documents for deleted/taken-down entities fail.
  */
-async function checkSearchProjection(client: LibsqlClient): Promise<Check> {
+async function checkSearchProjection(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const manifestWorkPlainText = new Map(
+    manifest.works.map((work) => [work.id, work.plainText ?? ""]),
+  );
   const violations: string[] = [];
   let docs = 0;
-  for (const sql of PROJECTION_QUERIES) {
+  for (const [queryIndex, sql] of PROJECTION_QUERIES.entries()) {
     const result = await client.execute(sql);
     docs += result.rows.length;
     for (const raw of result.rows) {
@@ -1302,19 +1416,24 @@ async function checkSearchProjection(client: LibsqlClient): Promise<Check> {
         );
       });
       if (!titleMatches) violations.push(`${label}:title_encoding`);
-      const expectedBody = searchBodyText(String(row.body ?? ""));
-      if (expectedBody.length > 0) {
-        const bodyColumns = buildSegmentedColumns(expectedBody);
-        if (
-          String(ftsRow["body_seg_tokens"]) !== bodyColumns.segTokens ||
-          String(ftsRow["body_bigram_tokens"]) !== bodyColumns.bigramTokens
-        ) {
-          violations.push(`${label}:body_encoding`);
-        }
-        const expectedExcerpt = buildSearchExcerpt(expectedBody);
-        if (String(row.plain_excerpt_text) !== expectedExcerpt) {
-          violations.push(`${label}:excerpt`);
-        }
+      const rawBodyText = searchBodyText(String(row.body ?? ""));
+      const bundledFallback =
+        queryIndex === 0 && rawBodyText.length === 0 && row.visibility !== "submitted_sealed"
+          ? searchBodyText(manifestWorkPlainText.get(String(row.entity_id)) ?? "")
+          : "";
+      const expectedBody = rawBodyText.length > 0 ? rawBodyText : bundledFallback;
+      // An empty expected body is a real assertion for sealed works and reviews
+      // without markdown: their FTS body columns and excerpt must be empty too.
+      const bodyColumns = buildSegmentedColumns(expectedBody);
+      if (
+        String(ftsRow["body_seg_tokens"]) !== bodyColumns.segTokens ||
+        String(ftsRow["body_bigram_tokens"]) !== bodyColumns.bigramTokens
+      ) {
+        violations.push(`${label}:body_encoding`);
+      }
+      const expectedExcerpt = buildSearchExcerpt(expectedBody);
+      if (String(row.plain_excerpt_text) !== expectedExcerpt) {
+        violations.push(`${label}:excerpt`);
       }
       const expectedSpoiler = row.has_spoiler_warning === 1 ? 1 : 0;
       if (Number(row.is_spoiler_zone) !== expectedSpoiler) {
@@ -1399,7 +1518,7 @@ export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrat
   checks.push(await checkSlugUniqueness(deps.client));
   checks.push(await checkSearchIndex(deps.client, manifest));
   checks.push(await checkSearchEncoding(deps.client, manifest));
-  checks.push(await checkSearchProjection(deps.client));
+  checks.push(await checkSearchProjection(deps.client, manifest));
   checks.push(await checkDormantTables(deps.client));
   return { ok: checks.every((check) => check.ok), checks };
 }
