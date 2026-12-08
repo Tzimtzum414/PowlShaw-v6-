@@ -3,12 +3,12 @@
  * import-bundle — staged, idempotent import of the P3 legacy bundle (10 §R3).
  *
  * Usage (repository root):
- *   node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --phase=works [--bundle <dir>] [--json]
+ *   node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --phase=works|reviews [--bundle <dir>] [--json]
  *
  * Phases are FK-staged: `works` imports historical event skeletons, authors,
  * works, work authorships, submissions, flattened comments, orphan
  * announcements (salon THREADS), legacy redirects and media registrations.
- * The P4 `reviews` phase is intentionally absent (D73 keeps it out of P3).
+ * The `reviews` phase attaches historical review sheets to the imported works.
  *
  * Safety rails:
  * - `site_settings['migration.frozen_phases']` may hold `["works","reviews"]`;
@@ -29,6 +29,7 @@ import { getStorageProvider, type StorageProvider } from "../src/server/storage/
 import { sanitizeWorkHtml } from "../src/lib/server/workskin-sandbox.ts";
 import { plainText } from "../src/server/works/adjacent.ts";
 import { buildSegmentedColumns } from "../src/lib/server/search-segmenter.ts";
+import { renderReviewBodyHtml } from "../src/lib/server/review-body-html.ts";
 import type {
   BundleManifest,
   ImportPhaseResult,
@@ -111,6 +112,9 @@ export async function readBundleManifest(bundleDir: string): Promise<BundleManif
   if (typeof parsed !== "object" || parsed === null) throw new Error("bundle_manifest_invalid");
   const manifest = parsed as BundleManifest;
   if (manifest.version !== 1) throw new Error("bundle_manifest_version_unsupported");
+  if (manifest.reviews !== undefined && !Array.isArray(manifest.reviews)) {
+    throw new Error("bundle_manifest_missing:reviews");
+  }
   for (const key of [
     "inventory",
     "events",
@@ -151,7 +155,10 @@ function publishedTimestamp(publishedYearMonth: string | null, fallback: string)
   return `${publishedYearMonth}-01T00:00:00.000Z`;
 }
 
-async function assertPhaseNotFrozen(client: LibsqlClient, phase: "works"): Promise<void> {
+async function assertPhaseNotFrozen(
+  client: LibsqlClient,
+  phase: "works" | "reviews",
+): Promise<void> {
   const row = await client.execute({
     sql: "SELECT value_json FROM site_settings WHERE key = ?",
     args: ["migration.frozen_phases"],
@@ -253,6 +260,13 @@ async function importWorks(
   manifest: BundleManifest,
   counters: Record<string, InsertCounter>,
 ): Promise<void> {
+  // An FTS row can outlive its document when a document was deleted or an earlier import
+  // aborted. A later insert can reuse the freed rowid and silently inherit foreign tokens,
+  // so purge dangling rows before backfilling (the importer may repair; verify never does).
+  await deps.client.execute({
+    sql: `DELETE FROM search_documents_fts
+           WHERE rowid NOT IN (SELECT rowid FROM search_documents)`,
+  });
   for (const work of manifest.works) {
     const htmlPath = assertSafeRelative(deps.bundleDir, work.contentHtmlPath);
     const rawHtml = await readFile(htmlPath, "utf8");
@@ -279,53 +293,139 @@ async function importWorks(
         deps.nowIso,
       ],
     );
-    if (inserted) {
-      await indexImportedWork(deps, work, contentHtml);
-    } else {
-      await deps.client.execute({
-        sql: `UPDATE search_documents
-                 SET visibility_scope = 'public', updated_at = ?
-               WHERE doc_type = 'work' AND entity_id = ? AND visibility_scope = 'published'`,
-        args: [deps.nowIso, work.id],
-      });
-    }
+    // A work already present in the target database may predate indexing (or have lost
+    // its FTS row), so every manifest work — inserted or skipped — converges on one
+    // canonical public document plus its rowid-aligned FTS row. Operator edits to an
+    // existing work's content are the indexing truth; the bundle HTML stands in when the
+    // stored content is empty, and the bundle `plainText` fallback is used only when no
+    // usable stored HTML exists (e.g. the row this run just created).
+    const storedHtml = inserted ? "" : await readStoredWorkHtml(deps.client, work.id);
+    const indexHtml = storedHtml.length > 0 ? storedHtml : contentHtml;
+    await ensureImportedWorkSearchIndex(deps, work, indexHtml, storedHtml.length === 0);
   }
 }
+
+async function readStoredWorkHtml(client: LibsqlClient, workId: string): Promise<string> {
+  const result = await client.execute({
+    sql: "SELECT content_html FROM works WHERE id = ? LIMIT 1",
+    args: [workId],
+  });
+  const value = result.rows[0]?.["content_html"];
+  return typeof value === "string" ? value : "";
+}
+
+type ImportedWorkSearchPayload = {
+  readonly excerpt: string;
+  readonly titleSegTokens: string;
+  readonly titleBigramTokens: string;
+  readonly bodySegTokens: string;
+  readonly bodyBigramTokens: string;
+};
 
 /**
  * Archived works must be searchable from day one (10 §R1 "抽纯文本建 FTS5").
  * `plainText` is the PDF/scan fallback; HTML works derive text from content.
+ * Legacy manifests may omit `plainText` entirely, so never assume it is a string, and
+ * an already-imported work indexes its stored HTML (operator edits) rather than the
+ * bundle's `plainText`.
+ *
+ * The importer writes the title and body token sets into both FTS column pairs, matching
+ * the original P3 import convention; query code builds per-column tokens when writing
+ * documents directly (see `buildSegmentedColumns`), so both shapes stay searchable.
  */
-async function indexImportedWork(
+function buildImportedWorkSearchPayload(
+  work: BundleManifest["works"][number],
+  contentHtml: string,
+  allowBundledPlainText: boolean,
+): ImportedWorkSearchPayload | null {
+  const bundledPlain =
+    allowBundledPlainText && typeof work.plainText === "string" ? work.plainText : "";
+  const body = plainText(bundledPlain.length > 0 ? bundledPlain : contentHtml);
+  if (body.length === 0 && work.title.length === 0) return null;
+  const columns = buildSegmentedColumns(`${work.title}
+${body}`);
+  return {
+    excerpt: body.slice(0, 200),
+    titleSegTokens: columns.segTokens,
+    titleBigramTokens: columns.bigramTokens,
+    bodySegTokens: columns.segTokens,
+    bodyBigramTokens: columns.bigramTokens,
+  };
+}
+
+/**
+ * Converges one work onto the canonical index shape without rebuilding valid rows:
+ * a missing document is inserted (`related_work_id = NULL`, `visibility_scope = 'public'`),
+ * a legacy `'published'` scope is narrowed back to `'public'`, and only a missing FTS row
+ * is filled in against the document's own rowid. Any other existing scope is an operator
+ * edit and is preserved; a present public document/FTS pair is left byte-identical.
+ *
+ * A document inserted by this call always rebuilds its FTS row, even if a row with that
+ * rowid happened to exist: rowids are reused after deletes, and trusting the old payload
+ * would index another work's tokens under this work.
+ */
+async function ensureImportedWorkSearchIndex(
   deps: ImportDeps,
   work: BundleManifest["works"][number],
   contentHtml: string,
+  allowBundledPlainText: boolean,
 ): Promise<void> {
-  const body = plainText(work.plainText.length > 0 ? work.plainText : contentHtml);
-  if (body.length === 0 && work.title.length === 0) return;
-  const inserted = await insertOrSkip(
-    deps.client,
-    { inserted: 0, skipped: 0, existing: 0 },
-    `INSERT OR IGNORE INTO search_documents
-       (doc_type, entity_id, related_work_id, visibility_scope, is_spoiler_zone,
-        plain_excerpt_text, updated_at)
-     VALUES ('work', ?, NULL, 'public', 0, ?, ?)`,
-    [work.id, body.slice(0, 200), deps.nowIso],
-  );
-  if (!inserted) return;
-  const row = await deps.client.execute({
-    sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
+  const payload = buildImportedWorkSearchPayload(work, contentHtml, allowBundledPlainText);
+  if (payload === null) return;
+
+  const existing = await deps.client.execute({
+    sql: "SELECT rowid, visibility_scope FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
     args: [work.id],
   });
-  const rowid = Number(row.rows[0]?.["rowid"] ?? 0);
-  if (rowid === 0) return;
-  const columns = buildSegmentedColumns(`${work.title}
-${body}`);
+  let rowid = Number(existing.rows[0]?.["rowid"] ?? 0);
+  let documentInserted = false;
+  if (rowid === 0) {
+    await deps.client.execute({
+      sql: `INSERT OR IGNORE INTO search_documents
+             (doc_type, entity_id, related_work_id, visibility_scope, is_spoiler_zone,
+              plain_excerpt_text, updated_at)
+           VALUES ('work', ?, NULL, 'public', 0, ?, ?)`,
+      args: [work.id, payload.excerpt, deps.nowIso],
+    });
+    const insertedRow = await deps.client.execute({
+      sql: "SELECT rowid FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
+      args: [work.id],
+    });
+    rowid = Number(insertedRow.rows[0]?.["rowid"] ?? 0);
+    if (rowid === 0) return;
+    documentInserted = true;
+  } else if (existing.rows[0]?.["visibility_scope"] === "published") {
+    await deps.client.execute({
+      sql: `UPDATE search_documents
+               SET visibility_scope = 'public', updated_at = ?
+             WHERE rowid = ? AND visibility_scope = 'published'`,
+      args: [deps.nowIso, rowid],
+    });
+  }
+
+  const ftsRow = await deps.client.execute({
+    sql: `SELECT title_seg_tokens, body_seg_tokens
+            FROM search_documents_fts WHERE rowid = ? LIMIT 1`,
+    args: [rowid],
+  });
+  const existingFts = ftsRow.rows[0];
+  const hasTokens =
+    existingFts !== undefined &&
+    (String(existingFts["title_seg_tokens"] ?? "").length > 0 ||
+      String(existingFts["body_seg_tokens"] ?? "").length > 0);
+  if (hasTokens && !documentInserted) return;
+  // Missing or tokenless rows are rebuilt; a populated row was returned above untouched.
   await deps.client.execute({
     sql: `INSERT OR REPLACE INTO search_documents_fts
             (rowid, title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens)
           VALUES (?, ?, ?, ?, ?)`,
-    args: [rowid, columns.segTokens, columns.bigramTokens, columns.segTokens, columns.bigramTokens],
+    args: [
+      rowid,
+      payload.titleSegTokens,
+      payload.titleBigramTokens,
+      payload.bodySegTokens,
+      payload.bodyBigramTokens,
+    ],
   });
 }
 
@@ -516,6 +616,80 @@ export async function runImportWorks(deps: ImportDeps): Promise<ImportPhaseResul
   return { phase: "works", inserted, skipped };
 }
 
+/**
+ * Runs the `reviews` import phase (10 §R1, 06 §R2). Legacy reviews attach to the
+ * already-imported works phase: events, tracks, works and submissions must exist.
+ * `reviewer_user_id` stays NULL and `judge_id` stays NULL for every historical row;
+ * the pen name lives only in `judge_display_name`. Re-running the phase is a no-op
+ * because ids, dedup hashes and partial unique indexes all collide.
+ */
+export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseResult> {
+  await assertPhaseNotFrozen(deps.client, "reviews");
+  const manifest = await readBundleManifest(deps.bundleDir);
+  const counters: Record<string, InsertCounter> = {};
+  const nowIso = deps.nowIso.length > 0 ? deps.nowIso : manifest.generatedAt;
+
+  const eventRows = await deps.client.execute("SELECT id FROM events");
+  const eventIds = new Set(eventRows.rows.map((row) => String(row.id)));
+  const trackRows = await deps.client.execute("SELECT id, event_id, slug FROM event_tracks");
+  const trackIds = new Set(trackRows.rows.map((row) => String(row.id)));
+  const trackIdByEventSlug = new Map(
+    trackRows.rows.map((row) => [`${String(row.event_id)}:${String(row.slug)}`, String(row.id)]),
+  );
+  const submissionRows = await deps.client.execute("SELECT id FROM event_submissions");
+  const submissionIds = new Set(submissionRows.rows.map((row) => String(row.id)));
+
+  for (const review of manifest.reviews ?? []) {
+    const resolvedTrackId = trackIds.has(review.trackId)
+      ? review.trackId
+      : trackIdByEventSlug.get(`${review.eventId}:${review.trackId}`);
+    if (!eventIds.has(review.eventId) || resolvedTrackId === undefined) {
+      counters["reviews"] ??= emptyCounter();
+      counters["reviews"].skipped += 1;
+      continue;
+    }
+    const submissionId =
+      review.submissionId !== null && submissionIds.has(review.submissionId)
+        ? review.submissionId
+        : null;
+    const createdAt =
+      review.publishedDateLabel !== null && /^\d{4}-\d{2}-\d{2}$/u.test(review.publishedDateLabel)
+        ? `${review.publishedDateLabel}T00:00:00.000Z`
+        : nowIso;
+    await insertOrSkip(
+      deps.client,
+      (counters["reviews"] ??= emptyCounter()),
+      `INSERT OR IGNORE INTO reviews
+         (id, event_id, track_id, submission_id, judge_id, judge_display_name,
+          reviewer_user_id, body_markdown, body_html, pass_vote, is_long_review,
+          import_dedup_hash, version, updated_at, created_at)
+       VALUES (?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        review.id,
+        review.eventId,
+        resolvedTrackId,
+        submissionId,
+        review.judgeDisplayName,
+        review.bodyMarkdown,
+        renderReviewBodyHtml(review.bodyMarkdown),
+        review.passVote,
+        review.isLongReview,
+        review.importDedupHash,
+        createdAt,
+        createdAt,
+      ],
+    );
+  }
+
+  const inserted: Record<string, number> = {};
+  const skipped: Record<string, number> = {};
+  for (const [table, counter] of Object.entries(counters)) {
+    inserted[table] = counter.inserted;
+    skipped[table] = counter.skipped + counter.existing;
+  }
+  return { phase: "reviews", inserted, skipped };
+}
+
 function readArg(name: string): string | undefined {
   const prefix = "--" + name + "=";
   const inline = process.argv.find((arg) => arg.startsWith(prefix));
@@ -527,17 +701,18 @@ function readArg(name: string): string | undefined {
 
 async function main(): Promise<void> {
   const phase = readArg("phase");
-  if (phase === undefined) throw new Error("missing --phase=works");
-  if (phase !== "works") throw new Error(`unsupported_phase:${phase}`);
+  if (phase === undefined) throw new Error("missing --phase=works|reviews");
+  if (phase !== "works" && phase !== "reviews") throw new Error(`unsupported_phase:${phase}`);
   const bundleDir = readArg("bundle") ?? DEFAULT_BUNDLE_DIR;
   const { client, url } = await getDatabase();
   const manifest = await readBundleManifest(bundleDir);
-  const result = await runImportWorks({
+  const deps = {
     client,
     storage: getStorageProvider(),
     bundleDir,
     nowIso: new Date().toISOString(),
-  });
+  };
+  const result = phase === "works" ? await runImportWorks(deps) : await runImportReviews(deps);
   const output = {
     phase: result.phase,
     database: url,

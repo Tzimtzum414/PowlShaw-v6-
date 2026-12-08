@@ -546,8 +546,12 @@ export async function loadAuthorProfile(
             LEFT JOIN works w ON w.id = i.target_work_id
            WHERE i.target_author_id = ?
              AND i.status = 'answered_public'
+             AND NOT EXISTS (
+                   SELECT 1 FROM askbox_mutes m
+                    WHERE m.muted_user_id = i.sender_user_id AND m.author_id = ?
+                 )
            ORDER BY COALESCE(i.answered_at, i.created_at) DESC, i.id DESC`,
-    args: [author.id],
+    args: [author.id, author.id],
   });
   const askboxWorkIds: string[] = [];
   for (const row of askboxRows.rows) {
@@ -578,8 +582,12 @@ export async function loadAuthorProfile(
     sql: `SELECT DISTINCT w.slug AS slug
             FROM askbox_items item
             JOIN works w ON w.id = item.target_work_id
-           WHERE item.target_author_id = ?`,
-    args: [author.id],
+           WHERE item.target_author_id = ?
+             AND NOT EXISTS (
+                   SELECT 1 FROM askbox_mutes m
+                    WHERE m.muted_user_id = item.sender_user_id AND m.author_id = ?
+                 )`,
+    args: [author.id, author.id],
   });
 
   await registerProfileWorkTags([

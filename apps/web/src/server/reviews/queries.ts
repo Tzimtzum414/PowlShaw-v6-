@@ -1,0 +1,705 @@
+/**
+ * P4 — 06 §2/§3 review read models.
+ *
+ * Every projection is assembled server-side from joined rows and contract DTOs.
+ * `reviewer_user_id` never leaves this module: reviewer trails use an opaque
+ * per-event key, and a free alias is never joined to its account.
+ */
+import { createHash } from "node:crypto";
+
+import {
+  countNetWords,
+  extractReviewExcerpt,
+  toEventDto,
+  toPublicAuthorLinkDto,
+  toPublicWorkBylinesDto,
+  type EventDto,
+  type EventStatus,
+  type EventCategory,
+  type PublicAuthorLinkDto,
+  type ReviewCitationDto,
+  type ReviewEntryViewDto,
+  type ReviewEventViewDto,
+  type ReviewHotCitedParagraphDto,
+  type ReviewMatrixCellDto,
+  type ReviewMatrixRowDto,
+  type ReviewPassVote,
+  type ReviewPostscriptDto,
+  type ReviewSecondDto,
+  type ReviewWorkGroupDto,
+  type WorkRow,
+} from "@powlshaw/contracts";
+
+import { extractVisibleText } from "../../../../../packages/contracts/src/algorithms/word-count";
+import type { LibsqlClient } from "../db/index.ts";
+import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
+
+const PAGE_SIZE = 30;
+
+interface EventRowLite {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly status: EventStatus;
+  readonly review_deadline_at: string | null;
+  readonly enable_pass_ticket: number;
+  readonly category: EventCategory;
+  readonly edition_number: number | null;
+  readonly round_code: string | null;
+  readonly manifesto_markdown: string;
+  readonly writing_deadline_at: string | null;
+  readonly emblem_asset_key: string | null;
+  readonly cover_numeral: string | null;
+  readonly capabilities_config_json: string;
+  readonly errata_log_json: string;
+  readonly sort_order: number;
+  readonly created_at: string;
+}
+
+function s(value: unknown): string {
+  return typeof value === "string" ? value : String(value ?? "");
+}
+
+function n(value: unknown): number {
+  return typeof value === "number" ? value : Number(value ?? 0);
+}
+
+function opaqueTrail(seed: string): string {
+  return `trail_${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
+}
+
+async function loadEvent(client: LibsqlClient, slug: string): Promise<EventRowLite | null> {
+  const result = await client.execute({
+    sql: "SELECT * FROM events WHERE slug = ? LIMIT 1",
+    args: [slug],
+  });
+  const row = result.rows[0];
+  return row ? (row as unknown as EventRowLite) : null;
+}
+
+export interface ReviewsIndexItem {
+  readonly eventSlug: string;
+  readonly eventTitle: string;
+  readonly category: EventCategory;
+  readonly displayCode: string;
+  readonly status: EventStatus;
+  readonly workCount: number;
+  readonly reviewCount: number;
+  readonly longReviewCount: number;
+  readonly href: string;
+}
+
+export interface ReviewsIndexView {
+  readonly mainEvents: readonly ReviewsIndexItem[];
+  readonly specialEvents: readonly ReviewsIndexItem[];
+}
+
+const NUMERALS = ["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"] as const;
+
+function editionCode(row: EventRowLite): string {
+  const edition =
+    row.edition_number === null
+      ? ""
+      : `第${NUMERALS[row.edition_number - 1] ?? row.edition_number}届`;
+  const round = row.round_code === null ? "" : ` · ${row.round_code}`;
+  return `${edition}${round}`.trim();
+}
+
+/** Independent `/reviews` overview: both categories, counts, no viewer identity. */
+export async function getReviewsIndexView(client: LibsqlClient): Promise<ReviewsIndexView> {
+  const result = await client.execute({
+    sql: "SELECT * FROM events ORDER BY sort_order ASC, created_at ASC",
+  });
+  const rows = result.rows as unknown as EventRowLite[];
+  const mainEvents: ReviewsIndexItem[] = [];
+  const specialEvents: ReviewsIndexItem[] = [];
+  for (const row of rows) {
+    const counts = await client.execute({
+      sql: `SELECT COUNT(DISTINCT es.work_id) AS works,
+                   (SELECT COUNT(*) FROM reviews r
+                     WHERE r.event_id = ? AND r.deleted_at IS NULL) AS reviews,
+                   (SELECT COUNT(*) FROM reviews r
+                     WHERE r.event_id = ? AND r.deleted_at IS NULL AND r.is_long_review = 1) AS long_reviews
+              FROM event_submissions es
+             WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'`,
+      args: [row.id, row.id, row.id],
+    });
+    const entry = counts.rows[0];
+    const reviewCount = n(entry?.["reviews"]);
+    if (reviewCount === 0) continue;
+    const item: ReviewsIndexItem = {
+      eventSlug: row.slug,
+      eventTitle: row.title,
+      category: row.category,
+      displayCode: editionCode(row),
+      status: row.status,
+      workCount: n(entry?.["works"]),
+      reviewCount,
+      longReviewCount: n(entry?.["long_reviews"]),
+      href: `/reviews/${row.slug}`,
+    };
+    if (row.category === "powlshaw_main") mainEvents.push(item);
+    else specialEvents.push(item);
+  }
+  return { mainEvents, specialEvents };
+}
+
+interface TrackRow {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly track_variant: "fantasy" | "scifi" | "out_of_comp" | "special" | "literary";
+  readonly is_tea_room: number;
+}
+
+interface ReviewJoinRow {
+  readonly id: string;
+  readonly judge_id: string | null;
+  readonly judge_display_name: string;
+  readonly reviewer_user_id: string | null;
+  readonly body_markdown: string;
+  readonly body_html: string;
+  readonly pass_vote: ReviewPassVote | null;
+  readonly is_long_review: number;
+  readonly created_at: string;
+  readonly track_id: string;
+  readonly track_slug: string;
+  readonly submission_id: string | null;
+  readonly work_id: string | null;
+  readonly work_slug: string | null;
+  readonly work_title: string | null;
+  readonly work_visibility: string | null;
+  readonly judge_author_id: string | null;
+  readonly judge_author_slug: string | null;
+  readonly judge_author_name: string | null;
+}
+
+async function loadReviewRows(client: LibsqlClient, eventId: string): Promise<ReviewJoinRow[]> {
+  const result = await client.execute({
+    sql: `SELECT r.id, r.judge_id, r.judge_display_name, r.reviewer_user_id,
+                 r.body_markdown, r.body_html, r.pass_vote, r.is_long_review, r.created_at,
+                 r.track_id, et.slug AS track_slug, r.submission_id,
+                 w.id AS work_id, w.slug AS work_slug, w.title AS work_title,
+                 w.visibility AS work_visibility,
+                 ej.author_id AS judge_author_id,
+                 a.slug AS judge_author_slug, a.display_name AS judge_author_name
+            FROM reviews r
+            JOIN event_tracks et ON et.id = r.track_id
+            LEFT JOIN event_submissions es ON es.id = r.submission_id
+            LEFT JOIN works w ON w.id = es.work_id
+            LEFT JOIN event_judges ej ON ej.id = r.judge_id
+            LEFT JOIN authors a ON a.id = ej.author_id
+           WHERE r.event_id = ? AND r.deleted_at IS NULL
+           ORDER BY et.sort_order ASC, COALESCE(w.initial_published_at, '') ASC,
+                    r.created_at ASC, r.id ASC`,
+    args: [eventId],
+  });
+  return result.rows as unknown as ReviewJoinRow[];
+}
+
+interface CitationRow {
+  readonly id: string;
+  readonly from_review_id: string;
+  readonly to_review_id: string | null;
+  readonly quoted_excerpt: string;
+  readonly quote_prefix: string;
+  readonly quote_suffix: string;
+  readonly target_paragraph_index: number;
+  readonly from_judge_display_name: string;
+  readonly from_work_slug: string | null;
+  readonly from_work_title: string | null;
+}
+
+async function loadCitationRows(client: LibsqlClient, eventId: string): Promise<CitationRow[]> {
+  const result = await client.execute({
+    sql: `SELECT c.*, fr.judge_display_name AS from_judge_display_name,
+                 w.slug AS from_work_slug, w.title AS from_work_title
+            FROM review_citations c
+            JOIN reviews fr ON fr.id = c.from_review_id
+            JOIN reviews r ON r.id = fr.id
+            LEFT JOIN event_submissions es ON es.id = fr.submission_id
+            LEFT JOIN works w ON w.id = es.work_id
+           WHERE r.event_id = ? AND r.deleted_at IS NULL`,
+    args: [eventId],
+  });
+  return result.rows as unknown as CitationRow[];
+}
+
+interface PostscriptRow {
+  readonly id: string;
+  readonly review_id: string;
+  readonly user_id: string | null;
+  readonly author_id: string | null;
+  readonly display_alias: string;
+  readonly is_work_author: number;
+  readonly content_text: string;
+  readonly created_at: string;
+}
+
+async function loadPostscriptRows(client: LibsqlClient, eventId: string): Promise<PostscriptRow[]> {
+  const result = await client.execute({
+    sql: `SELECT p.* FROM review_postscripts p
+            JOIN reviews r ON r.id = p.review_id
+           WHERE r.event_id = ? AND r.deleted_at IS NULL
+           ORDER BY p.created_at ASC`,
+    args: [eventId],
+  });
+  return result.rows as unknown as PostscriptRow[];
+}
+
+interface SecondRow {
+  readonly review_id: string;
+  readonly judge_id: string;
+  readonly alias: string | null;
+}
+
+async function loadSecondRows(client: LibsqlClient, eventId: string): Promise<SecondRow[]> {
+  const result = await client.execute({
+    sql: `SELECT rs.review_id, rs.judge_id, ej.judge_persona_alias AS alias
+            FROM review_seconds rs
+            JOIN reviews r ON r.id = rs.review_id
+            LEFT JOIN event_judges ej ON ej.event_id = r.event_id AND ej.user_id = rs.judge_id
+           WHERE r.event_id = ? AND r.deleted_at IS NULL
+           ORDER BY rs.created_at ASC`,
+    args: [eventId],
+  });
+  return result.rows as unknown as SecondRow[];
+}
+
+function scopeReadable(visibility: string | null, isRevealed: boolean): boolean {
+  if (visibility === null) return true;
+  if (visibility !== "published" && visibility !== "members_only") return false;
+  return isRevealed;
+}
+
+function excerptFor(bodyMarkdown: string): string {
+  return extractReviewExcerpt(extractVisibleText(bodyMarkdown, "count"));
+}
+
+function cellFor(row: ReviewJoinRow, folded: boolean, excerpt: string): ReviewMatrixCellDto {
+  if (folded) return { reviewRef: row.id, density: "none", passVote: null, excerpt85: "" };
+  return {
+    reviewRef: row.id,
+    density: row.is_long_review === 1 ? "long" : "short",
+    passVote: row.pass_vote,
+    excerpt85: excerpt,
+  };
+}
+
+export interface ReviewEventViewOptions {
+  readonly eventSlug: string;
+  readonly actorId?: string;
+  readonly trackSlug?: string;
+  readonly now?: Date;
+  /** Explicit "手动展开查看" override for the pre-deadline anti-conformity fold. */
+  readonly revealFolded?: boolean;
+}
+
+interface ViewerContext {
+  readonly canWriteReview: boolean;
+  readonly submittedWorkSlugs: readonly string[];
+  readonly mySelfWorkSlugs: readonly string[];
+  readonly mySecondedReviewRefs: readonly string[];
+  readonly myEditableReviewRefs: readonly string[];
+  readonly isEventJudge: boolean;
+}
+
+async function loadViewerContext(
+  client: LibsqlClient,
+  eventId: string,
+  eventStatus: EventStatus,
+  actorId: string | undefined,
+): Promise<ViewerContext | null> {
+  if (actorId === undefined) return null;
+  const user = await client.execute({
+    sql: "SELECT 1 FROM users WHERE id = ? AND status = 'active' AND is_active = 1 LIMIT 1",
+    args: [actorId],
+  });
+  if (user.rows.length === 0) return null;
+  const submitted = await client.execute({
+    sql: `SELECT DISTINCT w.slug FROM event_submissions es
+            JOIN works w ON w.id = es.work_id
+            JOIN work_authors wa ON wa.work_id = w.id
+            JOIN authors a ON a.id = wa.author_id
+           WHERE es.event_id = ? AND a.claimed_by_user_id = ?`,
+    args: [eventId, actorId],
+  });
+  const seconded = await client.execute({
+    sql: `SELECT rs.review_id FROM review_seconds rs
+            JOIN reviews r ON r.id = rs.review_id
+           WHERE r.event_id = ? AND rs.judge_id = ?`,
+    args: [eventId, actorId],
+  });
+  const editable = await client.execute({
+    sql: `SELECT id FROM reviews WHERE event_id = ? AND reviewer_user_id = ? AND deleted_at IS NULL`,
+    args: [eventId, actorId],
+  });
+  const judge = await client.execute({
+    sql: "SELECT 1 FROM event_judges WHERE event_id = ? AND user_id = ? LIMIT 1",
+    args: [eventId, actorId],
+  });
+  const slugs = submitted.rows.map((row) => s(row["slug"]));
+  return {
+    canWriteReview: eventStatus === "review",
+    submittedWorkSlugs: slugs,
+    mySelfWorkSlugs: slugs,
+    mySecondedReviewRefs: seconded.rows.map((row) => s(row["review_id"])),
+    myEditableReviewRefs: editable.rows.map((row) => s(row["id"])),
+    isEventJudge: judge.rows.length > 0,
+  };
+}
+
+function emptyView(event: EventDto): ReviewEventViewDto {
+  return {
+    event,
+    enablePassTicket: false,
+    isBeforeReviewDeadline: false,
+    tracks: [],
+    activeTrackSlug: "",
+    reviewerTrails: [],
+    matrixRows: [],
+    workGroups: [],
+    teaRoomReviews: [],
+    nextCursor: null,
+    viewerState: null,
+  };
+}
+
+/**
+ * Per-event review view (`06 §3`). Both desktop matrix and mobile silk canvas
+ * consume the same DTO; the server folds free-alias bodies before the review
+ * deadline for a viewer who has not submitted that work.
+ */
+export async function getReviewEventView(
+  client: LibsqlClient,
+  options: ReviewEventViewOptions,
+): Promise<ReviewEventViewDto | null> {
+  const eventRow = await loadEvent(client, options.eventSlug);
+  if (eventRow === null) return null;
+  const event = toEventDto(eventRow as never);
+  const now = options.now ?? new Date();
+  const nowIso = now.toISOString();
+  const isBeforeReviewDeadline =
+    eventRow.review_deadline_at !== null && nowIso < eventRow.review_deadline_at;
+  const tracksResult = await client.execute({
+    sql: "SELECT * FROM event_tracks WHERE event_id = ? ORDER BY sort_order ASC, slug ASC",
+    args: [eventRow.id],
+  });
+  const tracks = tracksResult.rows as unknown as TrackRow[];
+  if (tracks.length === 0) return emptyView(event);
+
+  const viewer = await loadViewerContext(client, eventRow.id, eventRow.status, options.actorId);
+  const reviews = await loadReviewRows(client, eventRow.id);
+  const citations = await loadCitationRows(client, eventRow.id);
+  const postscripts = await loadPostscriptRows(client, eventRow.id);
+  const seconds = await loadSecondRows(client, eventRow.id);
+  const workIds = [
+    ...new Set(reviews.map((row) => row.work_id).filter((id): id is string => id !== null)),
+  ];
+  const credits = await loadWorkCreditsByWorkIds(client, workIds);
+
+  const citationBySource = new Map<string, CitationRow[]>();
+  const citationByTarget = new Map<string, CitationRow[]>();
+  for (const citation of citations) {
+    const source = citationBySource.get(citation.from_review_id) ?? [];
+    source.push(citation);
+    citationBySource.set(citation.from_review_id, source);
+    if (citation.to_review_id !== null) {
+      const target = citationByTarget.get(citation.to_review_id) ?? [];
+      target.push(citation);
+      citationByTarget.set(citation.to_review_id, target);
+    }
+  }
+  const postscriptByReview = new Map<string, PostscriptRow[]>();
+  for (const postscript of postscripts) {
+    const list = postscriptByReview.get(postscript.review_id) ?? [];
+    list.push(postscript);
+    postscriptByReview.set(postscript.review_id, list);
+  }
+  const secondByReview = new Map<string, SecondRow[]>();
+  for (const second of seconds) {
+    const list = secondByReview.get(second.review_id) ?? [];
+    list.push(second);
+    secondByReview.set(second.review_id, list);
+  }
+
+  const activeTrack =
+    tracks.find((track) => track.slug === options.trackSlug) ??
+    tracks.find((track) => track.is_tea_room !== 1) ??
+    tracks[0]!;
+
+  const reviewsByWork = new Map<string, ReviewJoinRow[]>();
+  const teaRoomReviews: ReviewEntryViewDto[] = [];
+  const reviewerTrailMap = new Map<
+    string,
+    { judgeDisplayName: string; authorLink: PublicAuthorLinkDto | null; reviewCount: number }
+  >();
+  const trackCounts = new Map<string, number>();
+  let visibleWorkReviewCount = 0;
+
+  for (const row of reviews) {
+    if (row.submission_id === null) {
+      if (row.track_id !== activeTrack.id) continue;
+      const entry = buildEntry(row, [], [], []);
+      if (entry !== null) teaRoomReviews.push(entry);
+      continue;
+    }
+    const allRevealed = (credits.get(row.work_id ?? "") ?? []).every(
+      (credit) => credit.credit.is_revealed === 1,
+    );
+    if (!scopeReadable(row.work_visibility, allRevealed)) continue;
+    if (row.track_id !== activeTrack.id) continue;
+    const list = reviewsByWork.get(row.work_id ?? "") ?? [];
+    list.push(row);
+    reviewsByWork.set(row.work_id ?? "", list);
+    trackCounts.set(row.track_id, (trackCounts.get(row.track_id) ?? 0) + 1);
+    visibleWorkReviewCount += 1;
+
+    const trail = trailKeyFor(row, activeTrack.slug);
+    if (!reviewerTrailMap.has(trail)) {
+      const link =
+        row.judge_author_id !== null &&
+        row.judge_author_slug !== null &&
+        row.judge_author_name !== null
+          ? toPublicAuthorLinkDto({
+              id: row.judge_author_id,
+              slug: row.judge_author_slug,
+              display_name: row.judge_author_name,
+            } as never)
+          : null;
+      reviewerTrailMap.set(trail, {
+        judgeDisplayName: row.judge_display_name,
+        authorLink: link,
+        reviewCount: 0,
+      });
+    }
+    const meta = reviewerTrailMap.get(trail)!;
+    reviewerTrailMap.set(trail, { ...meta, reviewCount: meta.reviewCount + 1 });
+  }
+
+  const matrixRows: ReviewMatrixRowDto[] = [];
+  const workGroups: ReviewWorkGroupDto[] = [];
+  const workRows = await client.execute({
+    sql: `SELECT w.*, es.track_id
+            FROM event_submissions es JOIN works w ON w.id = es.work_id
+           WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'
+           ORDER BY es.sort_order ASC, COALESCE(w.initial_published_at, '') ASC, w.id ASC`,
+    args: [eventRow.id],
+  });
+  let index = 0;
+  for (const raw of workRows.rows) {
+    const work = raw as unknown as WorkRow & { track_id: string };
+    if (work.track_id !== activeTrack.id) continue;
+    index += 1;
+    const workCredits = credits.get(work.id) ?? [];
+    const bylines = toPublicWorkBylinesDto(work, workCredits);
+    if (bylines === null) continue;
+    const workRevealed = workCredits.every((credit) => credit.credit.is_revealed === 1);
+    if (!scopeReadable(work.visibility, workRevealed)) continue;
+    const workReviewRows = reviewsByWork.get(work.id) ?? [];
+    const folded =
+      isBeforeReviewDeadline &&
+      options.revealFolded !== true &&
+      viewer !== null &&
+      !viewer.isEventJudge &&
+      !viewer.submittedWorkSlugs.includes(work.slug);
+    const cells: Record<string, ReviewMatrixCellDto> = {};
+    for (const reviewRow of workReviewRows) {
+      const trail = trailKeyFor(reviewRow, activeTrack.slug);
+      cells[trail] ??= cellFor(reviewRow, folded, excerptFor(reviewRow.body_markdown));
+    }
+    const voteSummary = { passCount: 0, failCount: 0, abstainCount: 0 };
+    for (const cell of Object.values(cells)) {
+      if (cell.passVote === "pass") voteSummary.passCount += 1;
+      else if (cell.passVote === "fail") voteSummary.failCount += 1;
+      else if (cell.passVote === "abstain") voteSummary.abstainCount += 1;
+    }
+    matrixRows.push({
+      rowKey: `work:${work.slug}`,
+      entry: {
+        kind: "work",
+        indexLabel: String(index),
+        workSlug: work.slug,
+        trackVariant: activeTrack.track_variant,
+        title: work.title,
+        byline: bylines,
+      },
+      cellsByReviewerKey: cells,
+      voteSummary,
+    });
+
+    const hotByParagraph = new Map<number, ReviewHotCitedParagraphDto>();
+    const entries: ReviewEntryViewDto[] = [];
+    for (const reviewRow of workReviewRows) {
+      const incoming = citationByTarget.get(reviewRow.id) ?? [];
+      for (const citation of incoming) {
+        const paragraphIndex = citation.target_paragraph_index;
+        const current = hotByParagraph.get(paragraphIndex);
+        hotByParagraph.set(paragraphIndex, {
+          paragraphIndex,
+          citationCount: (current?.citationCount ?? 0) + 1,
+          sampleExcerpt: current?.sampleExcerpt ?? citation.quoted_excerpt,
+        });
+      }
+      if (folded) continue;
+      const entry = buildEntry(
+        reviewRow,
+        citationBySource.get(reviewRow.id) ?? [],
+        citationByTarget.get(reviewRow.id) ?? [],
+        postscriptByReview.get(reviewRow.id) ?? [],
+        secondByReview.get(reviewRow.id) ?? [],
+        viewer,
+      );
+      if (entry !== null) entries.push(entry);
+    }
+    workGroups.push({
+      groupKey: `work:${work.slug}`,
+      work: {
+        kind: "work",
+        indexLabel: String(index),
+        workSlug: work.slug,
+        trackVariant: activeTrack.track_variant,
+        title: work.title,
+        byline: bylines,
+        reviewCount: workReviewRows.length,
+      },
+      hotCitedParagraphs: [...hotByParagraph.values()].sort(
+        (a, b) => b.citationCount - a.citationCount,
+      ),
+      reviews: entries,
+    });
+  }
+
+  const trackDtos = tracks.map((track) => {
+    const trackWorks = matrixRows.filter(
+      (row) => row.entry.kind === "work" && row.entry.trackVariant === track.track_variant,
+    ).length;
+    return {
+      slug: track.slug,
+      name: track.name,
+      variant: track.track_variant,
+      isTeaRoom: track.is_tea_room === 1,
+      workCount: trackWorks,
+      reviewCount: trackCounts.get(track.id) ?? 0,
+    };
+  });
+
+  const viewerState =
+    viewer === null
+      ? null
+      : {
+          canWriteReview: viewer.canWriteReview,
+          submittedWorkSlugs: viewer.submittedWorkSlugs,
+          mySelfWorkSlugs: viewer.mySelfWorkSlugs,
+          mySecondedReviewRefs: viewer.mySecondedReviewRefs,
+          myEditableReviewRefs: viewer.myEditableReviewRefs,
+        };
+
+  return {
+    event,
+    enablePassTicket: eventRow.enable_pass_ticket === 1,
+    isBeforeReviewDeadline,
+    tracks: trackDtos,
+    activeTrackSlug: activeTrack.slug,
+    reviewerTrails: [...reviewerTrailMap.entries()].map(([reviewerTrailKey, meta]) => ({
+      reviewerTrailKey,
+      judgeDisplayName: meta.judgeDisplayName,
+      authorLink: meta.authorLink,
+      reviewCount: meta.reviewCount,
+    })),
+    matrixRows: matrixRows.slice(0, PAGE_SIZE * 4),
+    workGroups: workGroups.slice(0, PAGE_SIZE),
+    teaRoomReviews: teaRoomReviews.slice(0, PAGE_SIZE),
+    nextCursor: visibleWorkReviewCount > PAGE_SIZE * 4 ? String(PAGE_SIZE * 4) : null,
+    viewerState,
+  };
+}
+
+function trailKeyFor(row: ReviewJoinRow, trackSlug: string): string {
+  // A bound judge is stable per event; a free alias is per review so two pen
+  // names owned by the same account can never be linked publicly.
+  return row.judge_id === null ? `review:${row.id}` : opaqueTrail(`${trackSlug}:${row.judge_id}`);
+}
+
+function buildEntry(
+  row: ReviewJoinRow,
+  outgoing: readonly CitationRow[],
+  incoming: readonly CitationRow[],
+  postscripts: readonly PostscriptRow[],
+  seconds: readonly SecondRow[] = [],
+  viewer?: ViewerContext | null,
+): ReviewEntryViewDto | null {
+  const plain = extractVisibleText(row.body_markdown, "count");
+  const outgoingDtos: {
+    citationRef: string;
+    targetReviewRef: string | null;
+    targetJudgeDisplayName: string | null;
+    targetWorkSlug: string | null;
+    targetWorkTitle: string | null;
+    citation: ReviewCitationDto;
+  }[] = outgoing.map((citation) => ({
+    citationRef: citation.id,
+    targetReviewRef: citation.to_review_id,
+    targetJudgeDisplayName: null,
+    targetWorkSlug: row.work_slug,
+    targetWorkTitle: row.work_title,
+    citation: {
+      kind: "quote",
+      quotedExcerpt: citation.quoted_excerpt,
+      quotePrefix: citation.quote_prefix,
+      quoteSuffix: citation.quote_suffix,
+      targetParagraphIndex: citation.target_paragraph_index,
+    },
+  }));
+  const incomingDtos = incoming.map((citation) => ({
+    citationRef: citation.id,
+    fromReviewRef: citation.from_review_id,
+    fromJudgeDisplayName: citation.from_judge_display_name,
+    fromWorkSlug: citation.from_work_slug,
+    fromWorkTitle: citation.from_work_title,
+    quotedExcerpt: citation.quoted_excerpt,
+    quotePrefix: citation.quote_prefix,
+    quoteSuffix: citation.quote_suffix,
+    targetParagraphIndex: citation.target_paragraph_index,
+  }));
+  const postscriptDtos: {
+    postscriptRef: string;
+    postscript: ReviewPostscriptDto;
+    createdDateLabel: string;
+  }[] = postscripts.map((postscript) => ({
+    postscriptRef: postscript.id,
+    postscript: {
+      displayAlias: postscript.display_alias,
+      isWorkAuthor: postscript.is_work_author === 1,
+      contentText: postscript.content_text,
+    },
+    createdDateLabel: postscript.created_at.slice(0, 10),
+  }));
+  const secondDtos: ReviewSecondDto[] = seconds.map((second) => ({
+    judgeDisplayName: second.alias === null || second.alias === "" ? "匿名附议者" : second.alias,
+  }));
+  return {
+    reviewRef: row.id,
+    reviewerTrailKey:
+      row.judge_id === null ? `review:${row.id}` : opaqueTrail(`${row.track_slug}:${row.judge_id}`),
+    judgeDisplayName: row.judge_display_name,
+    isBoundJudge: row.judge_id !== null,
+    judgeAuthorLink:
+      row.judge_author_slug === null
+        ? null
+        : { slug: row.judge_author_slug, displayName: row.judge_author_name ?? "" },
+    publishedDateLabel: row.created_at.slice(0, 10),
+    bodyHtml: row.body_html,
+    excerpt60To85: excerptFor(row.body_markdown),
+    netWordCount: countNetWords(row.body_markdown),
+    isLongReview: row.is_long_review === 1,
+    canVerticalShort: Array.from(plain.replace(/\s+/g, " ").trim()).length <= 36,
+    passVote: row.pass_vote,
+    isEditableByViewer: viewer?.myEditableReviewRefs.includes(row.id) === true,
+    outgoingCitations: outgoingDtos,
+    incomingCitations: incomingDtos,
+    seconds: secondDtos,
+    postscripts: postscriptDtos,
+    archivedRemovedReviews: [],
+  };
+}

@@ -26,6 +26,8 @@ import { prepareImage } from "./images.js";
 import { mineLiteraryClock, writeLiteraryClock, type ClockWork } from "./literary-clock.js";
 import { countPii, escapeHtml, redactPii, type PiiFinding } from "./pii.js";
 import { computeSourceRootHash, parseRoundCode, parseTrackHint, sortInventory } from "./scan.js";
+import type { SheetReviewEntry } from "./convert/xlsx.js";
+import { countWords } from "./text.js";
 import type {
   BundleAuthor,
   BundleComment,
@@ -33,6 +35,7 @@ import type {
   BundleEventTrack,
   BundleManifest,
   BundleMedia,
+  BundleReview,
   BundleRedirect,
   BundleSalonPost,
   BundleSubmission,
@@ -72,6 +75,7 @@ export interface BundleStats {
   readonly works: number;
   readonly workAuthors: number;
   readonly submissions: number;
+  readonly reviews: number;
   readonly comments: number;
   readonly salonPosts: number;
   readonly redirects: number;
@@ -200,6 +204,13 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const seenContentHashes = new Set<string>();
   const seenWorkIds = new Set<string>();
   const reviewTitles = new Set<string>();
+  const rawReviewSheets: {
+    sourceId: string;
+    fileName: string;
+    edition: number | null;
+    trackHint: string | null;
+    entries: readonly SheetReviewEntry[];
+  }[] = [];
   const piiFindings = new Map<string, PiiFinding>();
   let residualPii = 0;
   let limitReached = false;
@@ -260,6 +271,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const handleSheet = (
     sourceId: string,
     sheet: Awaited<ReturnType<typeof convertSource>>,
+    meta: { edition: number | null; trackHint: string | null; fileName: string },
   ): void => {
     if (sheet.kind !== "sheet") return;
     addReport(sheet.sheet.report);
@@ -273,6 +285,15 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     }
     if (sheet.sheet.kind === "review") {
       for (const title of sheet.sheet.workTitles) reviewTitles.add(title);
+      if (sheet.sheet.reviewEntries.length > 0) {
+        rawReviewSheets.push({
+          sourceId,
+          fileName: meta.fileName,
+          edition: meta.edition,
+          trackHint: meta.trackHint,
+          entries: sheet.sheet.reviewEntries,
+        });
+      }
     }
     markSkipped(sourceId, "converted_source");
   };
@@ -384,7 +405,13 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     }
 
     if (conversion.kind === "sheet") {
-      if (!candidate.synthetic) handleSheet(candidate.sourceId, conversion);
+      if (!candidate.synthetic) {
+        handleSheet(candidate.sourceId, conversion, {
+          edition: candidate.edition,
+          trackHint: candidate.trackHint,
+          fileName: candidate.fileName,
+        });
+      }
       return false;
     }
     if (conversion.kind === "image") return false;
@@ -590,10 +617,11 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
             fallbackTitle: extractWorkTitle(basename(member.path)),
           });
           if (sheet.kind === "sheet") {
-            addReport(sheet.sheet.report);
-            if (sheet.sheet.kind === "review") {
-              for (const title of sheet.sheet.workTitles) reviewTitles.add(title);
-            }
+            handleSheet(memberSourceId, sheet, {
+              edition: entry.edition,
+              trackHint: parseTrackHint(member.path) ?? entry.trackHint,
+              fileName: basename(member.path),
+            });
           }
         } catch {
           // 归档内表格失败不影响整包。
@@ -653,6 +681,100 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     if (wxrEntry) markSkipped(wxrEntry.sourceId, "converted_source");
   }
 
+  // 4.5) 历史评议：在全部作品/投稿落定后做标题映射，保持 deterministic id。
+  const reviews: BundleReview[] = [];
+  const workByTitle = new Map<string, BundleWork>();
+  const normalizeTitle = (title: string): string =>
+    title
+      .replace(/[《》〈〉「」『』“”"'’‘\s　·・.,，。!！?？:：;；—\-–_()（）\[\]【】]/gu, "")
+      .toLowerCase();
+  for (const work of works) {
+    const key = normalizeTitle(work.title);
+    if (key.length > 0 && !workByTitle.has(key)) workByTitle.set(key, work);
+  }
+  const findWorkByTitle = (title: string): BundleWork | null => {
+    const key = normalizeTitle(title);
+    if (key.length === 0) return null;
+    const exact = workByTitle.get(key);
+    if (exact) return exact;
+    if (key.length < 2) return null;
+    let best: BundleWork | null = null;
+    let bestDelta = Number.POSITIVE_INFINITY;
+    for (const work of works) {
+      const candidate = normalizeTitle(work.title);
+      if (candidate.length === 0) continue;
+      if (candidate.includes(key) || key.includes(candidate)) {
+        const delta = Math.abs(candidate.length - key.length);
+        if (delta < bestDelta) {
+          best = work;
+          bestDelta = delta;
+        }
+      }
+    }
+    return best;
+  };
+  const submissionByWorkId = new Map(
+    submissions.map((submission) => [submission.workId, submission]),
+  );
+  const anonymousSlots = new Map<string, Map<string, number>>();
+  const anonymousJudgeName = (eventId: string, label: string): string => {
+    let slots = anonymousSlots.get(eventId);
+    if (!slots) {
+      slots = new Map();
+      anonymousSlots.set(eventId, slots);
+    }
+    const key = label.length > 0 ? label : "默认评议位";
+    let slot = slots.get(key);
+    if (slot === undefined) {
+      slot = slots.size + 1;
+      slots.set(key, slot);
+    }
+    return `匿名校验员${String(slot).padStart(2, "0")}`;
+  };
+  for (const raw of rawReviewSheets) {
+    if (raw.edition === null) continue;
+    const event = catalog.eventByEdition.get(raw.edition) ?? null;
+    if (event === null) continue;
+    for (const entry of raw.entries) {
+      const work = findWorkByTitle(entry.workTitle);
+      const sheetHint = /外场/u.test(entry.sheetName) ? "外场" : raw.trackHint;
+      const workTrack =
+        work?.trackId !== null && work?.trackId !== undefined
+          ? (catalog.trackById.get(work.trackId) ?? null)
+          : null;
+      // Title matching may hit a work from another edition with the same title;
+      // never let that drag a review onto a track from the wrong event.
+      const track =
+        (workTrack !== null && workTrack.slug.startsWith(`legacy-${raw.edition}-`)
+          ? workTrack
+          : null) ?? resolveTrackForSource(catalog, raw.edition, raw.sourceId, sheetHint);
+      if (track === null) continue;
+      const judgeDisplayName =
+        raw.edition <= 3
+          ? anonymousJudgeName(event.id, entry.reviewerLabel)
+          : entry.reviewerLabel.length > 0
+            ? entry.reviewerLabel
+            : "评议人";
+      reviews.push({
+        id: deterministicId("review", `${raw.sourceId}:${entry.sheetName}:${entry.cellKey}`),
+        legacySourceId: `${raw.sourceId}::${entry.sheetName}::${entry.cellKey}`,
+        eventId: event.id,
+        trackId: track.slug,
+        submissionId: work ? (submissionByWorkId.get(work.id)?.id ?? null) : null,
+        judgeDisplayName,
+        bodyMarkdown: entry.text,
+        passVote: null,
+        isLongReview: countWords(entry.text) >= 240 ? 1 : 0,
+        importDedupHash: sha256Hex(
+          `${raw.sourceId}\u0000${entry.sheetName}\u0000${entry.cellKey}\u0000${entry.text}`,
+        ),
+        reviewerUserId: null,
+        publishedDateLabel: `${2016 + raw.edition}-01-01`,
+        secondsCount: 0,
+      });
+    }
+  }
+
   // 5) 文学时钟。
   const literaryClock: LiteraryClockEntry[] = mineLiteraryClock(workTexts);
 
@@ -698,6 +820,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     works,
     workAuthors,
     submissions,
+    reviews,
     comments,
     salonPosts,
     redirects,
@@ -741,6 +864,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       works: works.length,
       workAuthors: workAuthors.length,
       submissions: submissions.length,
+      reviews: reviews.length,
       comments: comments.length,
       salonPosts: salonPosts.length,
       redirects: redirects.length,
