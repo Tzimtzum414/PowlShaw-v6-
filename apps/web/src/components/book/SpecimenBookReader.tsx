@@ -5,7 +5,7 @@ import Link from "next/link";
 import { CHAPTER_NOTE_PARAGRAPH_INDEX } from "@powlshaw/contracts";
 import { SITE_COPY, SPECIMEN_COPY } from "@/config/site-copy";
 import { BookTitleBlock } from "@/components/book/BookTitleBlock";
-import { Fleuron } from "@/components/primitives/Fleuron";
+import { Fleuron, FLEURON_VARIANTS } from "@/components/primitives/Fleuron";
 import { Icon } from "@/components/primitives/Icon";
 import { MarginBubbleDrop } from "@/components/primitives/MarginBubbleDrop";
 import { PaperDrawer } from "@/components/primitives/overlays";
@@ -89,7 +89,6 @@ export function SpecimenBookReader() {
 
       <BookTitleBlock
         eyebrow={bookWorkbench.workEyebrow}
-        trackVariant="literary"
         motifTag="浑仪 · 潮汐"
         title={bookWorkbench.workTitle}
         subtitleHook={bookWorkbench.workLead}
@@ -130,7 +129,7 @@ export function SpecimenBookReader() {
             </p>
             <p>{sections.s4SamplePara2}</p>
             <blockquote>{sections.s4Blockquote}</blockquote>
-            <Fleuron variant={idx % 2 === 0 ? "cjk-rings" : "asterism"} />
+            <Fleuron variant={FLEURON_VARIANTS[idx % FLEURON_VARIANTS.length] ?? "cjk-rings"} />
           </section>
         ))}
       </div>

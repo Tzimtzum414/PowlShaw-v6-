@@ -1,79 +1,187 @@
-export type FleuronVariant = "floral" | "asterism" | "cjk-rings";
+import {
+  normalizeFleuronStyle,
+  type ActiveFleuronStyle,
+  type FleuronStyleCompatInput,
+} from "@powlshaw/contracts";
+
+export const FLEURON_VARIANTS = [
+  "cjk-rings",
+  "feather",
+  "twig",
+  "eclipse-phases",
+  "arch-portal",
+] as const;
+
+export type FleuronVariant = (typeof FLEURON_VARIANTS)[number];
+export type LegacyFleuronVariant = "floral" | "asterism" | "ivy" | "triple_zero";
 
 export interface FleuronProps {
-  variant?: FleuronVariant;
-  className?: string;
+  variant?: FleuronStyleCompatInput | undefined;
+  className?: string | undefined;
+}
+
+export const FLEURON_VARIANT_LABELS: Record<FleuronVariant, string> = {
+  "cjk-rings": "东亚古典三连零（〇〇〇）",
+  feather: "破晓白鸟孤羽",
+  twig: "东亚折枝新芽",
+  "eclipse-phases": "日蚀三阶微相",
+  "arch-portal": "微雕石拱门印",
+};
+
+const ACTIVE_TO_VARIANT: Readonly<Record<ActiveFleuronStyle, FleuronVariant>> = {
+  cjk_rings: "cjk-rings",
+  feather: "feather",
+  twig: "twig",
+  eclipse_phases: "eclipse-phases",
+  arch_portal: "arch-portal",
+};
+
+function resolveFleuronVariant(variant: FleuronStyleCompatInput = "cjk_rings"): FleuronVariant {
+  return ACTIVE_TO_VARIANT[normalizeFleuronStyle(variant)];
+}
+
+function FleuronHairlines({
+  leftEnd,
+  rightStart,
+}: Readonly<{ leftEnd: number; rightStart: number }>) {
+  return (
+    <>
+      <line
+        x1="16"
+        y1="24"
+        x2={leftEnd}
+        y2="24"
+        stroke="currentColor"
+        strokeWidth="1"
+        opacity="0.45"
+      />
+      <line
+        x1={rightStart}
+        y1="24"
+        x2="244"
+        y2="24"
+        stroke="currentColor"
+        strokeWidth="1"
+        opacity="0.45"
+      />
+    </>
+  );
+}
+
+function renderFleuronArtwork(variant: FleuronVariant) {
+  switch (variant) {
+    case "cjk-rings":
+      return (
+        <>
+          <FleuronHairlines leftEnd={76} rightStart={184} />
+          <circle cx="102" cy="24" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="130" cy="24" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="158" cy="24" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </>
+      );
+    case "feather":
+      return (
+        <>
+          <FleuronHairlines leftEnd={88} rightStart={172} />
+          <path d="M104 30 C118 24 136 16 156 14 C146 24 132 30 116 30 Z" fill="currentColor" />
+          <path
+            d="M100 32 L156 14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+        </>
+      );
+    case "twig":
+      return (
+        <>
+          <FleuronHairlines leftEnd={86} rightStart={174} />
+          <path
+            d="M104 28 C120 26 138 22 156 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <path d="M124 24 C122 14 130 10 138 14 C134 20 128 24 124 24 Z" fill="currentColor" />
+          <path d="M138 22 C142 30 150 32 156 28 C150 24 144 22 138 22 Z" fill="currentColor" />
+        </>
+      );
+    case "eclipse-phases":
+      return (
+        <>
+          <FleuronHairlines leftEnd={80} rightStart={180} />
+          <circle
+            cx="102"
+            cy="24"
+            r="6.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            opacity="0.7"
+          />
+          <path d="M102 17.5 A6.5 6.5 0 0 0 102 30.5 Z" fill="currentColor" />
+          <circle
+            cx="130"
+            cy="24"
+            r="10.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1"
+            opacity="0.55"
+          />
+          <circle cx="130" cy="24" r="7.5" fill="currentColor" />
+          <circle
+            cx="158"
+            cy="24"
+            r="6.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            opacity="0.7"
+          />
+          <path d="M158 17.5 A6.5 6.5 0 0 1 158 30.5 Z" fill="currentColor" />
+        </>
+      );
+    case "arch-portal":
+      return (
+        <>
+          <FleuronHairlines leftEnd={96} rightStart={164} />
+          <path
+            d="M116 36 V20 A14 14 0 0 1 144 20 V36 H138 V21 A8 8 0 0 0 122 21 V36 Z"
+            fill="currentColor"
+          />
+          <circle cx="130" cy="24" r="2.2" fill="currentColor" />
+        </>
+      );
+  }
 }
 
 /**
- * Classical chapter & section divider ornament (`02 §R4, §R5`, `AST-22`, `D60`).
- * Renders Western (`❧`, `⁂`) and East Asian triple-ring (`〇〇〇`) purely as `0.8em` inline SVGs
- * in `--ink-muted` to eliminate cross-font missing-glyph fallback, with `1 --lh` vertical breathing room.
+ * V6 Phase B chapter & section divider ornaments (`02 §R4, §R5`, `AST-22`, Round 2 locked set).
+ * Renders the 5 selected horizontal-hairline SVG emblems (`160–220px` responsive measure) in `--ink-muted`,
+ * while safely mapping legacy `@powlshaw/contracts` `FLEURON_STYLES` values (`ivy`, `asterism`, `triple_zero`).
  */
 export function Fleuron({ variant = "cjk-rings", className = "" }: Readonly<FleuronProps>) {
+  const resolved = resolveFleuronVariant(variant);
+
   return (
     <div
       role="separator"
       className={`my-[var(--spacing-1)] flex items-center justify-center text-[var(--ink-muted)] select-none ${className}`.trim()}
     >
-      {variant === "cjk-rings" ? (
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 44 12"
-          aria-hidden="true"
-          className="h-[0.8em] w-auto overflow-visible"
-        >
-          <circle cx="6" cy="6" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.25" />
-          <circle cx="22" cy="6" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.25" />
-          <circle cx="38" cy="6" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.25" />
-        </svg>
-      ) : variant === "asterism" ? (
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 24 20"
-          aria-hidden="true"
-          className="h-[0.9em] w-auto overflow-visible"
-        >
-          {/* Top star */}
-          <path
-            d="M12 1.2v5.6M9.5 2.6l5 2.8M14.5 2.6l-5 2.8"
-            stroke="currentColor"
-            strokeWidth="1.2"
-            strokeLinecap="square"
-          />
-          {/* Bottom-left star */}
-          <path
-            d="M5.5 11.6v5.6M3 13l5 2.8M8 13l-5 2.8"
-            stroke="currentColor"
-            strokeWidth="1.2"
-            strokeLinecap="square"
-          />
-          {/* Bottom-right star */}
-          <path
-            d="M18.5 11.6v5.6M16 13l5 2.8M21 13l-5 2.8"
-            stroke="currentColor"
-            strokeWidth="1.2"
-            strokeLinecap="square"
-          />
-        </svg>
-      ) : (
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 28 18"
-          aria-hidden="true"
-          className="h-[0.9em] w-auto overflow-visible"
-        >
-          {/* Aldine leaf / floral heart fleuron (`❧`) */}
-          <path
-            d="M15.5 3.2c-3.4-2.2-8.2-.4-8.8 3.8-.5 3.3 2.3 6.2 6.8 6.8 3.2.4 6.1-.8 8.3-3.2M15.5 3.2c2.1 1.4 2.4 4.3.5 6-1.6 1.4-4.1 1.1-5.2-.6-.9-1.4-.4-3.2 1.1-3.9M9.2 12.2c-2.6 1.5-4.4 2.8-6.4 4.2M21.8 10.6c1.5-1.5 2.6-3.5 2.2-5.6-.4-2-2.2-3.2-4.1-2.8"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            strokeLinecap="square"
-            strokeLinejoin="miter"
-          />
-        </svg>
-      )}
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width={260}
+        height={48}
+        viewBox="0 0 260 48"
+        aria-hidden="true"
+        focusable="false"
+        className="h-auto w-[11.25rem] max-w-full shrink-0 sm:w-[13.75rem]"
+      >
+        {renderFleuronArtwork(resolved)}
+      </svg>
     </div>
   );
 }

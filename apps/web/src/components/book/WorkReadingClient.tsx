@@ -1,0 +1,594 @@
+"use client";
+
+/**
+ * Refactoring UI Constraint Brief (`04 §3.2`, `D74`, `D75`):
+ * - Primary content: Staggered `<BookTitleBlock />` + isolated `.work-skin-canvas` literary prose folio.
+ * - Secondary content: Multi-chapter nav, BGM epigraph, optional read-only `[查看装帧源码]` drawer, 4-way intertextual backlinks, adjacent volume micro-nav.
+ * - Tertiary content: Update stamp, color-policy standard-paper notice, single-layer comments, colophon.
+ * - Tokens: `--bg-sheet`, `--bg-whisper`, `--ink-primary/secondary/muted`, `--accent-vermilion-ink`, `--ws-*` 7 work-scoped vars.
+ */
+
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import Link from "next/link";
+import {
+  extractCustomCssArtistNote,
+  type PrivateWorkViewerStateDto,
+  type WorkReadingViewDto,
+  type WorkTypographyConfigDto,
+} from "@powlshaw/contracts";
+import { P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { Colophon } from "@/components/editorial/Colophon";
+import { Fleuron, Icon, PaperButton, PaperDrawer } from "@/components/primitives";
+import {
+  setGlobalStandardPaper,
+  setWorkStandardPaperOverride,
+  useReaderPrefs,
+} from "@/lib/ui/reader-prefs";
+import { BookTitleBlock } from "./BookTitleBlock";
+import { LongGalleryViewer } from "./LongGalleryViewer";
+import { PdfSpreadViewer } from "./PdfSpreadViewer";
+import { WorkBacklinksBar } from "./WorkBacklinksBar";
+import { WorkCommentsSection } from "./WorkCommentsSection";
+
+const FONT_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["bodyFont"], string>> = {
+  genryumin: '"GenRyuMin", "Noto Serif SC", serif',
+  source_han_serif: '"Noto Serif SC", "Source Han Serif SC", serif',
+  lxgw_wenkai: '"Zhuque Fangsong", "STFangsong", "FangSong", serif',
+  newsreader: '"Newsreader", Georgia, serif',
+  jetbrains_mono: '"JetBrains Mono", ui-monospace, monospace',
+};
+
+const MEASURE_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["measureWidth"], string>> = {
+  narrow_32: "min(100%, 32em)",
+  standard_40: "min(100%, clamp(32em, 40em, 720px))",
+  wide_44: "min(100%, 44em)",
+};
+
+function subscribeAuthCookie(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("focus", onStoreChange);
+  window.addEventListener("ps-auth-change", onStoreChange);
+  return () => {
+    window.removeEventListener("focus", onStoreChange);
+    window.removeEventListener("ps-auth-change", onStoreChange);
+  };
+}
+
+function readLoggedInCookieClient(): boolean {
+  if (typeof document === "undefined") return false;
+  return /(?:^|;\s*)ps_logged_in=1(?:;|$)/.test(document.cookie);
+}
+
+export interface WorkReadingClientProps {
+  view: WorkReadingViewDto;
+}
+
+export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
+  const workCopy = SITE_COPY.pages.work;
+  const p2Work = P2_UI_COPY.work;
+  const readerBar = SITE_COPY.chrome.readerBar;
+
+  const isLoggedIn = useSyncExternalStore(
+    subscribeAuthCookie,
+    readLoggedInCookieClient,
+    () => false,
+  );
+  const { effectiveStandardPaper, globalStandardPaper } = useReaderPrefs(view.work.slug);
+
+  const [viewerState, setViewerState] = useState<PrivateWorkViewerStateDto | null>(null);
+  const [tocOpen, setTocOpen] = useState<boolean>(false);
+  const [skinSourceOpen, setSkinSourceOpen] = useState<boolean>(false);
+  const [copiedCss, setCopiedCss] = useState<boolean>(false);
+  const [bgmExpanded, setBgmExpanded] = useState<boolean>(false);
+  const proseRef = useRef<HTMLDivElement | null>(null);
+
+  // On-demand private viewer state: strictly ZERO requests when `ps_logged_in=1` is absent
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    const controller = new AbortController();
+    void fetch(`/api/private/work-state/${encodeURIComponent(view.work.slug)}`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as PrivateWorkViewerStateDto;
+      })
+      .then((data) => {
+        if (data) setViewerState(data);
+      })
+      .catch(() => {
+        // Ignore abort or transient offline failures
+      });
+    return () => controller.abort();
+  }, [isLoggedIn, view.work.slug]);
+
+  const effectiveViewerState = isLoggedIn ? viewerState : null;
+
+  const parsedSkinSource = useMemo(() => {
+    if (!view.rawCustomCssSource) return null;
+    return extractCustomCssArtistNote(view.rawCustomCssSource);
+  }, [view.rawCustomCssSource]);
+
+  const pdfAttachment = useMemo(
+    () => view.attachments.find((item) => item.kind === "pdf") ?? null,
+    [view.attachments],
+  );
+  const galleryAttachments = useMemo(
+    () => view.attachments.filter((item) => item.kind === "gallery_image"),
+    [view.attachments],
+  );
+
+  const effectivePreset = effectiveStandardPaper ? "classic_book" : view.work.layoutPreset;
+  const shouldInjectWorkskinCss = !effectiveStandardPaper && view.compiledScopedCss.length > 0;
+  // Sol P0 #6: wrap author workskin CSS in lower-priority `@layer workskin` so unlayered system
+  // components (`.ps-block-heimu`, `.ps-system-ui`, reading chrome) always win the cascade.
+  const layeredWorkskinCss = useMemo(
+    () => (shouldInjectWorkskinCss ? `@layer workskin {\n${view.compiledScopedCss}\n}` : ""),
+    [shouldInjectWorkskinCss, view.compiledScopedCss],
+  );
+  const showColorPolicyNotice =
+    !effectiveStandardPaper &&
+    (view.colorSchemePolicy === "light_only" || view.colorSchemePolicy === "custom_only");
+
+  // Sol P0 #6: ensure every `.ps-block-heimu` spoiler inside prose is keyboard focusable & ARIA-exposed
+  useEffect(() => {
+    const container = proseRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>(".ps-block-heimu");
+    nodes.forEach((node) => {
+      if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+      if (!node.hasAttribute("role")) node.setAttribute("role", "button");
+      const revealed = node.getAttribute("data-revealed") === "true";
+      node.setAttribute("aria-pressed", revealed ? "true" : "false");
+    });
+  }, [view.reading.contentHtml]);
+
+  const toggleHeimuElement = (heimu: HTMLElement) => {
+    const next = heimu.getAttribute("data-revealed") !== "true";
+    heimu.setAttribute("data-revealed", next ? "true" : "false");
+    heimu.setAttribute("aria-pressed", next ? "true" : "false");
+  };
+
+  const canvasStyle = useMemo(() => {
+    if (effectiveStandardPaper) {
+      return undefined;
+    }
+    return {
+      "--ws-display-font": FONT_CSS_MAP[view.typography.displayFont],
+      "--ws-body-font": FONT_CSS_MAP[view.typography.bodyFont],
+      maxWidth: MEASURE_CSS_MAP[view.typography.measureWidth],
+    } as CSSProperties;
+  }, [effectiveStandardPaper, view.typography]);
+
+  const handleProseClick = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    const heimu = target?.closest<HTMLElement>(".ps-block-heimu");
+    if (heimu) {
+      toggleHeimuElement(heimu);
+    }
+  };
+
+  const handleProseKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target as HTMLElement | null;
+    const heimu = target?.closest<HTMLElement>(".ps-block-heimu");
+    if (heimu) {
+      event.preventDefault();
+      toggleHeimuElement(heimu);
+    }
+  };
+
+  const handleCopySource = async () => {
+    if (!view.rawCustomCssSource) return;
+    try {
+      await navigator.clipboard.writeText(view.rawCustomCssSource);
+      setCopiedCss(true);
+      window.setTimeout(() => setCopiedCss(false), 2000);
+    } catch {
+      // Ignore clipboard denials
+    }
+  };
+
+  const authorLine =
+    view.bylines.kind === "anonymous" ? (
+      <span className="font-[family-name:var(--font-mono)] text-[12px]">
+        {view.bylines.stageAliasCode}
+      </span>
+    ) : (
+      <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        {view.bylines.authors.map((au, idx) => (
+          <span key={au.slug} className="inline-flex items-baseline gap-1">
+            {idx > 0 ? <span aria-hidden="true">·</span> : null}
+            <Link
+              href={`/authors/${encodeURIComponent(au.slug)}`}
+              className="text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+            >
+              {au.displayName}
+            </Link>
+          </span>
+        ))}
+      </span>
+    );
+
+  const eyebrowText = view.backlinks.volume?.title ?? p2Work.eyebrowFallback;
+  const hasSidenotes = view.reading.sidenotes.length > 0;
+  const useAncientSidenotesGrid =
+    !effectiveStandardPaper && (effectivePreset === "ancient_sidenotes" || hasSidenotes);
+
+  return (
+    <div className="flex flex-col">
+      {/* Inject server-validated scoped CSS inside lower-priority `@layer workskin` ONLY when Standard Paper is OFF */}
+      {layeredWorkskinCss ? <style>{layeredWorkskinCss}</style> : null}
+
+      {/* Color Scheme Policy Notice (`light_only` / `custom_only`) + Dual-Layer Standard Paper Controls */}
+      {showColorPolicyNotice || effectiveStandardPaper ? (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-y border-[var(--border-hair)] bg-[var(--bg-whisper)] px-3 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+          <span>
+            {effectiveStandardPaper
+              ? globalStandardPaper
+                ? `${readerBar.standardPaper}（${p2Work.standardPaperScopeGlobal}）`
+                : `${readerBar.standardPaper}（${p2Work.standardPaperScopeSingle}）`
+              : view.colorSchemePolicy === "light_only"
+                ? readerBar.lightOnlyNotice
+                : readerBar.customOnlyNotice}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {!effectiveStandardPaper ? (
+              <button
+                type="button"
+                onClick={() => setWorkStandardPaperOverride(view.work.slug, true)}
+                className="min-h-[36px] cursor-pointer border-0 bg-transparent px-1 text-[var(--accent-vermilion-ink)] underline-offset-[0.2em] hover:underline"
+              >
+                [ {p2Work.standardPaperScopeSingle} ]
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setWorkStandardPaperOverride(view.work.slug, false)}
+                  className="min-h-[36px] cursor-pointer border-0 bg-transparent px-1 text-[var(--ink-primary)] underline-offset-[0.2em] hover:underline"
+                >
+                  [ {readerBar.originalSkin} ]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGlobalStandardPaper(!globalStandardPaper)}
+                  className="min-h-[36px] cursor-pointer border-0 bg-transparent px-1 text-[var(--ink-muted)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+                >
+                  [ {globalStandardPaper ? "取消全站标准纸本" : p2Work.standardPaperScopeGlobal} ]
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Staggered Editorial Book Title Block (`BookTitleBlock` + optional `motifTag`, zero D73 rule cards) */}
+      <BookTitleBlock
+        eyebrow={eyebrowText}
+        motifTag={view.work.motifTag || null}
+        title={view.work.title}
+        subtitleHook={view.work.subtitleHook || null}
+        authorLine={authorLine}
+        wordCount={view.work.wordCount}
+        publishedDateLabel={view.publishedDateLabel}
+      />
+
+      {/* Multi-Chapter Header Strip */}
+      {view.currentChapter ? (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-y border-[var(--border-hair)] py-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium">
+          <span className="font-[family-name:var(--font-display-serif)] text-[1rem] text-[var(--ink-primary)]">
+            {view.currentChapter.title}
+          </span>
+          <button
+            type="button"
+            onClick={() => setTocOpen(true)}
+            className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border-0 bg-transparent px-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
+          >
+            <Icon name="list" size={14} />
+            <span>[ {workCopy.chapterDirectory} ]</span>
+          </button>
+        </div>
+      ) : null}
+
+      {/* Isolated Work-Skin Canvas (`isolation: isolate; z-index: 0; overflow: clip; contain: layout paint`) */}
+      <div className={useAncientSidenotesGrid ? "ps-ancient-layout-grid" : ""}>
+        <div
+          className="work-skin-canvas mx-auto w-full"
+          data-layout-preset={effectivePreset}
+          data-color-policy={effectiveStandardPaper ? "follow_site" : view.colorSchemePolicy}
+          style={canvasStyle}
+        >
+          {/* Multimodal: Scriptless `pdf_spread` */}
+          {effectivePreset === "pdf_spread" ? (
+            pdfAttachment ? (
+              <PdfSpreadViewer
+                pdfUrl={`/api/media/works/${encodeURIComponent(view.work.slug)}/${encodeURIComponent(pdfAttachment.fileName)}`}
+                fileName={pdfAttachment.fileName}
+                declaredPageCount={pdfAttachment.pageCount}
+              />
+            ) : (
+              <p className="my-4 border border-dashed border-[var(--border-control)] p-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                {p2Work.pdfEmptyNotice}
+              </p>
+            )
+          ) : null}
+
+          {/* Multimodal: `long_gallery` */}
+          {effectivePreset === "long_gallery" ? (
+            <LongGalleryViewer workSlug={view.work.slug} images={galleryAttachments} />
+          ) : null}
+
+          {/* Primary Sanitized Work Prose Body */}
+          {view.reading.contentHtml.trim().length > 0 ? (
+            <div
+              ref={proseRef}
+              onClick={handleProseClick}
+              onKeyDown={handleProseKeyDown}
+              data-paragraph-mode={view.typography.indentMode}
+              className="ps-prose ps-work-body"
+              dangerouslySetInnerHTML={{ __html: view.reading.contentHtml }}
+            />
+          ) : null}
+        </div>
+
+        {/* Sidenotes Corridor (mounted sibling to `.work-skin-canvas` so `overflow: clip` never clips notes) */}
+        {hasSidenotes ? (
+          <aside
+            aria-label={p2Work.sidenotesDrawerTitle}
+            className="ps-sidenotes-corridor font-[family-name:var(--font-marginalia)] text-[var(--font-marginalia-size)] leading-[1.7] text-[var(--ink-secondary)]"
+          >
+            <h2 className="m-0 mb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+              {p2Work.sidenotesDrawerTitle}
+            </h2>
+            <ol className="m-0 list-none space-y-3 p-0">
+              {view.reading.sidenotes.map((note) => (
+                <li key={note.id} id={`sidenote-${note.id}`} className="flex gap-2">
+                  <span className="shrink-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--accent-vermilion-ink)]">
+                    [{note.label}]
+                  </span>
+                  <div
+                    className="min-w-0 flex-1"
+                    dangerouslySetInnerHTML={{ __html: note.contentHtml }}
+                  />
+                </li>
+              ))}
+            </ol>
+          </aside>
+        ) : null}
+      </div>
+
+      {/* Chapter End Fleuron + Update Stamp + BGM Micro-Box + Read-Only `[查看装帧源码]` Trigger */}
+      <div className="mt-[var(--spacing-2)] flex flex-col items-center gap-4">
+        <Fleuron variant={view.typography.fleuronStyle} />
+
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hair)] pt-4">
+          <div className="flex flex-wrap items-center gap-4">
+            {view.updatedStampLabel ? (
+              <span className="border border-[var(--accent-vermilion)] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[11.5px] tracking-[0.06em] text-[var(--accent-vermilion-ink)]">
+                {view.updatedStampLabel}
+              </span>
+            ) : null}
+
+            {view.reading.bgm ? (
+              <button
+                type="button"
+                aria-expanded={bgmExpanded}
+                onClick={() => setBgmExpanded((prev) => !prev)}
+                className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
+              >
+                <Icon name="music" size={14} />
+                <span>
+                  {workCopy.bgmBoxTrigger} · {view.reading.bgm.title}
+                </span>
+              </button>
+            ) : null}
+          </div>
+
+          {/* D75 Strict Read-Only `[查看装帧源码]` Trigger: ONLY when `rawCustomCssSource !== null` */}
+          {view.rawCustomCssSource !== null && parsedSkinSource ? (
+            <button
+              type="button"
+              onClick={() => setSkinSourceOpen(true)}
+              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-transparent px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
+            >
+              <Icon name="code-2" size={14} />
+              <span>[ {workCopy.viewSkinSourceAction} ]</span>
+            </button>
+          ) : null}
+        </div>
+
+        {/* Expanded BGM Accompaniment Micro-Box */}
+        {bgmExpanded && view.reading.bgm ? (
+          <div className="w-full border border-[var(--border-hair)] border-l-2 border-l-[var(--ink-primary)] bg-[var(--bg-whisper)] px-4 py-3">
+            <p className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] text-[var(--ink-primary)]">
+              {view.reading.bgm.title}
+              {view.reading.bgm.artist ? (
+                <span className="ml-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                  — {view.reading.bgm.artist}
+                </span>
+              ) : null}
+            </p>
+            {view.reading.bgm.lyricQuote ? (
+              <p className="m-0 mt-1.5 font-[family-name:var(--font-marginalia)] text-[0.88rem] text-[var(--ink-secondary)]">
+                「{view.reading.bgm.lyricQuote}」
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Author Postscripts (when signed & non-empty) */}
+        {view.bylines.kind === "signed" &&
+        view.bylines.authors.some((a) => a.postscriptMarkdown.trim().length > 0) ? (
+          <div className="w-full border-t border-[var(--border-hair)] pt-4">
+            {view.bylines.authors
+              .filter((a) => a.postscriptMarkdown.trim().length > 0)
+              .map((au) => (
+                <div key={au.slug} className="mb-3 last:mb-0">
+                  <p className="m-0 mb-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                    作者附言 · {au.displayName}
+                  </p>
+                  <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.92rem] leading-[1.8] whitespace-pre-wrap text-[var(--ink-secondary)]">
+                    {au.postscriptMarkdown}
+                  </p>
+                </div>
+              ))}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Multi-Chapter Footer Navigation */}
+      {view.currentChapter ? (
+        <nav
+          aria-label={workCopy.chapterDirectory}
+          className="mt-[var(--spacing-1)] flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hair)] pt-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium"
+        >
+          {view.currentChapter.prevChapterSlug ? (
+            <Link
+              href={`/works/${encodeURIComponent(view.work.slug)}/${encodeURIComponent(view.currentChapter.prevChapterSlug)}`}
+              className="inline-flex min-h-[44px] items-center text-[var(--ink-primary)] no-underline hover:underline"
+            >
+              {workCopy.prevChapter}
+            </Link>
+          ) : (
+            <span />
+          )}
+
+          <button
+            type="button"
+            onClick={() => setTocOpen(true)}
+            className="inline-flex min-h-[44px] cursor-pointer items-center border-0 bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
+          >
+            [ {workCopy.chapterDirectory} ]
+          </button>
+
+          {view.currentChapter.nextChapterSlug ? (
+            <Link
+              href={`/works/${encodeURIComponent(view.work.slug)}/${encodeURIComponent(view.currentChapter.nextChapterSlug)}`}
+              className="inline-flex min-h-[44px] items-center text-[var(--ink-primary)] no-underline hover:underline"
+            >
+              {workCopy.nextChapter}
+            </Link>
+          ) : (
+            <span />
+          )}
+        </nav>
+      ) : null}
+
+      {/* Four-Way Silent Intertextual Backlinks + Adjacent Volume Navigation & `✜ 随机串门` */}
+      <WorkBacklinksBar
+        workSlug={view.work.slug}
+        backlinks={view.backlinks}
+        adjacentNavigation={view.adjacentNavigation}
+        markSummary={view.markSummary}
+        viewerState={effectiveViewerState}
+        isLoggedIn={isLoggedIn}
+      />
+
+      {/* End-of-Work Single-Layer Comments (`Tier-B WorkCommentsSection`) */}
+      <div className="mt-[var(--spacing-2)]">
+        <WorkCommentsSection
+          workSlug={view.work.slug}
+          initialComments={view.comments}
+          viewerState={effectiveViewerState}
+          isLoggedIn={isLoggedIn}
+        />
+      </div>
+
+      {/* End-of-Book Colophon */}
+      <div className="mt-[var(--spacing-2)]">
+        <Colophon />
+      </div>
+
+      {/* Chapter TOC Overlay Drawer */}
+      <PaperDrawer
+        open={tocOpen}
+        onClose={() => setTocOpen(false)}
+        title={p2Work.tocDrawerTitle}
+        side="left"
+      >
+        <ol className="m-0 list-none space-y-1 p-0">
+          {view.toc.map((item, idx) => {
+            const href = item.chapterSlug
+              ? `/works/${encodeURIComponent(view.work.slug)}/${encodeURIComponent(item.chapterSlug)}`
+              : `#${item.id}`;
+            const active =
+              item.chapterSlug !== null && item.chapterSlug === view.currentChapter?.slug;
+            return (
+              <li key={item.id}>
+                <Link
+                  href={href}
+                  onClick={() => setTocOpen(false)}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-h-[44px] items-baseline justify-between gap-2 px-2.5 py-2 text-[var(--ink-primary)] no-underline ${
+                    active
+                      ? "border-l-2 border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] font-medium"
+                      : "hover:bg-[var(--bg-whisper)]"
+                  }`}
+                >
+                  <span className="font-[family-name:var(--font-display-serif)] text-[0.94rem]">
+                    <span className="mr-2 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                    {item.title}
+                  </span>
+                  {item.wordCount !== null ? (
+                    <span className="shrink-0 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      {item.wordCount.toLocaleString("en-US")}
+                    </span>
+                  ) : null}
+                </Link>
+              </li>
+            );
+          })}
+        </ol>
+      </PaperDrawer>
+
+      {/* Read-Only `[查看装帧源码]` Drawer with Taper-Style Extracted Artist Note (`D75`) */}
+      {view.rawCustomCssSource !== null && parsedSkinSource ? (
+        <PaperDrawer
+          open={skinSourceOpen}
+          onClose={() => setSkinSourceOpen(false)}
+          title={workCopy.viewSkinSourceTitle}
+          side="right"
+        >
+          <div className="flex flex-col gap-4">
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-muted)]">
+              {p2Work.skinSourceReadonlyHint}
+            </p>
+
+            {parsedSkinSource.artistNote ? (
+              <div className="border-l-2 border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-3.5 py-3">
+                <p className="m-0 mb-1 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--accent-vermilion-ink)]">
+                  {workCopy.skinArtistNoteHeading}
+                </p>
+                <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.92rem] leading-[1.75] whitespace-pre-wrap text-[var(--ink-primary)]">
+                  {parsedSkinSource.artistNote}
+                </p>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-end">
+              <PaperButton variant="secondary" onClick={() => void handleCopySource()}>
+                {copiedCss ? p2Work.skinSourceCopied : p2Work.skinSourceCopyAction}
+              </PaperButton>
+            </div>
+
+            <pre className="m-0 max-h-[60vh] overflow-auto border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-3 font-[family-name:var(--font-mono)] text-[12px] leading-[1.6] text-[var(--ink-primary)]">
+              <code>{parsedSkinSource.cssBody || view.rawCustomCssSource}</code>
+            </pre>
+          </div>
+        </PaperDrawer>
+      ) : null}
+    </div>
+  );
+}

@@ -1,7 +1,9 @@
+@layer workskin;
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./generated-fonts.css";
 @import "./generated-textures.css";
+@import "./presets/index.css";
 
 html {
   scrollbar-gutter: stable;
@@ -141,10 +143,33 @@ h1[tabindex="-1"]:focus-visible {
   stroke-linejoin: miter;
 }
 
-/* Prologue epigraph balanced phrase wrapping (`09 §2.1`) */
+/* Prologue epigraph balanced phrase wrapping & dual-ink lead quotation marks (`09 §2.1`, D74) */
 .ps-epigraph-balance {
   text-wrap: balance;
   word-break: auto-phrase;
+}
+
+#ps-epigraph-lead:not(:empty)::before {
+  content: "“";
+}
+
+#ps-epigraph-lead:not(:empty)::after {
+  content: "”";
+}
+
+@keyframes ps-epigraph-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ps-epigraph-fade {
+  animation: ps-epigraph-fade-in 240ms var(--ease-editorial) both;
 }
 
 /* Prologue Dual-Hairline Interlocking GateFrameButton (`02 §5.1.1`, `D66`, Scheme B) */
@@ -264,7 +289,7 @@ h1[tabindex="-1"]:focus-visible {
   color: currentColor;
 }
 
-/* V6 Primary Ritual Action: Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
+/* V6 Primary Ritual Action: Enhanced Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
 .ps-arictia-btn {
   --offset: 6px;
   --bsize: 1px;
@@ -273,8 +298,8 @@ h1[tabindex="-1"]:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 7px 20px;
+  gap: 7px;
+  padding: 8px 22px;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -287,11 +312,46 @@ h1[tabindex="-1"]:focus-visible {
   cursor: pointer;
   box-shadow: inset 0 0 0 var(--bsize) currentColor;
   transition:
-    background-color 0.55s ease,
-    color 0.35s ease;
+    color 0.32s var(--ease-editorial),
+    transform 0.16s var(--ease-editorial);
 }
 
-@media (pointer: coarse) {
+.ps-arictia-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: var(--arictia-hover-bg);
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+  transition: transform 0.42s var(--ease-editorial);
+}
+
+.ps-arictia-btn::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid currentColor;
+  opacity: 0;
+  transform: scale(0.96);
+  pointer-events: none;
+  transition:
+    opacity 0.34s var(--ease-editorial),
+    transform 0.42s var(--ease-editorial);
+}
+
+.ps-arictia-btn > * {
+  position: relative;
+  z-index: 1;
+}
+
+.ps-arictia-btn__glyph {
+  display: inline-block;
+  line-height: 1;
+  transition: transform 0.42s var(--ease-editorial);
+}
+
+@media (pointer: coarse), (max-width: 639px) {
   .ps-arictia-btn {
     min-height: 44px;
     min-width: 44px;
@@ -315,14 +375,89 @@ h1[tabindex="-1"]:focus-visible {
   box-shadow: inset 0 0 0 var(--bsize) var(--disabled-border);
 }
 
-.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]),
-.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--arictia-hover-bg);
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"])::before,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"])::before {
+  transform: scaleX(1);
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"])::after,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"])::after {
+  opacity: 0.28;
+  transform: scale(1);
+}
+
+.ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__glyph,
+.ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__glyph {
+  transform: rotate(90deg);
+}
+
+.ps-arictia-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(1px);
 }
 
 .ps-arictia-btn:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 8px;
+}
+
+/* Spine-Underline Secondary Cover Action (`评议区` / `提问箱`) */
+.ps-spine-action {
+  position: relative;
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 0.4rem;
+  padding-inline: 2px;
+  font-family: var(--font-body-serif);
+  font-size: 0.9rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--ink-secondary);
+  text-decoration: none;
+  transition: color 0.24s var(--ease-editorial);
+}
+
+.ps-spine-action::before,
+.ps-spine-action::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.ps-spine-action::before {
+  background-color: var(--border-control);
+  opacity: 0.55;
+}
+
+.ps-spine-action::after {
+  background-color: var(--accent-vermilion);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.36s var(--ease-editorial);
+}
+
+.ps-spine-action__arrow {
+  display: inline-block;
+  transition: transform 0.32s var(--ease-editorial);
+}
+
+.ps-spine-action:hover,
+.ps-spine-action:focus-visible {
+  color: var(--accent-vermilion-ink);
+}
+
+.ps-spine-action:hover::after,
+.ps-spine-action:focus-visible::after {
+  transform: scaleX(1);
+}
+
+.ps-spine-action:hover .ps-spine-action__arrow,
+.ps-spine-action:focus-visible .ps-spine-action__arrow {
+  transform: translateX(4px);
 }
 
 .ps-arictia-btn__h,
@@ -386,22 +521,42 @@ h1[tabindex="-1"]:focus-visible {
   border-top-width: 0;
 }
 
-/* Inline Heimu Spoiler Block (`02 §3.3`) */
+/* Inline Heimu Spoiler Block (`02 §3.3`, Sol P0 #6 Cascade-Layer Protected System Component) */
+.work-skin-canvas .ps-block-heimu,
 .ps-block-heimu {
   background-color: var(--heimu-bg);
   color: var(--heimu-bg);
   padding-inline: 0.18em;
+  border-radius: 0;
   cursor: pointer;
+  text-decoration: none;
+  -webkit-text-fill-color: var(--heimu-bg);
   transition:
     background-color var(--dur-hover) var(--ease-editorial),
     color var(--dur-hover) var(--ease-editorial);
 }
 
+.work-skin-canvas .ps-block-heimu *,
+.ps-block-heimu * {
+  color: inherit;
+  -webkit-text-fill-color: inherit;
+}
+
+.work-skin-canvas .ps-block-heimu:hover,
+.work-skin-canvas .ps-block-heimu:focus-visible,
+.work-skin-canvas .ps-block-heimu[data-revealed="true"],
 .ps-block-heimu:hover,
 .ps-block-heimu:focus-visible,
 .ps-block-heimu[data-revealed="true"] {
   background-color: var(--heimu-revealed-bg);
   color: var(--ink-primary);
+  -webkit-text-fill-color: var(--ink-primary);
+}
+
+.work-skin-canvas .ps-block-heimu:focus-visible,
+.ps-block-heimu:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
 }
 
 /* ProseFigure Smart Dark Softening & Line-Art Paperization (`02 §6`) */
@@ -447,6 +602,137 @@ dialog.ps-paper-drawer[open] {
   display: flex;
 }
 
+/* V6 Frameless, Background-Free Icon Trigger (`02 §5.2`, Search / Paper / DayNight) */
+.ps-icon-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background-color: transparent;
+  padding: 0;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 380ms var(--ease-editorial),
+    transform 380ms var(--ease-editorial);
+}
+
+.ps-icon-action:hover,
+.ps-icon-action[data-open="true"] {
+  color: var(--zone-accent);
+}
+
+.ps-icon-action:hover {
+  transform: scale(1.08);
+}
+
+.ps-icon-action:active {
+  transform: scale(0.96);
+}
+
+@media (pointer: coarse) {
+  .ps-icon-action {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* V6 Prologue Hidden Soundtrack Feather ⇄ Twin Wave Hairlines (`09 §2.1`, `D75`) */
+.ps-audio-feather {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background-color: transparent;
+  padding: 0;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.ps-audio-feather:hover,
+.ps-audio-feather:focus-visible,
+.ps-audio-feather[aria-pressed="true"] {
+  color: var(--zone-accent);
+}
+
+.ps-audio-glyph--waves {
+  opacity: 0;
+}
+
+.ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--feather {
+  opacity: 0;
+}
+
+.ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--waves {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ps-audio-feather {
+    transition:
+      color 380ms var(--ease-editorial),
+      transform 380ms var(--ease-editorial);
+  }
+
+  .ps-audio-feather:hover {
+    transform: scale(1.08);
+  }
+
+  .ps-audio-feather:active {
+    transform: scale(0.96);
+  }
+
+  .ps-audio-glyph {
+    transition:
+      opacity 240ms var(--ease-editorial),
+      transform 240ms var(--ease-editorial);
+  }
+
+  .ps-audio-glyph--waves {
+    transform: scale(0.88);
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--feather {
+    transform: scale(0.88);
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-glyph--waves {
+    transform: scale(1);
+  }
+
+  .ps-audio-wave-1,
+  .ps-audio-wave-2 {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-wave-1 {
+    animation: ps-audio-wave-breathe 2.6s var(--ease-editorial) infinite alternate;
+  }
+
+  .ps-audio-feather[aria-pressed="true"] .ps-audio-wave-2 {
+    animation: ps-audio-wave-breathe 2.6s var(--ease-editorial) -1.3s infinite alternate;
+  }
+}
+
+@keyframes ps-audio-wave-breathe {
+  from {
+    opacity: 0.72;
+    transform: translateY(-0.65px) scaleY(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0.65px) scaleY(1.08);
+  }
+}
+
+@media (pointer: coarse) {
+  .ps-audio-feather {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* V6 Native Top-Layer Paper/Theme Popover (`02 §3.1, §5.2`, `modern-web-guidance` `viewport-aware-dropdowns`) */
 .ps-paper-popover {
   border: 1px solid var(--border-control);
@@ -469,13 +755,26 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
-/* Work-Skin Canvas Isolation Guard (`02 §3.2`) */
+/* Work-Skin Canvas Isolation Guard (`02 §3.2`, `04 §4 R3`, Sol P0 Release Gate) */
 .work-skin-canvas {
   position: relative;
   isolation: isolate;
   z-index: 0;
   background-color: var(--ws-paper);
   color: var(--ws-ink);
+  overflow: clip;
+  contain: layout paint;
+}
+
+/* `/desk/editor*` Nested Sub-Layout Chrome Hiding (`04 §3.1`, `D74` — zero FOUC, zero CLS) */
+[data-shell="editorial"]:has([data-shell="editor-studio"]) > header,
+[data-shell="editorial"]:has([data-shell="editor-studio"]) > footer {
+  display: none;
+}
+
+[data-shell="editorial"]:has([data-shell="editor-studio"]) > main {
+  max-width: none;
+  padding: 0;
 }
 
 /* Three V6 Ritual Moments & View Transitions (`02 §6`, `D66`, `D75`) */
@@ -519,6 +818,84 @@ dialog.ps-paper-drawer[open] {
 
 .ps-ritual-unmask-bar {
   animation: ps-unmask-wipe var(--dur-unmask) var(--ease-editorial) forwards;
+}
+
+/* Plan F1+ "朔望同圆" Syzygy Dual-Phase BrandMark Engine (`02 §6`, E3 Crescent R=370 default ⇄ Hover F1+ Sun R=286) */
+.ps-syzygy-svg {
+  --syzygy-sun-disc: translate(573.4px, 561.4px) scale(0.773);
+  --syzygy-sun-shadow: translate(165px, 153px) scale(0.45);
+  --syzygy-moon-disc: translate(514px, 502px) scale(1);
+  --syzygy-moon-shadow: translate(447.53px, 435.53px) scale(1);
+
+  --syzygy-disc: var(--syzygy-moon-disc);
+  --syzygy-shadow: var(--syzygy-moon-shadow);
+  --syzygy-flip-disc: var(--syzygy-sun-disc);
+  --syzygy-flip-shadow: var(--syzygy-sun-shadow);
+}
+
+/* Ancestor seasonal / event route phase override (`data-brand-phase="sun|moon"`) */
+:where([data-brand-phase="sun"]) .ps-syzygy-svg[data-phase="auto"] {
+  --syzygy-disc: var(--syzygy-sun-disc);
+  --syzygy-shadow: var(--syzygy-sun-shadow);
+  --syzygy-flip-disc: var(--syzygy-moon-disc);
+  --syzygy-flip-shadow: var(--syzygy-moon-shadow);
+}
+
+:where([data-brand-phase="moon"]) .ps-syzygy-svg[data-phase="auto"] {
+  --syzygy-disc: var(--syzygy-moon-disc);
+  --syzygy-shadow: var(--syzygy-moon-shadow);
+  --syzygy-flip-disc: var(--syzygy-sun-disc);
+  --syzygy-flip-shadow: var(--syzygy-sun-shadow);
+}
+
+/* Explicit component-level phase lock (`phase="sun" | "moon"`) */
+.ps-syzygy-svg[data-phase="sun"] {
+  --syzygy-disc: var(--syzygy-sun-disc);
+  --syzygy-shadow: var(--syzygy-sun-shadow);
+  --syzygy-flip-disc: var(--syzygy-moon-disc);
+  --syzygy-flip-shadow: var(--syzygy-moon-shadow);
+}
+
+.ps-syzygy-svg[data-phase="moon"] {
+  --syzygy-disc: var(--syzygy-moon-disc);
+  --syzygy-shadow: var(--syzygy-moon-shadow);
+  --syzygy-flip-disc: var(--syzygy-sun-disc);
+  --syzygy-flip-shadow: var(--syzygy-sun-shadow);
+}
+
+.ps-syzygy-disc,
+.ps-syzygy-shadow {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  transition: transform var(--dur-syzygy) var(--ease-editorial);
+}
+
+.ps-syzygy-disc {
+  transform: var(--syzygy-disc);
+}
+
+.ps-syzygy-shadow {
+  transform: var(--syzygy-shadow);
+}
+
+/* Fine-pointer hover & keyboard focus eclipse morph (touch taps never leave stuck hover) */
+@media (hover: hover) {
+  .ps-syzygy-trigger:hover .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-disc,
+  .ps-syzygy-root[data-interactive="true"]:hover .ps-syzygy-disc {
+    transform: var(--syzygy-flip-disc);
+  }
+  .ps-syzygy-trigger:hover .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-shadow,
+  .ps-syzygy-root[data-interactive="true"]:hover .ps-syzygy-shadow {
+    transform: var(--syzygy-flip-shadow);
+  }
+}
+
+.ps-syzygy-trigger:focus-visible .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-disc {
+  transform: var(--syzygy-flip-disc);
+}
+
+.ps-syzygy-trigger:focus-visible .ps-syzygy-svg[data-interactive="true"] .ps-syzygy-shadow {
+  transform: var(--syzygy-flip-shadow);
 }
 
 /* V6 Dual-Scheme Media Branching (`modern-web-guidance` `dark-mode-toggle`) — zero JS flash */
@@ -616,7 +993,7 @@ dialog.ps-paper-drawer[open] {
   display: none;
 }
 .ps-bulletin-summary:hover {
-  background-color: var(--bg-whisper);
+  background-color: var(--bg-panel-hover);
 }
 .ps-bulletin-summary::before {
   content: "";
@@ -680,16 +1057,27 @@ dialog.ps-paper-drawer[open] {
 
 /* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */
 @media (prefers-reduced-motion: reduce) {
+  .ps-icon-action:hover,
+  .ps-icon-action:active {
+    transform: none;
+  }
   .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
   .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__h,
   .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
-  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v {
+  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__v,
+  .ps-arictia-btn:hover:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__glyph,
+  .ps-arictia-btn:focus-visible:not(:disabled):not([aria-disabled="true"]) .ps-arictia-btn__glyph,
+  .ps-arictia-btn:active:not(:disabled):not([aria-disabled="true"]),
+  .ps-spine-action:hover .ps-spine-action__arrow,
+  .ps-spine-action:focus-visible .ps-spine-action__arrow {
     transform: none;
   }
+  .ps-epigraph-fade,
   .ps-ritual-stamp,
   .ps-ritual-unmask-bar {
     animation: none;
   }
+  .ps-icon-action,
   .ps-gate-btn,
   .ps-gate-btn::before,
   .ps-gate-btn::after,
@@ -704,6 +1092,8 @@ dialog.ps-paper-drawer[open] {
   .ps-bulletin-summary::before,
   .ps-book-sticky-shell,
   .ps-book-main-bar,
+  .ps-syzygy-disc,
+  .ps-syzygy-shadow,
   .ps-prose a,
   *,
   *::before,

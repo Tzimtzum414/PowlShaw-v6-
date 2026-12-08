@@ -2,16 +2,17 @@ import Link from "next/link";
 import type { TrackVariant } from "@powlshaw/contracts";
 import { Hairline } from "@/components/primitives/Hairline";
 import { Stamp } from "@/components/primitives/Stamp";
-import { TrackGlyph } from "@/components/primitives/TrackGlyph";
 
 export interface WorkIndexRowProps {
   indexLabel: string;
   href: string;
   title: string;
   subtitleHook?: string | null;
+  /** @deprecated Kept optional for caller compatibility; Phase B locks all work lists to pure typography without track icons. */
   trackVariant?: TrackVariant;
   /** Optional author-authored wind-and-motif tag (`works.motif_tag`, `D69`), displayed in quiet Kai at row tail. */
   motifTag?: string | null;
+  /** @deprecated Kept optional for caller compatibility; Phase B locks all work lists to pure typography without track icons. */
   isTeaRoom?: boolean;
   authorLabel: string;
   wordCount: number;
@@ -29,8 +30,8 @@ export interface WorkIndexRowProps {
 }
 
 /**
- * Pure typographic hairline index row (`02 §6`, `05 §3.1`, `D69`).
- * - Supports legacy editions 1–9 `<TrackGlyph />` and edition 10+ `'literary'` (no mandatory track icon) + quiet Kai `motifTag`.
+ * Pure typographic hairline index row (`02 §6`, `05 §3.1`, `D69`, Phase B icon-free lock).
+ * - Renders icon-free pure typography across all editions (no geometric track glyphs) + optional quiet Kai `motifTag`.
  * - Zero cover thumbnails, zero rounded cards, zero `md:` prefixes, zero CJK in `--font-mono`.
  */
 export function WorkIndexRow({
@@ -38,9 +39,7 @@ export function WorkIndexRow({
   href,
   title,
   subtitleHook,
-  trackVariant = "literary",
   motifTag,
-  isTeaRoom = false,
   authorLabel,
   wordCount,
   publishedDateLabel,
@@ -64,7 +63,6 @@ export function WorkIndexRow({
           <span className="w-[2.5em] shrink-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
             {indexLabel}
           </span>
-          <TrackGlyph track={trackVariant} isTeaRoom={isTeaRoom} className="shrink-0" />
           <span className="ps-work-row-title font-[family-name:var(--font-display-serif)] text-[1.02rem] tracking-[0.02em] text-[var(--ink-primary)]">
             {title}
           </span>

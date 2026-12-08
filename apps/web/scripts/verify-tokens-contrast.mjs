@@ -295,6 +295,17 @@ export async function verifyTokensContrast() {
     runContrast(`[${p.key} day sheet] diff-del text`, wcagContrast("#9e2a22", dDelBg), 4.5);
     runContrast(`[${p.key} day sheet] diff-ins text`, wcagContrast("#2b665b", dInsBg), 4.5);
 
+    // Day editorial index panel tokens (`--bg-panel`, `--bg-panel-hover`, `--brand-accent` #9E262B)
+    const dPanelBg = mixOklabOnBackdrop(p.day.whisper, 45, p.day.page);
+    const dPanelHoverBg = mixOklabOnBackdrop(p.day.ink1, 4.5, p.day.whisper);
+    runContrast(`[${p.key} day panel] ink-primary`, wcagContrast(p.day.ink1, dPanelBg), 13.0);
+    runContrast(
+      `[${p.key} day panel] ink-primary hover`,
+      wcagContrast(p.day.ink1, dPanelHoverBg),
+      12.0,
+    );
+    runContrast(`[${p.key} day panel] brand-accent`, wcagContrast("#9e262b", p.day.page), 3.0);
+
     for (const [surfaceName, bg] of nightBgs) {
       runContrast(
         `[${p.key} night ${surfaceName}] ink-primary`,
@@ -373,6 +384,17 @@ export async function verifyTokensContrast() {
     );
     runContrast(`[${p.key} night sheet] diff-del text`, wcagContrast("#f09f95", nDelBg), 4.5);
     runContrast(`[${p.key} night sheet] diff-ins text`, wcagContrast("#82c2b5", nInsBg), 4.5);
+
+    // Night editorial index panel tokens (`--bg-panel`, `--bg-panel-hover`, `--brand-accent` #C4545A)
+    const nPanelBg = mixOklabOnBackdrop(p.night.sheet, 42, p.night.page);
+    const nPanelHoverBg = mixOklabOnBackdrop(p.night.ink1, 7, p.night.sheet);
+    runContrast(`[${p.key} night panel] ink-primary`, wcagContrast(p.night.ink1, nPanelBg), 11.0);
+    runContrast(
+      `[${p.key} night panel] ink-primary hover`,
+      wcagContrast(p.night.ink1, nPanelHoverBg),
+      10.0,
+    );
+    runContrast(`[${p.key} night panel] brand-accent`, wcagContrast("#c4545a", p.night.page), 3.0);
   }
 
   // 4. Full-source Layer 0 static scan across `apps/web/src/**`
@@ -407,7 +429,7 @@ export async function verifyTokensContrast() {
       if (/\b768px\b/.test(line)) {
         issues.push(`[scan:768px] ${loc} contains forbidden isolated 768px breakpoint`);
       }
-      if (/(?<![-\w])(?:max-)?md:/.test(line)) {
+      if (/(?<![-\w])(?:max-)?md:(?!\s)/.test(line)) {
         issues.push(
           `[scan:md-prefix] ${loc} uses erased Tailwind \`md:\` / \`max-md:\` breakpoint prefix`,
         );
@@ -427,7 +449,8 @@ export async function verifyTokensContrast() {
         );
       }
 
-      // D75: `#9E3E37` strictly decorative hairline only (`tokens.css` `--accent-hair` or `zone-tokens.ts` `nightDecorativeHairline`)
+      // D75: `#9E3E37` strictly decorative hairline only (`tokens.css` `--accent-hair` or `zone-tokens.ts` `nightDecorativeHairline`),
+      // plus server-side day-ground static OG PNG seal rendering (`src/server/seo/og*.ts`, 6.37:1 AAA on `#F9F8F5`).
       if (/#9e3e37\b/i.test(line)) {
         const allowedTokensDecl =
           rel === "src/styles/tokens.css" && /^\s*--accent-hair:\s*#9e3e37\s*;/i.test(line);
@@ -435,7 +458,9 @@ export async function verifyTokensContrast() {
           rel === "src/config/zone-tokens.ts" &&
           (/^\s*nightDecorativeHairline:\s*["']#9E3E37["'],?\s*$/.test(line) ||
             /^\s*const\s+NIGHT_DECORATIVE_KILN_HEX\s*=\s*["']#9E3E37["'];?\s*$/.test(line));
-        if (!allowedTokensDecl && !allowedZoneDecl) {
+        const allowedStaticDayOgRenderer =
+          rel === "src/server/seo/og.ts" || rel === "src/server/seo/og-render.ts";
+        if (!allowedTokensDecl && !allowedZoneDecl && !allowedStaticDayOgRenderer) {
           issues.push(
             `[scan:kiln-9e3e37] ${loc} references decorative-only #9E3E37 outside tokens.css --accent-hair / zone-tokens.ts (D75)`,
           );

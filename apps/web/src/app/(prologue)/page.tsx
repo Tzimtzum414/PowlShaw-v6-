@@ -2,35 +2,79 @@ import { ViewTransition } from "react";
 import type { Metadata } from "next";
 import { PROLOGUE_EPIGRAPH_INIT_SCRIPT, PROLOGUE_EPIGRAPH_LEAD } from "@powlshaw/contracts";
 import { BrandMark } from "@/components/primitives/BrandMark";
-import { DayNightPaperPopover } from "@/components/primitives/DayNightPaperPopover";
+import { DayNightToggle } from "@/components/primitives/DayNightToggle";
 import { GateFrameButton } from "@/components/primitives/GateFrameButton";
-import { DEFAULT_EPIGRAPH_POOL, SITE_COPY } from "@/config/site-copy";
+import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
+import { PrologueAudioFeather } from "@/components/primitives/PrologueAudioFeather";
+import { PrologueInteractiveEpigraph } from "@/components/editorial/PrologueInteractiveEpigraph";
+import {
+  DEFAULT_EPIGRAPH_POOL,
+  DEFAULT_PROLOGUE_AUDIO_ASSET_KEY,
+  PROLOGUE_CURATED_EPIGRAPH_POOL,
+  SITE_COPY,
+} from "@/config/site-copy";
+import { STATIC_PROLOGUE_AUDIO_PATH } from "@/lib/ui/prologue-audio-manifest.generated";
+import { getPrologueCachedData } from "@/server/queries/prologue";
 
-export const metadata: Metadata = {
-  title: {
-    absolute: SITE_COPY.chrome.siteTitle,
-  },
-  description: SITE_COPY.prologue.brandSubtitle,
-  robots: { index: true, follow: true },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const data = await getPrologueCachedData().catch(() => null);
+  const title = data
+    ? `${data.copy.brandTitle} · ${data.copy.brandLatin}`
+    : SITE_COPY.chrome.siteTitle;
+  return {
+    title: {
+      absolute: title,
+    },
+    description: SITE_COPY.chrome.siteDescription,
+    robots: { index: true, follow: true },
+  };
+}
+
+function normalizePoolForPrePaintScript(lines: readonly string[]): readonly string[] {
+  return lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith(`“${PROLOGUE_EPIGRAPH_LEAD}”`)) {
+      return `${PROLOGUE_EPIGRAPH_LEAD}${trimmed.slice(PROLOGUE_EPIGRAPH_LEAD.length + 2)}`;
+    }
+    return trimmed;
+  });
+}
+
+function isSamePool(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 /*
  * Prologue vertical-spine composition (`09 §2.1`, `02 §5.1.1`, `refactoring-ui §2.1 / §3.6`):
- * - Hierarchy: (1) Brand seal + wordmark (`--ink-primary`), (2) balanced two-line dual-ink Kai
- *   epigraph (`--ink-muted` lead + `--ink-primary` body), (3) equal-width stacked dual gates
- *   (`进入质明集` primary above `空房间` secondary), (4) mono colophon (`--ink-muted`).
- * - Spacing rhythm: outer group gaps (`mt-7/8`, `mt-9/10`) strictly exceed inner pair gaps
- *   (`gap-3.5/4` inside identity, `gap-5` between stacked offset-hairline gates).
+ * - Zero subtitle text per user alignment; icon-only 4-paper switcher + day/night toggle in top-right.
+ * - Live `'use cache'` data from `getPrologueCachedData()`, falling back to user's curated 12 lines
+ *   (`PROLOGUE_CURATED_EPIGRAPH_POOL` from `抽取库.txt`) when DB `prologue.epigraph_pool` is unset.
+ * - Pre-paint frozen `PROLOGUE_EPIGRAPH_INIT_SCRIPT` swaps `pool[0]` with zero blank frame / zero CLS,
+ *   then `PrologueInteractiveEpigraph` takes over click-to-cycle with `240ms` fade-in.
+ * - Dual `GateFrameButton` gates (`进入质明集` / `空房间`) trigger `<ViewTransition>` bird-return.
+ * - Corner feather hidden soundtrack (`0.28` volume, `800ms` fade) stops on route exit.
  */
-export default function ProloguePage() {
-  const copy = SITE_COPY.prologue;
-  const fallbackEpigraph = DEFAULT_EPIGRAPH_POOL[0];
-  const hasLead = fallbackEpigraph.startsWith(PROLOGUE_EPIGRAPH_LEAD);
-  const initialLead = hasLead ? PROLOGUE_EPIGRAPH_LEAD : "";
-  const initialBody = hasLead
-    ? fallbackEpigraph.slice(PROLOGUE_EPIGRAPH_LEAD.length)
-    : fallbackEpigraph;
-  const serializedPool = JSON.stringify(DEFAULT_EPIGRAPH_POOL).replace(/</g, "\\u003c");
+export default async function ProloguePage() {
+  const liveData = await getPrologueCachedData().catch(() => null);
+  const copy = liveData?.copy ?? SITE_COPY.prologue;
+
+  // Use admin-configured DB pool when customized (value-compared since `'use cache'` clones arrays);
+  // otherwise default to user's curated 12 lines (`抽取库.txt`)
+  const isCustomDbPool =
+    liveData !== null &&
+    liveData.epigraphPool.length > 0 &&
+    !isSamePool(liveData.epigraphPool, DEFAULT_EPIGRAPH_POOL);
+  const rawPool = isCustomDbPool ? liveData.epigraphPool : PROLOGUE_CURATED_EPIGRAPH_POOL;
+  const epigraphPool = normalizePoolForPrePaintScript(rawPool);
+  const initialEpigraph = epigraphPool[0] ?? PROLOGUE_CURATED_EPIGRAPH_POOL[0];
+  const serializedPool = JSON.stringify(epigraphPool).replace(/</g, "\\u003c");
+
+  const audioAssetKey =
+    liveData?.audioAssetKey ?? DEFAULT_PROLOGUE_AUDIO_ASSET_KEY ?? STATIC_PROLOGUE_AUDIO_PATH;
 
   return (
     <main
@@ -38,8 +82,9 @@ export default function ProloguePage() {
       data-zone="prologue"
       className="grid min-h-dvh grid-rows-[auto_1fr_auto] bg-[var(--bg-page)] px-6 py-5 sm:px-10 sm:py-7"
     >
-      <div className="flex min-h-11 items-center justify-end sm:min-h-9">
-        <DayNightPaperPopover />
+      <div className="flex min-h-11 items-center justify-end gap-1.5 sm:min-h-9">
+        <PaperSchemePopover />
+        <DayNightToggle />
       </div>
 
       <section
@@ -68,29 +113,7 @@ export default function ProloguePage() {
           </ViewTransition>
         </header>
 
-        <p
-          id="ps-epigraph"
-          data-epigraph-index="0"
-          suppressHydrationWarning
-          className="ps-epigraph-balance m-0 mt-7 flex min-h-[calc(2*var(--lh))] max-w-[22.5rem] items-center justify-center font-[family-name:var(--font-marginalia)] text-[0.95rem] leading-[1.85] sm:mt-8"
-        >
-          <span>
-            <span
-              id="ps-epigraph-lead"
-              className="text-[var(--ink-muted)]"
-              suppressHydrationWarning
-            >
-              {initialLead}
-            </span>
-            <span
-              id="ps-epigraph-body"
-              className="text-[var(--ink-primary)]"
-              suppressHydrationWarning
-            >
-              {initialBody}
-            </span>
-          </span>
-        </p>
+        <PrologueInteractiveEpigraph pool={epigraphPool} initialLine={initialEpigraph} />
         <script
           id="ps-epigraph-pool"
           type="application/json"
@@ -98,7 +121,10 @@ export default function ProloguePage() {
         />
         <script dangerouslySetInnerHTML={{ __html: PROLOGUE_EPIGRAPH_INIT_SCRIPT }} />
 
-        <nav aria-label={copy.brandSubtitle} className="mt-9 flex w-full justify-center sm:mt-10">
+        <nav
+          aria-label={`${copy.brandTitle} ${copy.brandLatin}`}
+          className="mt-9 flex w-full justify-center sm:mt-10"
+        >
           <ul className="m-0 inline-grid min-w-[min(100%,14rem)] max-w-full list-none grid-cols-1 gap-5 p-0">
             <li>
               <GateFrameButton
@@ -124,11 +150,20 @@ export default function ProloguePage() {
         </nav>
       </section>
 
-      <footer
-        lang="en"
-        className="flex min-h-11 items-center justify-center font-[family-name:var(--font-mono)] text-[0.75rem] leading-none tracking-[0.08em] text-[var(--ink-muted)] tabular-nums sm:min-h-9"
-      >
-        {copy.colophonLabel}
+      <footer className="grid min-h-11 grid-cols-[minmax(44px,1fr)_auto_minmax(44px,1fr)] items-center gap-2 sm:min-h-9">
+        <span aria-hidden="true" />
+        <span
+          lang="en"
+          className="text-center font-[family-name:var(--font-mono)] text-[0.75rem] leading-none tracking-[0.08em] text-[var(--ink-muted)] tabular-nums"
+        >
+          {copy.colophonLabel}
+        </span>
+        <div className="flex justify-end">
+          <PrologueAudioFeather
+            audioAssetKey={audioAssetKey}
+            ariaLabel={copy.audioToggleAriaLabel}
+          />
+        </div>
       </footer>
     </main>
   );

@@ -1,0 +1,604 @@
+"use client";
+
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import type {
+  PrivateWorkViewerStateDto,
+  PublicCommentDto,
+  WorkCommentThreadDto,
+} from "@powlshaw/contracts";
+import {
+  ArictiaButton,
+  DangerConfirmAction,
+  EmptyState,
+  HairlineSelect,
+  HairlineTextarea,
+  Icon,
+  PaperButton,
+  SectionRule,
+  StatusNotice,
+} from "@/components/primitives";
+import { formatSiteCopy, P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+
+export interface WorkCommentsSectionProps {
+  workSlug: string;
+  initialComments: readonly WorkCommentThreadDto[];
+  viewerState: PrivateWorkViewerStateDto | null;
+  isLoggedIn: boolean;
+}
+
+type LiveCommentEntry = Extract<PublicCommentDto, { readonly kind: "comment" }>;
+
+function formatFloorLabel(floorNumber: number): string {
+  return `#${String(floorNumber).padStart(2, "0")}`;
+}
+
+function toggleHeimuNode(node: HTMLElement): void {
+  const revealed = node.getAttribute("data-revealed") === "true";
+  const next = revealed ? "false" : "true";
+  node.setAttribute("data-revealed", next);
+  node.setAttribute("aria-pressed", next);
+}
+
+interface CommentBodyHtmlProps {
+  html: string;
+}
+
+function CommentBodyHtml({ html }: Readonly<CommentBodyHtmlProps>) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>(".ps-block-heimu");
+    for (const node of nodes) {
+      if (!node.hasAttribute("tabindex")) {
+        node.setAttribute("tabindex", "0");
+      }
+      if (!node.hasAttribute("role")) {
+        node.setAttribute("role", "button");
+      }
+      if (!node.hasAttribute("aria-pressed")) {
+        node.setAttribute("aria-pressed", "false");
+      }
+    }
+  }, [html]);
+
+  const handleClick = (e: MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const heimu = target?.closest<HTMLElement>(".ps-block-heimu");
+    if (heimu) {
+      toggleHeimuNode(heimu);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target as HTMLElement | null;
+    const heimu = target?.closest<HTMLElement>(".ps-block-heimu");
+    if (heimu) {
+      e.preventDefault();
+      toggleHeimuNode(heimu);
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      onClick={handleClick}
+      onKeyDown={handleKeyDown}
+      className="ps-prose mt-2 font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.8] text-[var(--ink-primary)] [&_blockquote]:my-2 [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+function parseRetryAfterSeconds(response: Response, payload: unknown): number | null {
+  const headerRaw = response.headers.get("retry-after");
+  if (headerRaw) {
+    const parsed = Number.parseInt(headerRaw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    "retryAfterSeconds" in payload &&
+    typeof (payload as { retryAfterSeconds?: unknown }).retryAfterSeconds === "number"
+  ) {
+    const val = (payload as { retryAfterSeconds: number }).retryAfterSeconds;
+    if (Number.isFinite(val) && val > 0) return Math.ceil(val);
+  }
+  return null;
+}
+
+export function WorkCommentsSection({
+  workSlug,
+  initialComments,
+  viewerState,
+  isLoggedIn,
+}: Readonly<WorkCommentsSectionProps>) {
+  const router = useRouter();
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const blindCheckboxId = useId();
+
+  const [prevInitialComments, setPrevInitialComments] = useState(initialComments);
+  const [comments, setComments] = useState<readonly WorkCommentThreadDto[]>(initialComments);
+  if (prevInitialComments !== initialComments) {
+    setPrevInitialComments(initialComments);
+    setComments(initialComments);
+  }
+
+  const [replyTarget, setReplyTarget] = useState<{
+    commentRef: string;
+    floorNumber: number;
+    displayName: string;
+  } | null>(null);
+  const [selectedAuthorSlug, setSelectedAuthorSlug] = useState("");
+  const [asAnonymousWorkAuthor, setAsAnonymousWorkAuthor] = useState(false);
+  const [contentMarkdown, setContentMarkdown] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
+  const [fieldError, setFieldError] = useState<string | null>(null);
+
+  const workCopy = SITE_COPY.pages.work;
+  const p2WorkCopy = P2_UI_COPY.work;
+  const canUseBlindAlias = Boolean(viewerState?.isWorkAuthor && viewerState.blindStageAliasCode);
+  const ownAuthors = viewerState?.ownAuthors ?? [];
+
+  const handleStartReply = (thread: WorkCommentThreadDto, entry: LiveCommentEntry) => {
+    setReplyTarget({
+      commentRef: thread.commentRef,
+      floorNumber: thread.floorNumber,
+      displayName: entry.displayName,
+    });
+    setStatusError(null);
+    setStatusSuccess(null);
+    formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  const handleDeleteComment = async (targetCommentRef: string, parentCommentRef: string | null) => {
+    setStatusError(null);
+    setStatusSuccess(null);
+
+    try {
+      const response = await fetch(
+        `/api/works/${encodeURIComponent(workSlug)}/comments/${encodeURIComponent(targetCommentRef)}`,
+        { method: "DELETE" },
+      );
+      const payload = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        mode?: "soft" | "hard";
+        error?: string;
+      } | null;
+
+      if (response.ok && payload?.ok) {
+        const mode = payload.mode ?? "hard";
+        if (parentCommentRef === null) {
+          if (mode === "soft") {
+            setComments((prev) =>
+              prev.map((thread) =>
+                thread.commentRef === targetCommentRef
+                  ? { ...thread, entry: { kind: "removed" } }
+                  : thread,
+              ),
+            );
+          } else {
+            setComments((prev) => prev.filter((thread) => thread.commentRef !== targetCommentRef));
+          }
+          if (replyTarget?.commentRef === targetCommentRef) {
+            setReplyTarget(null);
+          }
+        } else {
+          setComments((prev) =>
+            prev.map((thread) =>
+              thread.commentRef === parentCommentRef
+                ? {
+                    ...thread,
+                    replies: thread.replies.filter((r) => r.commentRef !== targetCommentRef),
+                  }
+                : thread,
+            ),
+          );
+        }
+        setStatusSuccess(p2WorkCopy.commentDeleteSuccess);
+        router.refresh();
+        return;
+      }
+
+      const code = payload?.error;
+      if (response.status === 401 || code === "unauthorized") {
+        setStatusError(SITE_COPY.errors.unauthorized);
+      } else if (response.status === 403 || code === "forbidden") {
+        setStatusError(SITE_COPY.errors.forbiddenDescription);
+      } else if (response.status === 404 || code === "comment_not_found") {
+        setStatusError(SITE_COPY.errors.notFoundTitle);
+      } else {
+        setStatusError(P2_UI_COPY.auth.errorNetwork);
+      }
+    } catch {
+      setStatusError(P2_UI_COPY.auth.errorNetwork);
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (submitting) return;
+    setStatusError(null);
+    setStatusSuccess(null);
+
+    const normalizedMarkdown = contentMarkdown.trim().replace(/\/heimu\{([^{}]+)\}/g, "%%$1%%");
+    if (normalizedMarkdown.length < 1 || normalizedMarkdown.length > 4000) {
+      setFieldError(P2_UI_COPY.auth.errorInvalidInput);
+      return;
+    }
+
+    setFieldError(null);
+    setSubmitting(true);
+
+    const effectiveAsBlindAuthor = canUseBlindAlias && asAnonymousWorkAuthor;
+    const effectiveAuthorSlug =
+      !effectiveAsBlindAuthor && selectedAuthorSlug.length > 0 ? selectedAuthorSlug : null;
+    const parentRef = replyTarget?.commentRef ?? null;
+
+    try {
+      const response = await fetch(`/api/works/${encodeURIComponent(workSlug)}/comments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workSlug,
+          parentCommentRef: parentRef,
+          authorSlug: effectiveAuthorSlug,
+          asAnonymousWorkAuthor: effectiveAsBlindAuthor,
+          contentMarkdown: normalizedMarkdown,
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        comment?: LiveCommentEntry;
+        error?: string;
+        retryAfterSeconds?: number;
+      } | null;
+
+      if (response.ok && payload?.ok && payload.comment) {
+        const createdComment = payload.comment;
+        const tempRef = `pending-${Date.now()}`;
+        const todayLabel = new Date().toISOString().slice(0, 10);
+
+        if (parentRef === null) {
+          setComments((prev) => [
+            ...prev,
+            {
+              floorNumber: (prev[prev.length - 1]?.floorNumber ?? 0) + 1,
+              commentRef: tempRef,
+              entry: createdComment,
+              dateLabel: todayLabel,
+              replies: [],
+            },
+          ]);
+        } else {
+          setComments((prev) =>
+            prev.map((thread) =>
+              thread.commentRef === parentRef
+                ? {
+                    ...thread,
+                    replies: [
+                      ...thread.replies,
+                      {
+                        commentRef: tempRef,
+                        entry: createdComment,
+                        dateLabel: todayLabel,
+                      },
+                    ],
+                  }
+                : thread,
+            ),
+          );
+        }
+
+        setContentMarkdown("");
+        setReplyTarget(null);
+        setStatusSuccess(p2WorkCopy.commentSubmitSuccess);
+        router.refresh();
+        return;
+      }
+
+      const code = payload?.error;
+      if (response.status === 401 || code === "unauthorized") {
+        setStatusError(SITE_COPY.errors.unauthorized);
+      } else if (response.status === 429 || code === "rate_limited") {
+        const seconds = parseRetryAfterSeconds(response, payload);
+        setStatusError(
+          seconds !== null
+            ? formatSiteCopy(P2_UI_COPY.auth.errorRetryAfterTemplate, { seconds })
+            : SITE_COPY.errors.rateLimited,
+        );
+      } else if (code === "author_not_owned") {
+        setStatusError(SITE_COPY.errors.forbiddenDescription);
+      } else if (code === "target_not_found") {
+        setStatusError(SITE_COPY.errors.notFoundTitle);
+      } else if (code === "invalid_input" || code === "invalid_parent" || code === "invalid_json") {
+        setStatusError(P2_UI_COPY.auth.errorInvalidInput);
+      } else {
+        setStatusError(P2_UI_COPY.auth.errorNetwork);
+      }
+    } catch {
+      setStatusError(P2_UI_COPY.auth.errorNetwork);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="work-comments-heading" className="mt-[var(--spacing-2)]">
+      <SectionRule
+        eyebrow={workCopy.commentsHeading}
+        spacingTop="none"
+        trailing={
+          <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+            {comments.length}
+          </span>
+        }
+      />
+
+      <h2 id="work-comments-heading" className="sr-only">
+        {workCopy.commentsHeading}
+      </h2>
+
+      {statusError ? (
+        <StatusNotice variant="error" className="mt-4">
+          {statusError}
+        </StatusNotice>
+      ) : null}
+      {statusSuccess ? (
+        <StatusNotice variant="success" className="mt-4">
+          {statusSuccess}
+        </StatusNotice>
+      ) : null}
+
+      <div className="mt-[var(--spacing-1)]">
+        {comments.length === 0 ? (
+          <EmptyState message={SITE_COPY.empty.workComments} showWatermark={false} />
+        ) : (
+          <ol className="m-0 list-none divide-y divide-[var(--border-hair)] border-y border-[var(--border-hair)] p-0">
+            {comments.map((thread) => {
+              const isPendingFloor = thread.commentRef.startsWith("pending-");
+              return (
+                <li key={thread.commentRef} className="py-5">
+                  {thread.entry.kind === "removed" ? (
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                        {formatFloorLabel(thread.floorNumber)}
+                      </span>
+                      {thread.dateLabel ? (
+                        <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                          {thread.dateLabel}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {thread.entry.kind === "removed" ? (
+                    <p className="mt-2 mb-0 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-muted)]">
+                      {workCopy.removedCommentPlaceholder}
+                    </p>
+                  ) : (
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                            {formatFloorLabel(thread.floorNumber)}
+                          </span>
+                          <span className="font-[family-name:var(--font-ui)] text-[0.9rem] font-medium text-[var(--ink-primary)]">
+                            {thread.entry.displayName}
+                          </span>
+                          {thread.entry.isWorkAuthor ? (
+                            <span className="inline-flex items-center border border-[var(--border-control)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none text-[var(--ink-primary)]">
+                              {workCopy.authorBadge}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {thread.dateLabel ? (
+                          <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                            {thread.dateLabel}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <CommentBodyHtml html={thread.entry.contentHtml} />
+
+                      {isLoggedIn && !isPendingFloor ? (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <PaperButton
+                            variant="secondary"
+                            onClick={() => {
+                              if (thread.entry.kind === "comment") {
+                                handleStartReply(thread, thread.entry);
+                              }
+                            }}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Icon name="message-square" size={13} />
+                              <span>{workCopy.replyAction}</span>
+                            </span>
+                          </PaperButton>
+
+                          <DangerConfirmAction
+                            label={workCopy.deleteCommentDanger}
+                            confirmTitle={p2WorkCopy.commentDeleteConfirmTitle}
+                            confirmDescription={p2WorkCopy.commentDeleteConfirmDesc}
+                            confirmActionLabel={workCopy.deleteCommentDanger}
+                            onConfirm={() => handleDeleteComment(thread.commentRef, null)}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {thread.replies.length > 0 ? (
+                    <ol className="mt-4 mb-0 ml-4 list-none space-y-4 border-l border-[var(--border-hair)] pl-4 sm:ml-6 sm:pl-5">
+                      {thread.replies.map((reply) => {
+                        const isPendingReply = reply.commentRef.startsWith("pending-");
+                        return (
+                          <li key={reply.commentRef} className="pt-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-[family-name:var(--font-ui)] text-[0.86rem] font-medium text-[var(--ink-primary)]">
+                                  {reply.entry.displayName}
+                                </span>
+                                {reply.entry.isWorkAuthor ? (
+                                  <span className="inline-flex items-center border border-[var(--border-control)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none text-[var(--ink-primary)]">
+                                    {workCopy.authorBadge}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {reply.dateLabel ? (
+                                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                                  {reply.dateLabel}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <CommentBodyHtml html={reply.entry.contentHtml} />
+
+                            {isLoggedIn && !isPendingReply ? (
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <DangerConfirmAction
+                                  label={workCopy.deleteCommentDanger}
+                                  confirmTitle={p2WorkCopy.commentDeleteConfirmTitle}
+                                  confirmDescription={p2WorkCopy.commentDeleteConfirmDesc}
+                                  confirmActionLabel={workCopy.deleteCommentDanger}
+                                  onConfirm={() =>
+                                    handleDeleteComment(reply.commentRef, thread.commentRef)
+                                  }
+                                />
+                              </div>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+
+      <div className="mt-[var(--spacing-1)]">
+        {!isLoggedIn ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-4 py-3 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)]">
+            <span>{p2WorkCopy.commentLoginPrompt}</span>
+            <Link
+              href={`/login?next=${encodeURIComponent(`/works/${workSlug}`)}`}
+              className="inline-flex min-h-[44px] items-center border border-[var(--ink-primary)] px-4 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)]"
+            >
+              {SITE_COPY.chrome.nav.login}
+            </Link>
+          </div>
+        ) : (
+          <form
+            ref={formRef}
+            noValidate
+            onSubmit={(e) => void handleSubmit(e)}
+            className="flex flex-col gap-4 border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-4 sm:p-5"
+          >
+            {replyTarget ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-2.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-primary)]">
+                <span>
+                  {formatSiteCopy(p2WorkCopy.commentReplyToTemplate, {
+                    floor: String(replyTarget.floorNumber).padStart(2, "0"),
+                    name: replyTarget.displayName,
+                  })}
+                </span>
+                <PaperButton
+                  variant="secondary"
+                  onClick={() => setReplyTarget(null)}
+                  disabled={submitting}
+                >
+                  {p2WorkCopy.commentCancelReply}
+                </PaperButton>
+              </div>
+            ) : null}
+
+            {ownAuthors.length > 0 ? (
+              <HairlineSelect
+                label={p2WorkCopy.commentIdentityLabel}
+                value={selectedAuthorSlug}
+                onChange={(e) => setSelectedAuthorSlug(e.target.value)}
+                disabled={submitting || (canUseBlindAlias && asAnonymousWorkAuthor)}
+              >
+                <option value="">{p2WorkCopy.commentIdentityAccount}</option>
+                {ownAuthors.map((author) => (
+                  <option key={author.slug} value={author.slug}>
+                    {author.displayName}
+                  </option>
+                ))}
+              </HairlineSelect>
+            ) : null}
+
+            {canUseBlindAlias && viewerState?.blindStageAliasCode ? (
+              <div className="flex flex-col gap-1 border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-3.5 py-2.5">
+                <label
+                  htmlFor={blindCheckboxId}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-2.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-primary)]"
+                >
+                  <input
+                    id={blindCheckboxId}
+                    type="checkbox"
+                    checked={asAnonymousWorkAuthor}
+                    onChange={(e) => setAsAnonymousWorkAuthor(e.target.checked)}
+                    disabled={submitting}
+                    className="h-4 w-4 accent-[var(--ink-primary)]"
+                  />
+                  <span>
+                    {formatSiteCopy(workCopy.blindAuthorOptInTemplate, {
+                      code: viewerState.blindStageAliasCode,
+                    })}
+                  </span>
+                </label>
+                <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-muted)]">
+                  {workCopy.blindAuthorTimingHint}
+                </p>
+              </div>
+            ) : null}
+
+            <HairlineTextarea
+              label={workCopy.commentSubmit}
+              hint={p2WorkCopy.commentHeimuHint}
+              placeholder={workCopy.commentPlaceholder}
+              value={contentMarkdown}
+              onChange={(e) => setContentMarkdown(e.target.value)}
+              error={fieldError}
+              disabled={submitting}
+              rows={4}
+              maxLength={4000}
+            />
+
+            <div className="flex justify-end">
+              <ArictiaButton type="submit" disabled={submitting}>
+                <span className="inline-flex items-center gap-1.5">
+                  <Icon name="send" size={14} />
+                  <span>
+                    {submitting ? SITE_COPY.chrome.status.loadingDelayed : workCopy.commentSubmit}
+                  </span>
+                </span>
+              </ArictiaButton>
+            </div>
+          </form>
+        )}
+      </div>
+    </section>
+  );
+}

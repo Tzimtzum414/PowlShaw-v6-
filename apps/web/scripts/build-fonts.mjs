@@ -304,10 +304,11 @@ export async function runBuildFonts() {
       emitOg: false,
     },
     {
-      sourceFile: "LXGWWenKaiScreen-Regular.ttf",
-      subsetKey: "Kai-400",
-      cssFamily: "LXGW WenKai Screen",
-      punctFamily: "PS-CJK-Punct-Kai",
+      sourceFile: "ZhuqueFangsong-Regular.ttf",
+      punctSourceFile: "GenRyuMin-Regular.ttf",
+      subsetKey: "Fangsong-400",
+      cssFamily: "Zhuque Fangsong",
+      punctFamily: "PS-CJK-Punct-Fangsong",
       weight: 400,
       emitOg: false,
     },
@@ -322,21 +323,65 @@ export async function runBuildFonts() {
 
   for (const face of cjkFaces) {
     const sourceBuf = await readFile(join(fontsSourceDir, face.sourceFile));
-    const result = await subsetFont({
-      source: sourceBuf,
-      family: face.subsetKey,
-      subsets: cjkSubsetsSpec,
-      ogText: face.emitOg ? ogText : "破晓PowlShaw",
-    });
+    const punctSourceBuf = face.punctSourceFile
+      ? await readFile(join(fontsSourceDir, face.punctSourceFile))
+      : sourceBuf;
 
-    for (const cp of result.coverage.missingCodePoints) {
-      globalMissing.add(cp);
+    let bodyShards;
+    let punctUnicodeRange;
+    let ogArtifact = null;
+
+    if (face.punctSourceFile) {
+      // Source font delegates punctuation GPOS/GSUB (`halt/vhal/chws/kern` + `U+2E3A`) to `punctSourceFile`
+      const punctResult = await subsetFont({
+        source: punctSourceBuf,
+        family: `${face.subsetKey}-punct`,
+        subsets: [{ name: "stub", text: "破晓" }],
+        ogText: "破晓PowlShaw",
+      });
+      punctUnicodeRange = punctResult.punctuation.unicodeRange;
+
+      const parsedFace = opentype.parse(Uint8Array.from(sourceBuf).buffer);
+      bodyShards = [];
+      for (const spec of cjkSubsetsSpec) {
+        const mappedCps = [];
+        for (const ch of spec.text) {
+          const cp = ch.codePointAt(0);
+          if (parsedFace.charToGlyphIndex(ch) > 0) {
+            mappedCps.push(cp);
+          }
+        }
+        if (mappedCps.length === 0) continue;
+        const text = [...new Set(mappedCps)].map((cp) => String.fromCodePoint(cp)).join("");
+        const bytes = new Uint8Array(await subsetRaw(sourceBuf, text, { targetFormat: "woff2" }));
+        const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+        bodyShards.push({
+          fileName: `${face.subsetKey}-${spec.name}.${hash}.woff2`,
+          bytes,
+          unicodeRange: formatUnicodeRange(mappedCps),
+        });
+      }
+    } else {
+      const result = await subsetFont({
+        source: sourceBuf,
+        family: face.subsetKey,
+        subsets: cjkSubsetsSpec,
+        ogText: face.emitOg ? ogText : "破晓PowlShaw",
+      });
+
+      for (const cp of result.coverage.missingCodePoints) {
+        globalMissing.add(cp);
+      }
+
+      punctUnicodeRange = result.punctuation.unicodeRange;
+      bodyShards = result.subsets.filter((s) => s.fileName !== result.punctuation.fileName);
+      ogArtifact = result.og;
     }
 
     // Re-emit PS-CJK-Punct with `layoutFeatures: ["*"]` so optional GPOS `halt`/`vhal`/`chws`/`kern`
     // and GSUB `liga` (`U+2014 U+2014 -> U+2E3A`) are 100% retained in the WOFF2 binary (`02 §R3.3`).
     const punctFullWoff2 = new Uint8Array(
-      await subsetRaw(sourceBuf, CJK_PUNCT_ALL, {
+      await subsetRaw(punctSourceBuf, CJK_PUNCT_ALL, {
         targetFormat: "woff2",
         layoutFeatures: ["*"],
       }),
@@ -356,7 +401,7 @@ export async function runBuildFonts() {
         `  font-weight: ${face.weight};`,
         `  font-display: swap;`,
         `  src: url("/fonts/${punctFileName}") format("woff2");`,
-        `  unicode-range: ${result.punctuation.unicodeRange};`,
+        `  unicode-range: ${punctUnicodeRange};`,
         `}`,
       ].join("\n"),
     );
@@ -365,7 +410,6 @@ export async function runBuildFonts() {
       preloadPunctBody400Url = `/fonts/${punctFileName}`;
     }
 
-    const bodyShards = result.subsets.filter((s) => s.fileName !== result.punctuation.fileName);
     for (const [idx, shard] of bodyShards.entries()) {
       await writeFile(join(publicFontsDir, shard.fileName), shard.bytes);
       cssFontFaceRules.push(
@@ -385,9 +429,9 @@ export async function runBuildFonts() {
       }
     }
 
-    if (face.emitOg) {
-      await writeFile(join(publicFontsDir, result.og.fileName), result.og.bytes);
-      ogBytesWritten = result.og.bytes.byteLength;
+    if (face.emitOg && ogArtifact) {
+      await writeFile(join(publicFontsDir, ogArtifact.fileName), ogArtifact.bytes);
+      ogBytesWritten = ogArtifact.bytes.byteLength;
     }
 
     reportFaces.push({
@@ -480,7 +524,7 @@ export async function runBuildFonts() {
   // Metric-aligned local fallback `@font-face` rules (`02 §R3.3`)
   const shsBuf = await readFile(join(fontsSourceDir, "SourceHanSerifSC-Regular.ttf"));
   const grmBuf = await readFile(join(fontsSourceDir, "GenRyuMin-Regular.ttf"));
-  const wkBuf = await readFile(join(fontsSourceDir, "LXGWWenKaiScreen-Regular.ttf"));
+  const zqBuf = await readFile(join(fontsSourceDir, "ZhuqueFangsong-Regular.ttf"));
   const nrBuf = await readFile(join(fontsSourceDir, "Newsreader-Variable.ttf"));
   const jbmBuf = await readFile(join(fontsSourceDir, "JetBrainsMono-Variable.ttf"));
 
@@ -498,9 +542,9 @@ export async function runBuildFonts() {
       true,
     ),
     buildMetricFallbackRule(
-      wkBuf,
-      "LXGW WenKai Screen Fallback",
-      ["Kaiti SC", "STKaiti", "KaiTi"],
+      zqBuf,
+      "Zhuque Fangsong Fallback",
+      ["STFangsong", "FangSong", "Songti SC"],
       true,
     ),
     buildMetricFallbackRule(nrBuf, "Newsreader Fallback", ["Georgia", "Times New Roman"], false),

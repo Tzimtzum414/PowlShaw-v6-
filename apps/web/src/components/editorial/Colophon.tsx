@@ -1,65 +1,132 @@
 import Link from "next/link";
-import { SITE_COPY } from "@/config/site-copy";
+import type { SiteCopyCatalog } from "@powlshaw/contracts";
+import { P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
+import { Icon } from "@/components/primitives/Icon";
 
 export interface ColophonProps {
   className?: string;
+  colophonCopy?: SiteCopyCatalog["chrome"]["colophon"];
 }
 
-/**
- * V6 Publication Colophon (`09 §2.2`, `D69`, `D70`):
- * - `32px` vermilion A1b bird seal with `½ --lh` clear safety zone
- * - Founding year `EST. 2017` + 3 configurable editorial colophon lines (zero work/word totals per D69)
- * - Links: RSS, `关于破晓` (`/about`, exclusively in footer), `[ 返扉页 ]` (`/`).
+/*
+ * Refactoring UI Constraint Brief (`09 §2.2`, `gilatod.art`-inspired two-tier editorial footer):
+ * - Primary: Two-column asymmetric upper tier (`破晓写作组 · EST. 2017` + copyright; `联系方式` E-mail & QQ group)
+ *   using whisper-paper recessed surface (`--bg-panel`) and crisp hairline + short-accent heading rules.
+ * - Secondary: Lower copyright + frameless monochrome icon strip (`--bg-whisper`) housing zero-duplication
+ *   icon links (Mail, About, RSS, Prologue), `>= 44×44px` on mobile/coarse pointers.
+ * - Zero `line1`/`line3`, zero repeated links between upper and lower tiers, zero site-wide work/word totals.
  */
-export function Colophon({ className = "" }: Readonly<ColophonProps>) {
-  const { colophon } = SITE_COPY.chrome;
+export function Colophon({ className = "", colophonCopy }: Readonly<ColophonProps>) {
+  const colophon = colophonCopy ?? SITE_COPY.chrome.colophon;
+  const p3 = P3_UI_COPY.colophon;
 
   return (
     <footer
-      className={`border-t border-[var(--border-hair)] bg-[var(--bg-page)] py-[var(--spacing-2)] ${className}`.trim()}
+      className={`border-t border-[var(--border-hair)] bg-[var(--bg-panel)] ${className}`.trim()}
     >
-      <div className="mx-auto flex max-w-[1200px] flex-col gap-[var(--spacing-1)] px-4 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex items-start gap-[var(--spacing-1)]">
-          <div className="p-[var(--spacing-h)]">
-            <BrandMark variant="vermilion" size={32} interactiveHover={false} />
-          </div>
-          <div className="flex flex-col gap-1 pt-1">
-            <p className="m-0 font-[family-name:var(--font-display-serif)] text-[0.94rem] tracking-[0.04em] text-[var(--ink-primary)]">
+      {/* Upper Tier: Asymmetric Two-Column Literary Colophon */}
+      <div className="mx-auto grid max-w-[1200px] grid-cols-1 gap-8 px-4 py-9 sm:px-6 lg:grid-cols-[1.35fr_1fr] lg:gap-12 lg:py-10">
+        {/* Column 1: Identity & Copyright */}
+        <section aria-labelledby="ps-footer-brand-heading" className="min-w-0">
+          <div className="border-b border-[var(--border-hair)]">
+            <h2
+              id="ps-footer-brand-heading"
+              className="m-0 inline-block border-b border-[var(--ink-secondary)] pb-2 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-normal tracking-[0.06em] text-[var(--ink-primary)]"
+            >
               {colophon.foundedLabel}
-            </p>
-            <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-secondary)]">
-              {colophon.line1} · {colophon.line3}
-            </p>
-            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+            </h2>
+          </div>
+
+          <div className="mt-4 flex items-start gap-3.5">
+            <div className="shrink-0 pt-0.5">
+              <BrandMark variant="ink" size={32} interactiveHover={false} />
+            </div>
+            <p className="m-0 max-w-[44ch] font-[family-name:var(--font-body-serif)] text-[0.875rem] leading-[1.85] text-[var(--ink-secondary)]">
               {colophon.line2}
             </p>
           </div>
-        </div>
+        </section>
 
-        <nav
-          aria-label={colophon.aboutLabel}
-          className="flex flex-wrap items-center gap-x-4 gap-y-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)]"
-        >
-          <Link
-            href="/feed.xml"
-            className="inline-flex min-h-[44px] items-center text-[var(--ink-muted)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+        {/* Column 2: Contact Details (Zero Duplication with Lower Icon Strip) */}
+        <section aria-labelledby="ps-footer-contact-heading" className="min-w-0">
+          <div className="border-b border-[var(--border-hair)]">
+            <h2
+              id="ps-footer-contact-heading"
+              className="m-0 inline-block border-b border-[var(--ink-secondary)] pb-2 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-normal tracking-[0.06em] text-[var(--ink-primary)]"
+            >
+              {p3.contactHeading}
+            </h2>
+          </div>
+
+          <dl className="m-0 mt-4 flex flex-col gap-2 font-[family-name:var(--font-body-serif)] text-[0.875rem] leading-[1.8] text-[var(--ink-secondary)]">
+            <div className="flex flex-wrap items-baseline gap-x-1.5">
+              <dt className="font-normal text-[var(--ink-primary)]">{p3.emailLabel}：</dt>
+              <dd className="m-0">
+                <a
+                  href={`mailto:${p3.emailAddress}`}
+                  lang="en"
+                  className="text-[var(--ink-secondary)] underline decoration-[var(--border-control)] underline-offset-[0.26em] transition-colors duration-[140ms] hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]"
+                >
+                  {p3.emailAddress}
+                </a>
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-x-1.5">
+              <dt className="font-normal text-[var(--ink-primary)]">{p3.qqGroupLabel}：</dt>
+              <dd className="m-0 font-[family-name:var(--font-mono)] text-[0.84rem] tracking-[0.03em] text-[var(--ink-secondary)] tabular-nums">
+                {p3.qqGroupNumber}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+
+      {/* Lower Bar: Copyright + Frameless Monochrome Icon Strip */}
+      <div className="border-t border-[var(--border-hair)] bg-[var(--bg-whisper)]">
+        <div className="mx-auto flex max-w-[1200px] flex-col items-center justify-between gap-2 px-4 py-3.5 sm:flex-row sm:px-6">
+          <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.8125rem] tracking-[0.03em] text-[var(--ink-muted)] tabular-nums">
+            {p3.copyrightLine}
+          </p>
+
+          <nav
+            aria-label={colophon.aboutLabel}
+            className="flex items-center gap-1 text-[var(--ink-secondary)]"
           >
-            [ {colophon.rssLabel} ]
-          </Link>
-          <Link
-            href="/about"
-            className="inline-flex min-h-[44px] items-center text-[var(--ink-muted)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            [ {colophon.aboutLabel} ]
-          </Link>
-          <Link
-            href="/"
-            className="inline-flex min-h-[44px] items-center text-[var(--ink-muted)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            [ {colophon.backToPrologue} ]
-          </Link>
-        </nav>
+            <a
+              href={`mailto:${p3.emailAddress}`}
+              aria-label={p3.emailIconAria}
+              title={p3.emailIconAria}
+              className="ps-icon-action h-[36px] w-[36px] max-sm:h-[44px] max-sm:w-[44px]"
+            >
+              <Icon name="mail" size={16} />
+            </a>
+            <Link
+              href="/about"
+              aria-label={colophon.aboutLabel}
+              title={colophon.aboutLabel}
+              className="ps-icon-action h-[36px] w-[36px] max-sm:h-[44px] max-sm:w-[44px]"
+            >
+              <Icon name="info" size={16} />
+            </Link>
+            <Link
+              href="/feed.xml"
+              aria-label={colophon.rssLabel}
+              title={colophon.rssLabel}
+              className="ps-icon-action h-[36px] w-[36px] max-sm:h-[44px] max-sm:w-[44px]"
+            >
+              <Icon name="rss" size={16} />
+            </Link>
+            <Link
+              href="/"
+              aria-label={colophon.backToPrologue}
+              title={colophon.backToPrologue}
+              className="ps-icon-action h-[36px] w-[36px] max-sm:h-[44px] max-sm:w-[44px]"
+            >
+              <Icon name="feather" size={16} />
+            </Link>
+          </nav>
+        </div>
       </div>
     </footer>
   );

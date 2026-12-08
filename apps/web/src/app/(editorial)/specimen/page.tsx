@@ -12,13 +12,12 @@ import {
 import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { ControlStrip } from "@/components/primitives/ControlStrip";
-import { Fleuron } from "@/components/primitives/Fleuron";
+import { FLEURON_VARIANT_LABELS, FLEURON_VARIANTS, Fleuron } from "@/components/primitives/Fleuron";
 import { Icon, type IconName } from "@/components/primitives/Icon";
 import { ProseFigure } from "@/components/primitives/ProseFigure";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
 import { SectionRule } from "@/components/primitives/SectionRule";
 import { TowerPlate } from "@/components/primitives/TowerPlate";
-import { TrackGlyph } from "@/components/primitives/TrackGlyph";
 
 export const metadata: Metadata = {
   title: SPECIMEN_COPY.pageTitle,
@@ -110,7 +109,7 @@ export default function VisualSpecimenPage() {
     {
       idx: "02",
       title: "子午线上的旧浑仪",
-      hook: "第 1–9 届历史科幻赛道兼容符。",
+      hook: "第 1–9 届历史科幻赛道（列表已锁定去图标纯排印）。",
       track: "scifi" as const,
       motifTag: "浑仪 · 冬夜",
       author: "木墨",
@@ -121,7 +120,7 @@ export default function VisualSpecimenPage() {
     {
       idx: "03",
       title: "蕨叶与弦月之书",
-      hook: "第 1–9 届历史奇幻赛道兼容符。",
+      hook: "第 1–9 届历史奇幻赛道（列表已锁定去图标纯排印）。",
       track: "fantasy" as const,
       motifTag: "压叶 · 博物",
       author: "林深",
@@ -210,15 +209,12 @@ export default function VisualSpecimenPage() {
         <div className="flex flex-col gap-4 lg:col-span-4">
           <div className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
             <p className="m-0 mb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-              TrackGlyph（含 V6 &apos;literary&apos; 与 1–9 届档案）
+              作品列表纯排印锁定（Phase B）
             </p>
-            <div className="flex flex-wrap items-center gap-3">
-              <TrackGlyph track="literary" showLabel />
-              <TrackGlyph track="fantasy" showLabel />
-              <TrackGlyph track="scifi" showLabel />
-              <TrackGlyph track="out_of_comp" showLabel />
-              <TrackGlyph track="special" showLabel />
-            </div>
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12.5px] leading-[1.6] font-medium text-[var(--ink-secondary)]">
+              全站 WorkIndexRow 与 BookTitleBlock 已彻底移除赛道几何符号（含第 1–9
+              届），仅保留序号、题名与可选风物轻签。
+            </p>
           </div>
 
           <div className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
@@ -238,10 +234,84 @@ export default function VisualSpecimenPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
-            <BrandMark variant="ink" size={24} showWordmark />
-            <BrandMark variant="vermilion" size={32} interactiveHover={false} />
-            <BrandMark variant="vermilion" size={48} interactiveHover={false} />
+          <div className="flex flex-col gap-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
+            <div className="flex flex-col gap-1">
+              <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                BrandMark · 方案 F1+ 朔望同圆（悬停/聚焦预览蚀影）
+              </p>
+              <Link
+                href="/home"
+                className="ps-syzygy-trigger inline-flex min-h-[44px] w-fit items-center text-[var(--ink-primary)] no-underline"
+              >
+                <BrandMark variant="ink" size={28} showWordmark />
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div className="flex flex-col items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">
+                <BrandMark variant="ink" phase="auto" size={48} />
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                  常驻残月
+                </span>
+              </div>
+              <div className="flex flex-col items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">
+                <BrandMark variant="ink" phase="sun" size={48} interactiveHover={false} />
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                  F1+ 日轮
+                </span>
+              </div>
+              <div className="flex flex-col items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">
+                <BrandMark variant="ink" phase="moon" size={48} interactiveHover={false} />
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                  E3 残月
+                </span>
+              </div>
+              <div className="flex flex-col items-center justify-between gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">
+                <div className="flex h-[48px] items-center justify-center">
+                  <BrandMark variant="ink" size={32} interactiveHover={false} />
+                </div>
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                  奥付墨印
+                </span>
+              </div>
+              <div className="flex flex-col items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center">
+                <BrandMark
+                  variant="monochrome"
+                  size={48}
+                  interactiveHover={false}
+                  decorative
+                  className="text-[var(--ink-primary)] opacity-[0.22]"
+                />
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                  空态水印
+                </span>
+              </div>
+              <div
+                data-brand-phase="sun"
+                className="flex flex-col items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-page)] p-2.5 text-center"
+              >
+                <BrandMark variant="ink" phase="auto" size={48} />
+                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                  节季日轮
+                </span>
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--border-hair)] pt-3">
+              <p className="m-0 mb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                全尺寸微缩对照（≤24px 自动切换 Micro 粗镂空）
+              </p>
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                {([16, 24, 28, 32, 56] as const).map((px) => (
+                  <div key={px} className="flex flex-col items-center gap-1">
+                    <BrandMark size={px} interactiveHover={false} decorative />
+                    <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      {px}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -281,7 +351,6 @@ export default function VisualSpecimenPage() {
           <div className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-6">
             <BookTitleBlock
               eyebrow={SPECIMEN_COPY.bookWorkbench.workEyebrow}
-              trackVariant="literary"
               motifTag="浑仪 · 潮汐"
               title={SPECIMEN_COPY.bookWorkbench.workTitle}
               subtitleHook={SPECIMEN_COPY.bookWorkbench.workLead}
@@ -303,10 +372,18 @@ export default function VisualSpecimenPage() {
                 <p>{sections.s4SamplePara2}</p>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2 pt-2">
-              <Fleuron variant="cjk-rings" />
-              <Fleuron variant="asterism" />
-              <Fleuron variant="floral" />
+            <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
+              {FLEURON_VARIANTS.map((variant, idx) => (
+                <div
+                  key={variant}
+                  className={`flex flex-col items-center border border-[var(--border-hair)] px-3 py-2 ${idx === FLEURON_VARIANTS.length - 1 ? "sm:col-span-2" : ""}`.trim()}
+                >
+                  <Fleuron variant={variant} className="my-1" />
+                  <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                    {FLEURON_VARIANT_LABELS[variant]}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         </div>

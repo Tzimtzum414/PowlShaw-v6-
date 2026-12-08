@@ -97,7 +97,7 @@ export function PaperDialog({
         }
         pressedOutsideRef.current = false;
       }}
-      className={`ps-modal-dialog w-[calc(100vw-2rem)] ${maxWidthClass} border border-[var(--border-hair)] bg-[var(--bg-book-page)] p-0 text-[var(--ink-primary)]`}
+      className={`ps-modal-dialog m-auto w-[calc(100vw-2rem)] ${maxWidthClass} border border-[var(--border-hair)] bg-[var(--bg-book-page)] p-0 text-[var(--ink-primary)]`}
     >
       <div className="border-t-2 border-[var(--ink-primary)] p-6">
         <div className="mb-[var(--spacing-h)] flex items-start justify-between gap-4">

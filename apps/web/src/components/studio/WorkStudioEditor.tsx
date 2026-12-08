@@ -1,0 +1,1723 @@
+"use client";
+
+/**
+ * Refactoring UI Constraint Brief (`04 §3.1`, `D74`, `D75`):
+ * - Primary content: Manuscript title + Tiptap prose canvas (elevated `--bg-sheet` on active 4-paper `--bg-page`).
+ * - Secondary content: Single sticky studio toolbar (`motif_tag`, bylines, structure, visibility) + collapsible right skin/typography/revisions inspector.
+ * - Tertiary content: Autosave status, word count, offline banner, chapter draft notes.
+ * - Single primary action: `<ArictiaButton tone="zone">` ("发布作品" / "发布修订更新"); secondary actions use `<PaperButton variant="secondary">` or hairline toggles.
+ * - Tokens: `--bg-page`, `--bg-sheet`, `--bg-whisper`, `--ink-primary/secondary/muted`, `--border-hair`, `--border-control`, `--accent-vermilion-ink`.
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type DragEvent,
+} from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import {
+  EXPERIMENTAL_BLOCK_TYPES,
+  WORK_MOTIF_TAG_MAX_LENGTH,
+  WORK_VISIBILITIES,
+  countNetWords,
+  workTypographyConfigSchema,
+  type CssSandboxWarningDto,
+  type ExperimentalBlockType,
+  type PublicWorkBgmDto,
+  type PublicWorkSidenoteDto,
+  type WorkLayout,
+  type WorkTypographyConfigDto,
+  type WorkVisibility,
+} from "@powlshaw/contracts";
+import { P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import {
+  ArictiaButton,
+  DangerConfirmAction,
+  DayNightToggle,
+  HairlineInput,
+  HairlineSelect,
+  Icon,
+  PaperButton,
+  PaperDrawer,
+  PaperSchemePopover,
+  StatusNotice,
+} from "@/components/primitives";
+import type {
+  StudioChapterRecord,
+  StudioInitialData,
+  StudioRevisionRecord,
+} from "@/app/(editorial)/desk/_data";
+import { importDocxAction, previewWorkskinCssAction } from "@/app/(editorial)/desk/editor/actions";
+import {
+  clearLocalStudioDraft,
+  loadLocalStudioDraft,
+  saveLocalStudioDraft,
+  type LocalStudioDraftRecord,
+} from "@/lib/ui/studio-idb";
+import { StudioSkinDrawer, type StudioDrawerTab } from "./StudioSkinDrawer";
+import {
+  ArchiveCardNode,
+  ChatBlockNode,
+  FoldBlockNode,
+  ForeignLangMark,
+  HeimuMark,
+  ProseImageNode,
+  SidenoteRefNode,
+  TypoArtNode,
+  convertMarkdownToStudioHtml,
+} from "./tiptap-extensions";
+
+const FONT_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["bodyFont"], string>> = {
+  genryumin: '"GenRyuMin", "Noto Serif SC", serif',
+  source_han_serif: '"Noto Serif SC", "Source Han Serif SC", serif',
+  lxgw_wenkai: '"Zhuque Fangsong", "STFangsong", "FangSong", serif',
+  newsreader: '"Newsreader", Georgia, serif',
+  jetbrains_mono: '"JetBrains Mono", ui-monospace, monospace',
+};
+
+const MEASURE_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["measureWidth"], string>> = {
+  narrow_32: "min(100%, 32em)",
+  standard_40: "min(100%, clamp(32em, 40em, 720px))",
+  wide_44: "min(100%, 44em)",
+};
+
+function subscribeOnlineStatus(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("offline", onStoreChange);
+  window.addEventListener("online", onStoreChange);
+  return () => {
+    window.removeEventListener("offline", onStoreChange);
+    window.removeEventListener("online", onStoreChange);
+  };
+}
+
+function readOfflineSnapshot(): boolean {
+  return typeof navigator !== "undefined" && !navigator.onLine;
+}
+
+export interface WorkStudioEditorProps {
+  initialData: StudioInitialData;
+}
+
+export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps>) {
+  const router = useRouter();
+  const existing = initialData.existingWork;
+  const editorCopy = SITE_COPY.desk.editor;
+  const studioCopy = P2_UI_COPY.studio;
+  const deskCopy = P2_UI_COPY.desk;
+
+  const initialDraftForRoot = useMemo(
+    () => existing?.drafts.find((d) => d.chapterId === null) ?? null,
+    [existing],
+  );
+
+  const [workId, setWorkId] = useState<string | null>(existing?.id ?? null);
+  const [version, setVersion] = useState<number>(existing?.version ?? 1);
+  const [slug, setSlug] = useState<string>(existing?.slug ?? "");
+  const [slugLocked, setSlugLocked] = useState<boolean>(existing?.slugLocked ?? false);
+  const [title, setTitle] = useState<string>(
+    initialDraftForRoot?.draftTitle || existing?.title || "",
+  );
+  const [subtitleHook, setSubtitleHook] = useState<string>(existing?.subtitleHook ?? "");
+  const [motifTag, setMotifTag] = useState<string>(existing?.motifTag ?? "");
+  const [structureMode, setStructureMode] = useState<"single" | "multi_chapter">(
+    existing?.structureMode ?? "single",
+  );
+  const [chapters, setChapters] = useState<StudioChapterRecord[]>(() =>
+    existing?.chapters ? [...existing.chapters] : [],
+  );
+  const [activeChapterId, setActiveChapterId] = useState<string | null>(
+    existing?.structureMode === "multi_chapter" ? (existing.chapters[0]?.id ?? null) : null,
+  );
+  const [layoutPreset, setLayoutPreset] = useState<WorkLayout>(
+    existing?.layoutPreset ?? "classic_book",
+  );
+  const [typography, setTypography] = useState<WorkTypographyConfigDto>(
+    () => existing?.typographyConfig ?? workTypographyConfigSchema.parse({}),
+  );
+  const [colorSchemePolicy, setColorSchemePolicy] = useState<
+    "follow_site" | "light_only" | "custom_only"
+  >(existing?.colorSchemePolicy ?? "follow_site");
+  const [visibility, setVisibility] = useState<WorkVisibility>(existing?.visibility ?? "draft");
+  const [allowRobotsIndex, setAllowRobotsIndex] = useState<boolean>(
+    existing?.allowRobotsIndex ?? false,
+  );
+  const [authorSlugs, setAuthorSlugs] = useState<string[]>(() => {
+    if (existing && existing.authorSlugs.length > 0) return [...existing.authorSlugs];
+    const firstOwn = initialData.ownAuthors[0]?.slug;
+    return firstOwn ? [firstOwn] : [];
+  });
+  const [coauthorDraft, setCoauthorDraft] = useState("");
+  const [eventSlug, setEventSlug] = useState<string>(existing?.eventSlug ?? "");
+  const [trackSlug, setTrackSlug] = useState<string>(existing?.trackSlug ?? "");
+  const [changeNote, setChangeNote] = useState<string>("");
+  const [isMilestone, setIsMilestone] = useState<boolean>(false);
+  const [canSelfWithdraw, setCanSelfWithdraw] = useState<boolean>(
+    existing?.canSelfWithdraw ?? false,
+  );
+
+  const [rawCustomCss, setRawCustomCss] = useState<string>(
+    initialDraftForRoot?.draftRawCss || existing?.rawCustomCss || "",
+  );
+  const [compiledPreviewCss, setCompiledPreviewCss] = useState<string>("");
+  const [cssWarnings, setCssWarnings] = useState<readonly CssSandboxWarningDto[]>([]);
+  const [cssChecking, setCssChecking] = useState<boolean>(false);
+
+  const [sidenotes, setSidenotes] = useState<readonly PublicWorkSidenoteDto[]>(
+    existing?.sidenotes ?? [],
+  );
+  const [bgm, setBgm] = useState<PublicWorkBgmDto>(
+    existing?.bgm ?? { title: "", artist: "", lyricQuote: "" },
+  );
+
+  const [viewMode, setViewMode] = useState<"zen" | "split">("zen");
+  const [drawerOpenDesktop, setDrawerOpenDesktop] = useState<boolean>(true);
+  const [drawerOpenMobile, setDrawerOpenMobile] = useState<boolean>(false);
+  const [drawerTab, setDrawerTab] = useState<StudioDrawerTab>("skins");
+  const [metaExpanded, setMetaExpanded] = useState<boolean>(false);
+
+  const [slashMenuOpen, setSlashMenuOpen] = useState<boolean>(false);
+  const [slashIndex, setSlashIndex] = useState<number>(0);
+  const [draggingFile, setDraggingFile] = useState<boolean>(false);
+
+  const [contentHtml, setContentHtml] = useState<string>(
+    existing?.structureMode === "multi_chapter"
+      ? (existing.chapters[0]?.contentHtml ?? existing.contentHtml ?? "")
+      : (existing?.contentHtml ?? ""),
+  );
+
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "offline" | "conflict">(
+    "idle",
+  );
+  const isOffline = useSyncExternalStore(subscribeOnlineStatus, readOfflineSnapshot, () => false);
+  const [onlineRestoredNotice, setOnlineRestoredNotice] = useState<boolean>(false);
+  const [pendingLocalDraft, setPendingLocalDraft] = useState<LocalStudioDraftRecord | null>(null);
+  const [publishing, setPublishing] = useState<boolean>(false);
+  const [uploadingAttachment, setUploadingAttachment] = useState<boolean>(false);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    variant: "success" | "error" | "info";
+    text: string;
+  } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dirtyRef = useRef<boolean>(false);
+  const idbKey = `${workId ?? "new"}:${activeChapterId ?? "root"}`;
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [2, 3] },
+      }),
+      HeimuMark,
+      ForeignLangMark,
+      SidenoteRefNode,
+      FoldBlockNode,
+      ArchiveCardNode,
+      ChatBlockNode,
+      TypoArtNode,
+      ProseImageNode,
+    ],
+    content: contentHtml || "<p></p>",
+    editorProps: {
+      attributes: {
+        class:
+          "ps-prose min-h-[54vh] outline-none font-[family-name:var(--font-body-serif)] text-[1rem] leading-[var(--lh)] text-[var(--ink-primary)]",
+        "aria-label": SITE_COPY.desk.title,
+      },
+      handleKeyDown: (_view, event) => {
+        if (slashMenuOpen) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setSlashIndex((prev) => (prev + 1) % EXPERIMENTAL_BLOCK_TYPES.length);
+            return true;
+          }
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setSlashIndex(
+              (prev) =>
+                (prev - 1 + EXPERIMENTAL_BLOCK_TYPES.length) % EXPERIMENTAL_BLOCK_TYPES.length,
+            );
+            return true;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setSlashMenuOpen(false);
+            return true;
+          }
+        }
+        if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const textBefore = _view.state.selection.$from.parent.textContent;
+          if (textBefore.trim() === "") {
+            setSlashIndex(0);
+            setSlashMenuOpen(true);
+          }
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      dirtyRef.current = true;
+      const html = ed.getHTML();
+      setContentHtml(html);
+      const currentText = ed.state.selection.$from.parent.textContent;
+      if (slashMenuOpen && !currentText.startsWith("/")) {
+        setSlashMenuOpen(false);
+      }
+    },
+  });
+
+  // Sync online/offline feedback (`ui-states`)
+  useEffect(() => {
+    const onOffline = () => {
+      setOnlineRestoredNotice(false);
+      setSaveState("offline");
+    };
+    const onOnline = () => {
+      setOnlineRestoredNotice(true);
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
+
+  // Check IndexedDB for newer local recovery draft on mount/key switch
+  useEffect(() => {
+    let active = true;
+    void loadLocalStudioDraft(idbKey).then((rec) => {
+      if (!active || !rec) return;
+      const serverStamp = initialDraftForRoot?.updatedAt ?? "";
+      if (
+        rec.contentHtml &&
+        rec.contentHtml !== contentHtml &&
+        (!serverStamp || rec.updatedAt > serverStamp)
+      ) {
+        setPendingLocalDraft(rec);
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // Run only when draft key switches
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idbKey]);
+
+  const runCssPreviewCheck = useCallback(async () => {
+    if (!rawCustomCss.trim()) {
+      setCompiledPreviewCss("");
+      setCssWarnings([]);
+      return;
+    }
+    setCssChecking(true);
+    try {
+      const res = await previewWorkskinCssAction({
+        rawCss: rawCustomCss,
+        workId: workId ?? "preview-draft",
+        workSlug: slug || "preview-draft",
+        colorSchemePolicy,
+      });
+      if (res.ok) {
+        setCompiledPreviewCss(res.compiledCss);
+        setCssWarnings(res.warnings);
+      }
+    } finally {
+      setCssChecking(false);
+    }
+  }, [rawCustomCss, workId, slug, colorSchemePolicy]);
+
+  // Debounced live CSS compilation for split preview & warning display
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void runCssPreviewCheck();
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [runCssPreviewCheck]);
+
+  // Dual-Layer Auto-Save: Layer 1 IndexedDB (1.2s) + Layer 2 Server `work_drafts` (2.8s)
+  useEffect(() => {
+    if (!dirtyRef.current) return;
+    const localTimer = window.setTimeout(() => {
+      const docJson = editor ? JSON.stringify(editor.getJSON()) : null;
+      void saveLocalStudioDraft({
+        key: idbKey,
+        title,
+        subtitleHook,
+        motifTag,
+        contentHtml,
+        contentDocJson: docJson,
+        rawCustomCss,
+        sidenotesJson: JSON.stringify(sidenotes),
+        updatedAt: new Date().toISOString(),
+      });
+    }, 1200);
+
+    const serverTimer = window.setTimeout(() => {
+      if (!workId || isOffline) return;
+      void (async () => {
+        setSaveState("saving");
+        try {
+          const docJson = editor ? JSON.stringify(editor.getJSON()) : null;
+          const res = await fetch(`/api/desk/works/${encodeURIComponent(workId)}/draft`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              workId,
+              chapterId: activeChapterId,
+              baseVersion: version,
+              draftTitle: title,
+              draftDocJson: docJson,
+              draftRawCss: rawCustomCss,
+              draftSidenotesJson: JSON.stringify(sidenotes),
+            }),
+          });
+          if (res.status === 409) {
+            setSaveState("conflict");
+            setFeedback({ variant: "error", text: SITE_COPY.errors.versionConflict });
+            return;
+          }
+          if (res.ok) {
+            setSaveState("saved");
+          }
+        } catch {
+          setSaveState("offline");
+        }
+      })();
+    }, 2800);
+
+    return () => {
+      window.clearTimeout(localTimer);
+      window.clearTimeout(serverTimer);
+    };
+  }, [
+    idbKey,
+    workId,
+    activeChapterId,
+    version,
+    title,
+    subtitleHook,
+    motifTag,
+    contentHtml,
+    rawCustomCss,
+    sidenotes,
+    isOffline,
+    editor,
+  ]);
+
+  const insertExperimentalBlock = useCallback(
+    (blockType: ExperimentalBlockType) => {
+      if (!editor) return;
+      dirtyRef.current = true;
+      setSlashMenuOpen(false);
+
+      // Remove leading `/` typed to trigger slash menu
+      const { $from } = editor.state.selection;
+      if ($from.parent.textContent.trim() === "/") {
+        editor.chain().focus().deleteRange({ from: $from.start(), to: $from.end() }).run();
+      }
+
+      switch (blockType) {
+        case "sidenote": {
+          const nextIdx = sidenotes.length + 1;
+          const newId = `sn-${nextIdx}-${Date.now().toString(36)}`;
+          const label = `注${nextIdx}`;
+          setSidenotes((prev) => [
+            ...prev,
+            { id: newId, index: nextIdx, label, contentHtml: "在此填写原注内容……" },
+          ]);
+          editor
+            .chain()
+            .focus()
+            .insertContent({ type: "sidenoteRef", attrs: { sidenoteId: newId, label } })
+            .run();
+          setDrawerTab("attachments");
+          break;
+        }
+        case "heimu": {
+          if (editor.state.selection.empty) {
+            editor
+              .chain()
+              .focus()
+              .insertContent('<span class="ps-block-heimu" data-heimu="true">剧透黑幕文字</span> ')
+              .run();
+          } else {
+            editor.chain().focus().toggleMark("heimu").run();
+          }
+          break;
+        }
+        case "fold": {
+          editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: "foldBlock",
+              attrs: { summary: "展开附注或卷宗节选" },
+              content: [
+                { type: "paragraph", content: [{ type: "text", text: "在此键入折叠正文……" }] },
+              ],
+            })
+            .run();
+          break;
+        }
+        case "archive-card": {
+          editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: "archiveCard",
+              content: [
+                { type: "paragraph", content: [{ type: "text", text: "〔馆藏编号 · 01〕" }] },
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "在此记录卷宗摘录或物证说明……" }],
+                },
+              ],
+            })
+            .run();
+          break;
+        }
+        case "chat": {
+          editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: "chatBlock",
+              content: [
+                { type: "paragraph", content: [{ type: "text", text: "甲：你听见潮水声了吗？" }] },
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "乙：窗关着，听见的是纸页翻动的声音。" }],
+                },
+              ],
+            })
+            .run();
+          break;
+        }
+        case "typo-art": {
+          editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: "typoArt",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [
+                    { type: "text", text: "以排印构筑空间——可配合右侧自由 CSS 定制字距与留白。" },
+                  ],
+                },
+              ],
+            })
+            .run();
+          break;
+        }
+      }
+    },
+    [editor, sidenotes.length],
+  );
+
+  const handleImportFile = useCallback(
+    async (file: File) => {
+      if (!editor) return;
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".md") || lower.endsWith(".txt")) {
+        const text = await file.text();
+        const html = convertMarkdownToStudioHtml(text);
+        dirtyRef.current = true;
+        editor.commands.setContent(html || "<p></p>");
+        setContentHtml(editor.getHTML());
+        if (!title.trim()) {
+          setTitle(file.name.replace(/\.(md|txt)$/i, ""));
+        }
+        setFeedback({ variant: "success", text: `已导入 ${file.name} 正文。` });
+        return;
+      }
+      if (lower.endsWith(".docx")) {
+        const formData = new FormData();
+        formData.set("file", file);
+        const res = await importDocxAction(formData);
+        if (!res.ok) {
+          setFeedback({ variant: "error", text: `导入 .docx 失败：${res.error}` });
+          return;
+        }
+        dirtyRef.current = true;
+        editor.commands.setContent(res.html || "<p></p>");
+        setContentHtml(editor.getHTML());
+        if (!title.trim()) {
+          setTitle(file.name.replace(/\.docx$/i, ""));
+        }
+        setFeedback({
+          variant: "success",
+          text:
+            res.warnings.length > 0
+              ? `已导入 ${file.name}（${res.warnings.length} 条格式转换提示）。`
+              : `已导入 ${file.name} 正文与结构。`,
+        });
+        return;
+      }
+      setFeedback({ variant: "error", text: "目前支持拖入 .docx、.md 或 .txt 文稿。" });
+    },
+    [editor, title],
+  );
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void handleImportFile(file);
+    }
+  };
+
+  const handleUploadAttachment = async (
+    file: File,
+    dimStrategy: "auto" | "dim" | "no-dim" | "paperize",
+  ) => {
+    if (!workId) {
+      setUploadNotice("请先点击「保存草稿」或首次发布以生成作品档案，再上传插图或 PDF 附件。");
+      return;
+    }
+    setUploadingAttachment(true);
+    setUploadNotice(null);
+    try {
+      const purpose = file.type === "application/pdf" ? "work_pdf" : "work_image";
+      const presignRes = await fetch("/api/desk/uploads/presign", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          purpose,
+          mimeType: file.type || "application/octet-stream",
+          byteLength: file.size,
+          targetEntityId: workId,
+        }),
+      });
+      if (!presignRes.ok) {
+        const err = (await presignRes.json().catch(() => ({}))) as { error?: string };
+        setUploadNotice(`预签名失败：${err.error ?? presignRes.status}`);
+        return;
+      }
+      const { jobId, uploadUrl } = (await presignRes.json()) as {
+        jobId: string;
+        uploadUrl: string;
+      };
+      const putRes = await fetch(uploadUrl, {
+        method: "PUT",
+        headers: { "content-type": file.type || "application/octet-stream" },
+        body: file,
+      });
+      if (!putRes.ok) {
+        setUploadNotice(`上传至暂存区失败（HTTP ${putRes.status}）。`);
+        return;
+      }
+      const commitRes = await fetch("/api/desk/uploads/commit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jobId }),
+      });
+      if (!commitRes.ok) {
+        setUploadNotice(`提交转码任务失败（HTTP ${commitRes.status}）。`);
+        return;
+      }
+
+      // Poll job briefly to retrieve logical work media URL
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        const pollRes = await fetch(`/api/desk/uploads/${encodeURIComponent(jobId)}`);
+        if (!pollRes.ok) break;
+        const job = (await pollRes.json()) as {
+          status?: string;
+          publicUrl?: string;
+          mediaPath?: string;
+          errorMessage?: string;
+        };
+        if (job.status === "committed") {
+          const src = job.publicUrl || job.mediaPath;
+          if (src && purpose === "work_image" && editor) {
+            dirtyRef.current = true;
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: "proseImage",
+                attrs: { src, alt: file.name, dimStrategy },
+              })
+              .run();
+          }
+          setUploadNotice(`✓ 已完成上传与安全处理：${file.name}`);
+          return;
+        }
+        if (job.status === "failed") {
+          setUploadNotice(`！上传处理失败：${job.errorMessage ?? "文件校验未通过"}`);
+          return;
+        }
+      }
+      setUploadNotice("附件已进入后台处理队列，稍后刷新可见。");
+    } catch {
+      setUploadNotice(P2_UI_COPY.auth.errorNetwork);
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const handleSaveDraftManual = async () => {
+    const docJson = editor ? JSON.stringify(editor.getJSON()) : null;
+    await saveLocalStudioDraft({
+      key: idbKey,
+      title,
+      subtitleHook,
+      motifTag,
+      contentHtml,
+      contentDocJson: docJson,
+      rawCustomCss,
+      sidenotesJson: JSON.stringify(sidenotes),
+      updatedAt: new Date().toISOString(),
+    });
+
+    if (!workId) {
+      // Create initial draft row on server via publish(visibility: "draft")
+      await handlePublish("draft");
+      return;
+    }
+
+    setSaveState("saving");
+    try {
+      const res = await fetch(`/api/desk/works/${encodeURIComponent(workId)}/draft`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workId,
+          chapterId: activeChapterId,
+          baseVersion: version,
+          draftTitle: title,
+          draftDocJson: docJson,
+          draftRawCss: rawCustomCss,
+          draftSidenotesJson: JSON.stringify(sidenotes),
+        }),
+      });
+      if (res.status === 409) {
+        setSaveState("conflict");
+        setFeedback({ variant: "error", text: SITE_COPY.errors.versionConflict });
+        return;
+      }
+      if (!res.ok) {
+        setFeedback({ variant: "error", text: SITE_COPY.errors.unexpectedErrorTitle });
+        return;
+      }
+      setSaveState("saved");
+      setFeedback({ variant: "success", text: editorCopy.autosaveSavedHint });
+    } catch {
+      setSaveState("offline");
+      setFeedback({ variant: "info", text: SITE_COPY.chrome.status.offlineBanner });
+    }
+  };
+
+  const handlePublish = async (overrideVisibility?: WorkVisibility) => {
+    const targetVisibility = overrideVisibility ?? visibility;
+    if (!title.trim()) {
+      setFeedback({ variant: "error", text: "请先填写作品标题后再保存或发布。" });
+      return;
+    }
+    if (authorSlugs.length === 0) {
+      setFeedback({ variant: "error", text: "请至少选择一个署名笔名。" });
+      return;
+    }
+
+    setPublishing(true);
+    setFeedback(null);
+    try {
+      const docJson = editor ? JSON.stringify(editor.getJSON()) : null;
+      const html = editor ? editor.getHTML() : contentHtml;
+      const targetEndpoint = `/api/desk/works/${encodeURIComponent(workId ?? "new")}/publish`;
+      const payload: Record<string, unknown> = {
+        ...(workId ? { workId, expectedVersion: version } : {}),
+        ...(!slugLocked && slug.trim().length >= 2 ? { slug: slug.trim().toLowerCase() } : {}),
+        title: title.trim(),
+        subtitleHook: subtitleHook.trim(),
+        motifTag: motifTag.trim(),
+        structureMode,
+        contentDocJson: docJson,
+        contentHtml: html,
+        rawCustomCss,
+        layoutPreset,
+        typographyConfig: typography,
+        colorSchemePolicy,
+        visibility: targetVisibility,
+        allowRobotsIndex,
+        authorSlugs,
+        eventSlug: eventSlug || null,
+        trackSlug: eventSlug && trackSlug ? trackSlug : null,
+        isMilestone,
+        changeNote: changeNote.trim(),
+      };
+
+      const res = await fetch(targetEndpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        workId?: string;
+        workSlug?: string;
+        version?: number;
+        visibility?: WorkVisibility;
+        cssWarnings?: CssSandboxWarningDto[];
+        error?: string;
+      };
+
+      if (res.status === 409) {
+        setSaveState("conflict");
+        setFeedback({ variant: "error", text: SITE_COPY.errors.versionConflict });
+        return;
+      }
+      if (res.status === 429) {
+        setFeedback({ variant: "error", text: SITE_COPY.errors.rateLimited });
+        return;
+      }
+      if (res.status === 503) {
+        setFeedback({ variant: "error", text: SITE_COPY.errors.serviceUnavailableTitle });
+        return;
+      }
+      if (!res.ok || !body.ok) {
+        setFeedback({ variant: "error", text: `发布未能完成（${body.error ?? res.status}）。` });
+        return;
+      }
+
+      const nextId = body.workId ?? workId;
+      const nextSlug = body.workSlug ?? slug;
+      const nextVersion = body.version ?? version + 1;
+      const nextVis = body.visibility ?? targetVisibility;
+
+      dirtyRef.current = false;
+      setWorkId(nextId ?? null);
+      setSlug(nextSlug);
+      setVersion(nextVersion);
+      setVisibility(nextVis);
+      if (nextVis === "published" || nextVis === "submitted_sealed") {
+        setSlugLocked(true);
+      }
+      if (body.cssWarnings) {
+        setCssWarnings(body.cssWarnings);
+      }
+      setChangeNote("");
+      setIsMilestone(false);
+      await clearLocalStudioDraft(idbKey);
+
+      setFeedback({
+        variant: "success",
+        text:
+          nextVis === "submitted_sealed"
+            ? studioCopy.publishSealedNotice
+            : studioCopy.publishSuccessTemplate.replace("{version}", String(nextVersion)),
+      });
+
+      if (!existing && nextId) {
+        router.replace(`/desk/editor/${encodeURIComponent(nextId)}`);
+      } else {
+        router.refresh();
+      }
+    } catch {
+      setFeedback({ variant: "error", text: P2_UI_COPY.auth.errorNetwork });
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleWithdraw = async () => {
+    if (!workId) return;
+    const res = await fetch(`/api/desk/works/${encodeURIComponent(workId)}/withdraw`, {
+      method: "POST",
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      setFeedback({ variant: "error", text: `撤回失败（${body.error ?? res.status}）。` });
+      return;
+    }
+    const body = (await res.json()) as { version?: number };
+    setVisibility("draft");
+    setCanSelfWithdraw(false);
+    if (body.version) setVersion(body.version);
+    setFeedback({ variant: "success", text: deskCopy.withdrawSuccessNotice });
+    router.refresh();
+  };
+
+  const handleRollbackRevision = (rev: StudioRevisionRecord) => {
+    if (!editor) return;
+    dirtyRef.current = true;
+    editor.commands.setContent(rev.snapshotHtml || "<p></p>");
+    setContentHtml(rev.snapshotHtml);
+    setRawCustomCss(rev.snapshotRawCss);
+    setFeedback({
+      variant: "info",
+      text: `已将编辑区内容回滚至 v${rev.version}，核对无误后请点击「${editorCopy.publishUpdateAction}」保存。`,
+    });
+  };
+
+  const switchChapter = (chapterId: string) => {
+    if (!editor) return;
+    // Persist current chapter edits in local state before switching
+    if (activeChapterId) {
+      const currentHtmlNow = editor.getHTML();
+      setChapters((prev) =>
+        prev.map((ch) => (ch.id === activeChapterId ? { ...ch, contentHtml: currentHtmlNow } : ch)),
+      );
+    }
+    const target = chapters.find((ch) => ch.id === chapterId);
+    if (!target) return;
+    setActiveChapterId(chapterId);
+    editor.commands.setContent(target.contentHtml || "<p></p>");
+    setContentHtml(target.contentHtml);
+  };
+
+  const moveChapter = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= chapters.length) return;
+    const copy = [...chapters];
+    const [moved] = copy.splice(index, 1);
+    if (!moved) return;
+    copy.splice(nextIdx, 0, moved);
+    setChapters(copy.map((ch, idx) => ({ ...ch, sortOrder: idx + 1 })));
+  };
+
+  const addLocalChapter = () => {
+    const nextOrder = chapters.length + 1;
+    const newCh: StudioChapterRecord = {
+      id: `local-ch-${Date.now().toString(36)}`,
+      slug: `chapter-${nextOrder}`,
+      title: `第 ${nextOrder} 章`,
+      sortOrder: nextOrder,
+      contentHtml: "<p></p>",
+      contentDocJson: null,
+      sidenotes: [],
+      visibility: "draft",
+    };
+    setChapters((prev) => [...prev, newCh]);
+    setActiveChapterId(newCh.id);
+    editor?.commands.setContent("<p></p>");
+    setContentHtml("<p></p>");
+  };
+
+  const wordCount = useMemo(() => countNetWords(contentHtml), [contentHtml]);
+  const selectedEventObj = useMemo(
+    () => initialData.events.find((ev) => ev.slug === eventSlug) ?? null,
+    [initialData.events, eventSlug],
+  );
+
+  const previewCanvasStyle = {
+    "--ws-display-font": FONT_CSS_MAP[typography.displayFont],
+    "--ws-body-font": FONT_CSS_MAP[typography.bodyFont],
+    maxWidth: MEASURE_CSS_MAP[typography.measureWidth],
+  } as CSSProperties;
+
+  const drawerProps = {
+    activeTab: drawerTab,
+    onTabChange: setDrawerTab,
+    layoutPreset,
+    onLayoutPresetChange: (preset: WorkLayout) => {
+      dirtyRef.current = true;
+      setLayoutPreset(preset);
+    },
+    rawCustomCss,
+    onRawCustomCssChange: (css: string) => {
+      dirtyRef.current = true;
+      setRawCustomCss(css);
+    },
+    cssWarnings,
+    cssChecking,
+    onCheckCss: () => void runCssPreviewCheck(),
+    colorSchemePolicy,
+    typography,
+    onTypographyChange: (next: WorkTypographyConfigDto) => {
+      dirtyRef.current = true;
+      setTypography(next);
+    },
+    sidenotes,
+    onSidenotesChange: (next: readonly PublicWorkSidenoteDto[]) => {
+      dirtyRef.current = true;
+      setSidenotes(next);
+    },
+    bgm,
+    onBgmChange: setBgm,
+    uploadingAttachment,
+    uploadNotice,
+    onUploadAttachment: (file: File, strat: "auto" | "dim" | "no-dim" | "paperize") =>
+      void handleUploadAttachment(file, strat),
+    revisions: existing?.revisions ?? [],
+    activeChapterId,
+    currentContentHtml: contentHtml,
+    onRollbackRevision: handleRollbackRevision,
+  };
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-[var(--bg-page)]">
+      {/* Dedicated Single Studio Top Toolbar (`04 §3.1`, `D74` — replaces outer 58px masthead) */}
+      <header className="sticky top-0 z-[90] border-b border-[var(--border-hair)] bg-[var(--bg-header-frost)] backdrop-blur-[10px]">
+        <div className="mx-auto flex min-h-[58px] max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link
+              href="/desk"
+              className="inline-flex min-h-[44px] shrink-0 items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+            >
+              {studioCopy.backToDesk}
+            </Link>
+            <span aria-hidden="true" className="h-4 w-px bg-[var(--border-hair)]" />
+            <span className="truncate font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)]">
+              {title.trim() || studioCopy.newWorkTitle}
+            </span>
+            <span className="hidden font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums sm:inline">
+              {wordCount.toLocaleString("en-US")}
+              <span className="ml-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                字
+              </span>
+            </span>
+            <span className="hidden font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] lg:inline">
+              {saveState === "saving"
+                ? editorCopy.autosaveSavingHint
+                : saveState === "saved"
+                  ? `✓ ${editorCopy.autosaveSavedHint}`
+                  : saveState === "offline"
+                    ? "本地离线暂存"
+                    : saveState === "conflict"
+                      ? "！版本冲突"
+                      : `v${version}`}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Zen vs Split Preview */}
+            <div className="hidden items-center border border-[var(--border-hair)] bg-[var(--bg-sheet)] lg:inline-flex">
+              <button
+                type="button"
+                aria-pressed={viewMode === "zen"}
+                onClick={() => setViewMode("zen")}
+                className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                  viewMode === "zen"
+                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {editorCopy.modeZen}
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "split"}
+                onClick={() => setViewMode("split")}
+                className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                  viewMode === "split"
+                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {editorCopy.modeSplit}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-0.5">
+              <PaperSchemePopover />
+              <DayNightToggle />
+            </div>
+
+            {/* Skin & Params Inspector Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== "undefined" && window.innerWidth < 1280) {
+                  setDrawerOpenMobile(true);
+                } else {
+                  setDrawerOpenDesktop((prev) => !prev);
+                }
+              }}
+              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)]"
+            >
+              <Icon name="panel-right" size={14} />
+              <span>{studioCopy.toolbarDrawerToggle}</span>
+            </button>
+
+            <PaperButton
+              variant="secondary"
+              disabled={publishing}
+              onClick={() => void handleSaveDraftManual()}
+            >
+              {editorCopy.saveDraftAction}
+            </PaperButton>
+
+            <ArictiaButton
+              type="button"
+              tone="zone"
+              disabled={publishing}
+              onClick={() => void handlePublish()}
+            >
+              {publishing
+                ? SITE_COPY.chrome.status.loadingDelayed
+                : existing
+                  ? editorCopy.publishUpdateAction
+                  : editorCopy.publishAction}
+            </ArictiaButton>
+          </div>
+        </div>
+      </header>
+
+      {/* Offline / Restored / Local Draft Recovery / Feedback Banners */}
+      <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-2 px-4 pt-3 sm:px-6">
+        {isOffline ? (
+          <StatusNotice variant="info">{SITE_COPY.chrome.status.offlineBanner}</StatusNotice>
+        ) : null}
+        {onlineRestoredNotice ? (
+          <StatusNotice variant="success">{SITE_COPY.chrome.status.onlineRestored}</StatusNotice>
+        ) : null}
+        {pendingLocalDraft ? (
+          <StatusNotice variant="info">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>{studioCopy.draftRestoreBanner}</span>
+              <div className="flex items-center gap-2">
+                <PaperButton
+                  variant="secondary"
+                  onClick={() => {
+                    setTitle(pendingLocalDraft.title);
+                    setSubtitleHook(pendingLocalDraft.subtitleHook);
+                    setMotifTag(pendingLocalDraft.motifTag);
+                    setRawCustomCss(pendingLocalDraft.rawCustomCss);
+                    editor?.commands.setContent(pendingLocalDraft.contentHtml || "<p></p>");
+                    setContentHtml(pendingLocalDraft.contentHtml);
+                    setPendingLocalDraft(null);
+                  }}
+                >
+                  {studioCopy.draftRestoreAction}
+                </PaperButton>
+                <PaperButton
+                  variant="secondary"
+                  onClick={() => {
+                    void clearLocalStudioDraft(idbKey);
+                    setPendingLocalDraft(null);
+                  }}
+                >
+                  {studioCopy.draftDismissAction}
+                </PaperButton>
+              </div>
+            </div>
+          </StatusNotice>
+        ) : null}
+        {feedback ? (
+          <StatusNotice variant={feedback.variant}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{feedback.text}</span>
+              {slug && (visibility === "published" || visibility === "members_only") ? (
+                <Link
+                  href={`/works/${encodeURIComponent(slug)}`}
+                  className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] underline"
+                >
+                  {deskCopy.actionRead} ↗
+                </Link>
+              ) : null}
+            </div>
+          </StatusNotice>
+        ) : null}
+      </div>
+
+      {/* Main Workspace Grid: Optional Chapters Rail + Editor / Split Preview + Right Skin Drawer */}
+      <div className="mx-auto flex w-full max-w-[1440px] flex-1 gap-4 px-4 py-4 sm:px-6">
+        {/* Multi-Chapter Left Rail (`structureMode === "multi_chapter"`) */}
+        {structureMode === "multi_chapter" ? (
+          <aside className="hidden w-[220px] shrink-0 flex-col border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-3 lg:flex">
+            <div className="mb-3 flex items-center justify-between border-b border-[var(--border-hair)] pb-2">
+              <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)]">
+                {studioCopy.chaptersHeading}
+              </h2>
+              <button
+                type="button"
+                onClick={addLocalChapter}
+                className="inline-flex min-h-[36px] cursor-pointer items-center border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] hover:underline"
+              >
+                {studioCopy.addChapterAction}
+              </button>
+            </div>
+            <div className="flex flex-1 flex-col gap-1.5 overflow-y-auto">
+              {chapters.map((ch, idx) => {
+                const active = ch.id === activeChapterId;
+                return (
+                  <div
+                    key={ch.id}
+                    className={`flex items-center justify-between gap-1 border px-2 py-1.5 ${
+                      active
+                        ? "border-[var(--ink-primary)] bg-[var(--bg-whisper)]"
+                        : "border-[var(--border-hair)]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => switchChapter(ch.id)}
+                      className="min-h-[36px] min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent text-left font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]"
+                    >
+                      <span className="mr-1 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)]">
+                        {String(idx + 1).padStart(2, "0")}
+                      </span>
+                      {ch.title}
+                    </button>
+                    <div className="flex shrink-0 items-center">
+                      <button
+                        type="button"
+                        aria-label="上移章节"
+                        disabled={idx === 0}
+                        onClick={() => moveChapter(idx, -1)}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                      >
+                        <Icon name="arrow-up" size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="下移章节"
+                        disabled={idx === chapters.length - 1}
+                        onClick={() => moveChapter(idx, 1)}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                      >
+                        <Icon name="arrow-down" size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="m-0 mt-3 border-t border-[var(--border-hair)] pt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.55] text-[var(--ink-muted)]">
+              {studioCopy.chapterDraftOnlyNote}
+            </p>
+          </aside>
+        ) : null}
+
+        {/* Center Writing Column (+ Split Live Preview) */}
+        <div
+          className={`grid min-w-0 flex-1 gap-4 ${
+            viewMode === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"
+          }`}
+        >
+          {/* Manuscript Sheet */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDraggingFile(true);
+            }}
+            onDragLeave={() => setDraggingFile(false)}
+            onDrop={handleDrop}
+            className={`relative flex flex-col border bg-[var(--bg-sheet)] p-5 sm:p-8 ${
+              draggingFile
+                ? "border-2 border-dashed border-[var(--accent-vermilion)]"
+                : "border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)]"
+            }`}
+          >
+            {/* Compact Metadata Ribbon: Title + Motif Tag + Expandable Publication Settings */}
+            <div className="mb-5 flex flex-col gap-3 border-b border-[var(--border-hair)] pb-5">
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setTitle(e.target.value);
+                }}
+                placeholder={studioCopy.titlePlaceholder}
+                aria-label={studioCopy.titlePlaceholder}
+                className="w-full border-0 bg-transparent font-[family-name:var(--font-display-serif)] text-[clamp(1.5rem,2.6vw,2rem)] font-normal tracking-[0.02em] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+
+              <input
+                type="text"
+                value={subtitleHook}
+                maxLength={240}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setSubtitleHook(e.target.value);
+                }}
+                placeholder={studioCopy.subtitlePlaceholder}
+                aria-label={studioCopy.subtitlePlaceholder}
+                className="w-full border-0 bg-transparent font-[family-name:var(--font-marginalia)] text-[0.95rem] text-[var(--ink-secondary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+
+              {/* V6 Optional `motif_tag` (<= 16 chars) + Structure / Visibility Quick Row */}
+              <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label
+                      htmlFor="studio-motif-tag"
+                      className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]"
+                    >
+                      {editorCopy.motifTagLabel}
+                    </label>
+                    <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      {Array.from(motifTag).length}/{WORK_MOTIF_TAG_MAX_LENGTH}
+                    </span>
+                  </div>
+                  <input
+                    id="studio-motif-tag"
+                    type="text"
+                    maxLength={WORK_MOTIF_TAG_MAX_LENGTH}
+                    value={motifTag}
+                    onChange={(e) => {
+                      dirtyRef.current = true;
+                      setMotifTag(e.target.value);
+                    }}
+                    placeholder={editorCopy.motifTagPlaceholder}
+                    className="min-h-[40px] w-full border-0 border-b border-[var(--border-control)] bg-transparent py-1 font-[family-name:var(--font-marginalia)] text-[0.92rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-b-2 focus:border-[var(--ink-primary)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div className="min-w-[140px] flex-1">
+                    <HairlineSelect
+                      label={studioCopy.visibilityLabel}
+                      value={visibility}
+                      onChange={(e) => setVisibility(e.target.value as WorkVisibility)}
+                    >
+                      {WORK_VISIBILITIES.map((vis) => (
+                        <option key={vis} value={vis}>
+                          {vis === "draft"
+                            ? deskCopy.visibilityDraft
+                            : vis === "pending_review"
+                              ? deskCopy.visibilityPendingReview
+                              : vis === "submitted_sealed"
+                                ? deskCopy.visibilitySealed
+                                : vis === "published"
+                                  ? deskCopy.visibilityPublished
+                                  : deskCopy.visibilityMembersOnly}
+                        </option>
+                      ))}
+                    </HairlineSelect>
+                  </div>
+                  <button
+                    type="button"
+                    aria-expanded={metaExpanded}
+                    onClick={() => setMetaExpanded((prev) => !prev)}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 border border-[var(--border-control)] bg-transparent px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
+                  >
+                    <Icon name="sliders-horizontal" size={13} />
+                    <span>署名 · 活动 · 卷目设置</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Expandable Metadata Settings */}
+              {metaExpanded ? (
+                <div className="mt-2 grid grid-cols-1 gap-4 border-t border-[var(--border-hair)] pt-4 sm:grid-cols-2">
+                  <HairlineInput
+                    label={studioCopy.slugLabel}
+                    hint={slugLocked ? studioCopy.slugLockedHint : studioCopy.slugHint}
+                    value={slug}
+                    disabled={slugLocked}
+                    onChange={(e) =>
+                      setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))
+                    }
+                    placeholder="my-work-slug"
+                  />
+
+                  <HairlineSelect
+                    label="作品结构模式"
+                    value={structureMode}
+                    onChange={(e) => setStructureMode(e.target.value as "single" | "multi_chapter")}
+                  >
+                    <option value="single">{editorCopy.structureSingle}</option>
+                    <option value="multi_chapter">{editorCopy.structureMultiChapter}</option>
+                  </HairlineSelect>
+
+                  {/* Author / Coauthor Selection */}
+                  <div className="flex flex-col gap-2 sm:col-span-2">
+                    <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                      {studioCopy.bylineLabel}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {initialData.ownAuthors.map((au) => {
+                        const checked = authorSlugs.includes(au.slug);
+                        return (
+                          <button
+                            key={au.id}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => {
+                              setAuthorSlugs((prev) =>
+                                prev.includes(au.slug)
+                                  ? prev.filter((s) => s !== au.slug)
+                                  : [...prev, au.slug],
+                              );
+                            }}
+                            className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                              checked
+                                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                                : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)]"
+                            }`}
+                          >
+                            <span>{au.displayName}</span>
+                            {au.linkVisibility === "strictly_isolated" ? (
+                              <Icon name="lock" size={11} />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={coauthorDraft}
+                          onChange={(e) => setCoauthorDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const clean = coauthorDraft.trim().toLowerCase();
+                              if (clean && !authorSlugs.includes(clean)) {
+                                setAuthorSlugs((prev) => [...prev, clean]);
+                              }
+                              setCoauthorDraft("");
+                            }
+                          }}
+                          placeholder={studioCopy.coauthorInputPlaceholder}
+                          className="min-h-[38px] w-[190px] border-0 border-b border-[var(--border-control)] bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Event & Track Attach (supports 'literary' unclassified track) */}
+                  <HairlineSelect
+                    label={studioCopy.eventAttachLabel}
+                    value={eventSlug}
+                    onChange={(e) => {
+                      const nextEv = e.target.value;
+                      setEventSlug(nextEv);
+                      const ev = initialData.events.find((item) => item.slug === nextEv);
+                      setTrackSlug(ev?.tracks[0]?.slug ?? "");
+                    }}
+                  >
+                    <option value="">{studioCopy.eventNoneOption}</option>
+                    {initialData.events.map((ev) => (
+                      <option key={ev.slug} value={ev.slug}>
+                        {ev.title}
+                      </option>
+                    ))}
+                  </HairlineSelect>
+
+                  {selectedEventObj && selectedEventObj.tracks.length > 0 ? (
+                    <HairlineSelect
+                      label={studioCopy.trackLabel}
+                      value={trackSlug}
+                      onChange={(e) => setTrackSlug(e.target.value)}
+                    >
+                      {selectedEventObj.tracks.map((tr) => (
+                        <option key={tr.slug} value={tr.slug}>
+                          {tr.name}
+                        </option>
+                      ))}
+                    </HairlineSelect>
+                  ) : null}
+
+                  <HairlineSelect
+                    label={studioCopy.colorPolicyLabel}
+                    value={colorSchemePolicy}
+                    onChange={(e) =>
+                      setColorSchemePolicy(
+                        e.target.value as "follow_site" | "light_only" | "custom_only",
+                      )
+                    }
+                  >
+                    <option value="follow_site">{editorCopy.colorFollowSite}</option>
+                    <option value="light_only">{editorCopy.colorLightOnly}</option>
+                    <option value="custom_only">{editorCopy.colorCustomOnly}</option>
+                  </HairlineSelect>
+
+                  <HairlineInput
+                    label={studioCopy.changeNoteLabel}
+                    value={changeNote}
+                    onChange={(e) => setChangeNote(e.target.value)}
+                    placeholder={studioCopy.changeNotePlaceholder}
+                  />
+
+                  <div className="flex flex-col gap-2 sm:col-span-2">
+                    <label className="flex min-h-[38px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={allowRobotsIndex}
+                        onChange={(e) => setAllowRobotsIndex(e.target.checked)}
+                        className="h-4 w-4 accent-[var(--accent-vermilion)]"
+                      />
+                      <span>{studioCopy.allowRobotsLabel}</span>
+                    </label>
+                    <label className="flex min-h-[38px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={isMilestone}
+                        onChange={(e) => setIsMilestone(e.target.checked)}
+                        className="h-4 w-4 accent-[var(--accent-vermilion)]"
+                      />
+                      <span>{studioCopy.milestoneLabel}</span>
+                    </label>
+
+                    {canSelfWithdraw && workId ? (
+                      <div className="pt-2">
+                        <DangerConfirmAction
+                          label={editorCopy.withdrawToDraftDanger}
+                          confirmTitle={deskCopy.withdrawConfirmTitle}
+                          confirmDescription={deskCopy.withdrawConfirmDesc}
+                          onConfirm={handleWithdraw}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Monochrome Tiptap Formatting Toolbar (Zero Color Emoji, `<Icon />` only) */}
+            <div
+              role="toolbar"
+              aria-label="正文排印工具栏"
+              className="mb-4 flex flex-wrap items-center gap-1 border-b border-[var(--border-hair)] pb-2.5"
+            >
+              <button
+                type="button"
+                title={studioCopy.toolbarUndo}
+                aria-label={studioCopy.toolbarUndo}
+                onClick={() => editor?.chain().focus().undo().run()}
+                className="inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+              >
+                <Icon name="undo-2" size={15} />
+              </button>
+              <button
+                type="button"
+                title={studioCopy.toolbarRedo}
+                aria-label={studioCopy.toolbarRedo}
+                onClick={() => editor?.chain().focus().redo().run()}
+                className="inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+              >
+                <Icon name="redo-2" size={15} />
+              </button>
+
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--border-hair)]" />
+
+              <button
+                type="button"
+                title={studioCopy.toolbarHeading}
+                aria-label={studioCopy.toolbarHeading}
+                aria-pressed={editor?.isActive("heading", { level: 2 }) ?? false}
+                onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
+                className={`inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center border-0 ${
+                  editor?.isActive("heading", { level: 2 })
+                    ? "bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Icon name="heading-2" size={15} />
+              </button>
+              <button
+                type="button"
+                title={studioCopy.toolbarBold}
+                aria-label={studioCopy.toolbarBold}
+                aria-pressed={editor?.isActive("bold") ?? false}
+                onClick={() => editor?.chain().focus().toggleBold().run()}
+                className={`inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center border-0 ${
+                  editor?.isActive("bold")
+                    ? "bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Icon name="bold" size={15} />
+              </button>
+              <button
+                type="button"
+                title={studioCopy.toolbarItalic}
+                aria-label={studioCopy.toolbarItalic}
+                aria-pressed={editor?.isActive("italic") ?? false}
+                onClick={() => editor?.chain().focus().toggleItalic().run()}
+                className={`inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center border-0 ${
+                  editor?.isActive("italic")
+                    ? "bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Icon name="italic" size={15} />
+              </button>
+              <button
+                type="button"
+                title={studioCopy.toolbarQuote}
+                aria-label={studioCopy.toolbarQuote}
+                aria-pressed={editor?.isActive("blockquote") ?? false}
+                onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+                className={`inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center border-0 ${
+                  editor?.isActive("blockquote")
+                    ? "bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Icon name="quote" size={15} />
+              </button>
+
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--border-hair)]" />
+
+              {/* `[En]` Foreign-Language Mark Toggle */}
+              <button
+                type="button"
+                title={editorCopy.markEnglishAction}
+                aria-pressed={editor?.isActive("foreignLang") ?? false}
+                onClick={() =>
+                  editor?.chain().focus().toggleMark("foreignLang", { lang: "en" }).run()
+                }
+                className={`inline-flex min-h-[38px] cursor-pointer items-center border px-2 font-[family-name:var(--font-mono)] text-[12px] ${
+                  editor?.isActive("foreignLang")
+                    ? "border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
+                    : "border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-hair)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                [{studioCopy.toolbarEn}]
+              </button>
+
+              {/* 6 Slash Experimental Blocks Menu Trigger */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-expanded={slashMenuOpen}
+                  onClick={() => setSlashMenuOpen((prev) => !prev)}
+                  className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 border border-[var(--border-hair)] bg-transparent px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-control)]"
+                >
+                  <Icon name="layers" size={13} />
+                  <span>{studioCopy.toolbarSlash}</span>
+                </button>
+
+                {slashMenuOpen ? (
+                  <div
+                    role="menu"
+                    aria-label={studioCopy.slashMenuTitle}
+                    className="absolute top-full left-0 z-[50] mt-1.5 w-[280px] border border-[var(--border-control)] bg-[var(--bg-sheet)] p-1.5 shadow-[var(--shadow-popover)]"
+                  >
+                    <p className="m-0 px-2 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                      {studioCopy.slashMenuTitle}
+                    </p>
+                    {EXPERIMENTAL_BLOCK_TYPES.map((bType, idx) => {
+                      const info = studioCopy.slashBlocks[bType];
+                      const highlighted = idx === slashIndex;
+                      return (
+                        <button
+                          key={bType}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => insertExperimentalBlock(bType)}
+                          className={`flex min-h-[44px] w-full cursor-pointer flex-col items-start border-0 px-2.5 py-1.5 text-left ${
+                            highlighted
+                              ? "bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
+                              : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)]">
+                              {info.label}
+                            </span>
+                            <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--accent-vermilion-ink)]">
+                              {info.code}
+                            </span>
+                          </div>
+                          <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                            {info.desc}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* `.docx` / `.md` Import Button */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1 border-0 bg-transparent px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+              >
+                <Icon name="upload" size={13} />
+                <span>{studioCopy.toolbarImport}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".docx,.md,.txt"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    void handleImportFile(file);
+                    e.target.value = "";
+                  }
+                }}
+                className="sr-only"
+              />
+            </div>
+
+            {/* Tiptap Rich Prose Surface */}
+            <div
+              data-paragraph-mode={typography.indentMode}
+              className="mx-auto w-full flex-1"
+              style={{ maxWidth: MEASURE_CSS_MAP[typography.measureWidth] }}
+            >
+              <EditorContent editor={editor} />
+            </div>
+
+            <p className="m-0 mt-6 border-t border-[var(--border-hair)] pt-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {editorCopy.importDocxOrMdHint}
+            </p>
+          </div>
+
+          {/* Right Split Live Preview Canvas (`viewMode === "split"`) */}
+          {viewMode === "split" ? (
+            <div
+              data-zone="works"
+              data-standard-paper="false"
+              className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-5 sm:p-8"
+            >
+              {compiledPreviewCss ? <style>{compiledPreviewCss}</style> : null}
+              <div
+                className="work-skin-canvas mx-auto w-full"
+                data-layout-preset={layoutPreset}
+                style={previewCanvasStyle}
+              >
+                <div className="mb-4 border-b border-[var(--border-hair)] pb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                  实时排印预览 · {studioCopy.presets[layoutPreset].name}
+                  {motifTag ? ` · ${motifTag}` : ""}
+                </div>
+                <h1 className="m-0 mb-3 font-[family-name:var(--font-display-serif)] text-[1.75rem] font-normal text-[var(--ws-ink)]">
+                  {title.trim() || studioCopy.newWorkTitle}
+                </h1>
+                {subtitleHook ? (
+                  <p className="mb-6 pl-[2em] font-[family-name:var(--font-marginalia)] text-[0.94rem] text-[var(--ws-ink-soft)]">
+                    {subtitleHook}
+                  </p>
+                ) : null}
+                <div
+                  className="ps-prose ps-work-body"
+                  data-paragraph-mode={typography.indentMode}
+                  dangerouslySetInnerHTML={{ __html: contentHtml }}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Desktop Right Inspector Dock (`>= 1280px`) */}
+        {drawerOpenDesktop ? (
+          <aside className="hidden w-[360px] shrink-0 border border-[var(--border-hair)] bg-[var(--bg-sheet)] xl:block">
+            <StudioSkinDrawer {...drawerProps} />
+          </aside>
+        ) : null}
+      </div>
+
+      {/* Responsive Overlay Drawer for `< 1280px` */}
+      <PaperDrawer
+        open={drawerOpenMobile}
+        onClose={() => setDrawerOpenMobile(false)}
+        title={studioCopy.toolbarDrawerToggle}
+        side="right"
+      >
+        <StudioSkinDrawer {...drawerProps} />
+      </PaperDrawer>
+    </div>
+  );
+}

@@ -1,0 +1,1109 @@
+"use client";
+
+import { useMemo, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArictiaButton,
+  DangerConfirmAction,
+  EmptyState,
+  HairlineInput,
+  HairlineSelect,
+  Icon,
+  IndexTab,
+  PaperButton,
+  SectionRule,
+  StatusNotice,
+} from "@/components/primitives";
+import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
+import { formatSiteCopy, P2_UI_COPY, P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import type {
+  AdminClaimRecord,
+  AdminConsoleData,
+  AdminUserRecord,
+  AdminWorkRecord,
+} from "@/app/(editorial)/desk/_data";
+
+type AdminTabKey = "invites" | "claims" | "users" | "takedown";
+type InviteRecord = AdminConsoleData["invites"][number];
+
+interface FeedbackState {
+  readonly variant: "success" | "error" | "info";
+  readonly message: string;
+}
+
+interface UserDraftState {
+  readonly role: AdminUserRecord["role"];
+  readonly status: AdminUserRecord["status"];
+  readonly requirePreReview: boolean;
+}
+
+function formatIsoTimestamp(iso: string): string {
+  if (!iso) return "";
+  return iso.slice(0, 16).replace("T", " ");
+}
+
+function resolveAdminApiError(
+  status: number,
+  errorCode?: string | undefined,
+  retryAfterSeconds?: number | undefined,
+): string {
+  if (errorCode === "unauthorized" || status === 401) {
+    return SITE_COPY.errors.unauthorized;
+  }
+  if (errorCode === "rate_limited" || status === 429) {
+    if (typeof retryAfterSeconds === "number" && Number.isFinite(retryAfterSeconds)) {
+      return formatSiteCopy(P2_UI_COPY.auth.errorRetryAfterTemplate, {
+        seconds: Math.max(1, Math.ceil(retryAfterSeconds)),
+      });
+    }
+    return SITE_COPY.errors.rateLimited;
+  }
+  if (errorCode === "author_already_claimed") {
+    return P2_UI_COPY.desk.claimErrorAlreadyClaimed;
+  }
+  if (errorCode === "claim_not_pending" || errorCode === "version_conflict" || status === 409) {
+    return SITE_COPY.errors.versionConflict;
+  }
+  if (errorCode === "cannot_modify_self") {
+    return SITE_COPY.errors.forbiddenDescription;
+  }
+  if (errorCode === "forbidden" || status === 403) {
+    return SITE_COPY.errors.forbiddenTitle;
+  }
+  if (errorCode === "not_found" || status === 404) {
+    return SITE_COPY.errors.notFoundTitle;
+  }
+  if (
+    errorCode === "invalid_input" ||
+    errorCode === "invalid_json" ||
+    errorCode === "invalid_action" ||
+    status === 400
+  ) {
+    return P2_UI_COPY.auth.errorInvalidInput;
+  }
+  if (
+    errorCode === "pending_tags_capacity" ||
+    errorCode === "claim_review_failed" ||
+    errorCode === "works_write_failed" ||
+    status >= 500
+  ) {
+    return `${SITE_COPY.errors.serviceUnavailableTitle}：${SITE_COPY.errors.serviceUnavailableDescription}`;
+  }
+  return SITE_COPY.errors.unexpectedErrorDescription;
+}
+
+async function readErrorDetails(
+  response: Response,
+): Promise<{ errorCode?: string | undefined; retryAfterSeconds?: number | undefined }> {
+  const headerRetry = response.headers.get("retry-after");
+  const parsedHeaderRetry = headerRetry ? Number(headerRetry) : NaN;
+  try {
+    const payload = (await response.json()) as Record<string, unknown>;
+    const errorCode = typeof payload["error"] === "string" ? payload["error"] : undefined;
+    const bodyRetry =
+      typeof payload["retryAfterSeconds"] === "number" ? payload["retryAfterSeconds"] : NaN;
+    const retryAfterSeconds = Number.isFinite(bodyRetry)
+      ? bodyRetry
+      : Number.isFinite(parsedHeaderRetry)
+        ? parsedHeaderRetry
+        : undefined;
+    return { errorCode, retryAfterSeconds };
+  } catch {
+    return {
+      retryAfterSeconds: Number.isFinite(parsedHeaderRetry) ? parsedHeaderRetry : undefined,
+    };
+  }
+}
+
+export interface AdminConsoleClientProps {
+  readonly initialData: AdminConsoleData;
+}
+
+export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientProps>) {
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState<AdminTabKey>("invites");
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Tab 1: Invites
+  const [invites, setInvites] = useState<readonly InviteRecord[]>(initialData.invites);
+  const [batchLabel, setBatchLabel] = useState("");
+  const [maxUsesInput, setMaxUsesInput] = useState("1");
+  const [expiresDaysInput, setExpiresDaysInput] = useState("");
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
+  const [inviteFieldError, setInviteFieldError] = useState<string | null>(null);
+  const [issuedInvite, setIssuedInvite] = useState<{
+    readonly code: string;
+    readonly maxUses: number;
+    readonly expiresAt: string | null;
+  } | null>(null);
+
+  // Tab 2: Claims
+  const [claims, setClaims] = useState<readonly AdminClaimRecord[]>(initialData.claims);
+  const [busyClaimId, setBusyClaimId] = useState<string | null>(null);
+
+  // Tab 3: Users & Reset Codes
+  const [users, setUsers] = useState<readonly AdminUserRecord[]>(initialData.users);
+  const [userDrafts, setUserDrafts] = useState<Record<string, UserDraftState>>(() => {
+    const initial: Record<string, UserDraftState> = {};
+    for (const user of initialData.users) {
+      initial[user.id] = {
+        role: user.role,
+        status: user.status,
+        requirePreReview: user.requirePreReview,
+      };
+    }
+    return initial;
+  });
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [busyResetUserId, setBusyResetUserId] = useState<string | null>(null);
+  const [issuedResetCode, setIssuedResetCode] = useState<{
+    readonly username: string;
+    readonly code: string;
+    readonly expiresAt: string;
+  } | null>(null);
+
+  // Tab 4: Work Takedown
+  const [works, setWorks] = useState<readonly AdminWorkRecord[]>(initialData.works);
+  const [takedownSlug, setTakedownSlug] = useState("");
+  const [takedownSubmitting, setTakedownSubmitting] = useState(false);
+
+  const sortedClaims = useMemo(() => {
+    const pending: AdminClaimRecord[] = [];
+    const processed: AdminClaimRecord[] = [];
+    for (const claim of claims) {
+      if (claim.status === "pending") {
+        pending.push(claim);
+      } else {
+        processed.push(claim);
+      }
+    }
+    return [...pending, ...processed];
+  }, [claims]);
+
+  const pendingClaimsCount = useMemo(
+    () => claims.filter((item) => item.status === "pending").length,
+    [claims],
+  );
+
+  const handleCopyText = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2500);
+    } catch {
+      setFeedback({ variant: "error", message: SITE_COPY.errors.unexpectedErrorDescription });
+    }
+  };
+
+  const handleSwitchTab = (tab: AdminTabKey) => {
+    setActiveTab(tab);
+    setFeedback(null);
+  };
+
+  const handleIssueInvite = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (inviteSubmitting) return;
+
+    const trimmedLabel = batchLabel.trim();
+    const parsedMaxUses = Number(maxUsesInput.trim());
+    const trimmedDays = expiresDaysInput.trim();
+    const parsedDays = trimmedDays.length > 0 ? Number(trimmedDays) : null;
+
+    if (
+      trimmedLabel.length < 1 ||
+      trimmedLabel.length > 64 ||
+      !Number.isInteger(parsedMaxUses) ||
+      parsedMaxUses < 1 ||
+      parsedMaxUses > 500 ||
+      (parsedDays !== null && (!Number.isFinite(parsedDays) || parsedDays <= 0))
+    ) {
+      setInviteFieldError(P2_UI_COPY.auth.errorInvalidInput);
+      return;
+    }
+
+    const expiresAt =
+      parsedDays !== null ? new Date(Date.now() + parsedDays * 86400000).toISOString() : null;
+
+    setInviteFieldError(null);
+    setFeedback(null);
+    setInviteSubmitting(true);
+
+    try {
+      const response = await fetch("/api/admin/invites", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          batchLabel: trimmedLabel,
+          maxUses: parsedMaxUses,
+          expiresAt,
+        }),
+      });
+
+      if (!response.ok) {
+        const { errorCode, retryAfterSeconds } = await readErrorDetails(response);
+        setFeedback({
+          variant: "error",
+          message: resolveAdminApiError(response.status, errorCode, retryAfterSeconds),
+        });
+        return;
+      }
+
+      const data = (await response.json()) as {
+        code: string;
+        id: string;
+        maxUses: number;
+        expiresAt: string | null;
+      };
+
+      const createdRecord: InviteRecord = {
+        id: data.id,
+        code: data.code,
+        batchLabel: trimmedLabel,
+        maxUses: data.maxUses,
+        usedCount: 0,
+        expiresAt: data.expiresAt,
+        createdAt: new Date().toISOString(),
+      };
+
+      setInvites((prev) => [createdRecord, ...prev]);
+      setIssuedInvite({
+        code: data.code,
+        maxUses: data.maxUses,
+        expiresAt: data.expiresAt,
+      });
+      setBatchLabel("");
+      setMaxUsesInput("1");
+      setExpiresDaysInput("");
+      router.refresh();
+    } catch {
+      setFeedback({ variant: "error", message: P2_UI_COPY.auth.errorNetwork });
+    } finally {
+      setInviteSubmitting(false);
+    }
+  };
+
+  const handleClaimDecision = async (claimId: string, action: "approve" | "reject") => {
+    setFeedback(null);
+    setBusyClaimId(claimId);
+    try {
+      const response = await fetch(`/api/admin/claims/${encodeURIComponent(claimId)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+
+      if (!response.ok) {
+        const { errorCode, retryAfterSeconds } = await readErrorDetails(response);
+        setFeedback({
+          variant: "error",
+          message: resolveAdminApiError(response.status, errorCode, retryAfterSeconds),
+        });
+        return;
+      }
+
+      const data = (await response.json()) as {
+        authorSlug: string;
+        affectedUserIds: string[];
+        cacheTags: string[];
+      };
+
+      setClaims((prev) =>
+        prev.map((item) => {
+          if (item.id === claimId) {
+            return { ...item, status: action === "approve" ? "approved" : "rejected" };
+          }
+          if (
+            action === "approve" &&
+            item.authorSlug === data.authorSlug &&
+            item.status === "pending"
+          ) {
+            return { ...item, status: "rejected" };
+          }
+          return item;
+        }),
+      );
+
+      setFeedback({
+        variant: "success",
+        message: `${action === "approve" ? P2_UI_COPY.desk.claimStatusApproved : P2_UI_COPY.desk.claimStatusRejected}（${data.authorSlug}）`,
+      });
+      router.refresh();
+    } catch {
+      setFeedback({ variant: "error", message: P2_UI_COPY.auth.errorNetwork });
+    } finally {
+      setBusyClaimId(null);
+    }
+  };
+
+  const updateUserDraft = (userId: string, patch: Partial<UserDraftState>) => {
+    setUserDrafts((prev) => {
+      const existing = prev[userId];
+      const fallbackUser = users.find((item) => item.id === userId);
+      const current: UserDraftState = existing ?? {
+        role: fallbackUser?.role ?? "member",
+        status: fallbackUser?.status ?? "active",
+        requirePreReview: fallbackUser?.requirePreReview ?? false,
+      };
+      return {
+        ...prev,
+        [userId]: { ...current, ...patch },
+      };
+    });
+  };
+
+  const handleSaveUserStatus = async (userId: string) => {
+    const draft = userDrafts[userId];
+    if (!draft) return;
+    if (userId === initialData.actor.id && draft.status !== "active") {
+      setFeedback({ variant: "error", message: SITE_COPY.errors.forbiddenDescription });
+      return;
+    }
+
+    setFeedback(null);
+    setBusyUserId(userId);
+    try {
+      const response = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          status: draft.status,
+          role: draft.role,
+          requirePreReview: draft.requirePreReview,
+        }),
+      });
+
+      if (!response.ok) {
+        const { errorCode, retryAfterSeconds } = await readErrorDetails(response);
+        setFeedback({
+          variant: "error",
+          message: resolveAdminApiError(response.status, errorCode, retryAfterSeconds),
+        });
+        return;
+      }
+
+      setUsers((prev) =>
+        prev.map((item) =>
+          item.id === userId
+            ? {
+                ...item,
+                status: draft.status,
+                role: draft.role,
+                requirePreReview: draft.requirePreReview,
+              }
+            : item,
+        ),
+      );
+      const targetUser = users.find((item) => item.id === userId);
+      setFeedback({
+        variant: "success",
+        message: `${P2_UI_COPY.admin.userSaveStatusAction}${targetUser ? ` · ${targetUser.username}` : ""}`,
+      });
+      router.refresh();
+    } catch {
+      setFeedback({ variant: "error", message: P2_UI_COPY.auth.errorNetwork });
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleIssueResetCode = async (user: AdminUserRecord) => {
+    setFeedback(null);
+    setBusyResetUserId(user.id);
+    try {
+      const response = await fetch(`/api/admin/users/${encodeURIComponent(user.id)}/reset-code`, {
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        const { errorCode, retryAfterSeconds } = await readErrorDetails(response);
+        setFeedback({
+          variant: "error",
+          message: resolveAdminApiError(response.status, errorCode, retryAfterSeconds),
+        });
+        return;
+      }
+
+      const data = (await response.json()) as {
+        ok: true;
+        code: string;
+        expiresAt: string;
+      };
+
+      setIssuedResetCode({
+        username: user.username,
+        code: data.code,
+        expiresAt: data.expiresAt,
+      });
+    } catch {
+      setFeedback({ variant: "error", message: P2_UI_COPY.auth.errorNetwork });
+    } finally {
+      setBusyResetUserId(null);
+    }
+  };
+
+  const handleTakedownWork = async () => {
+    const slug = takedownSlug.trim();
+    if (!slug) return;
+
+    setFeedback(null);
+    setTakedownSubmitting(true);
+    try {
+      const response = await fetch(`/api/admin/works/${encodeURIComponent(slug)}/take-down`, {
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        const { errorCode, retryAfterSeconds } = await readErrorDetails(response);
+        setFeedback({
+          variant: "error",
+          message: resolveAdminApiError(response.status, errorCode, retryAfterSeconds),
+        });
+        return;
+      }
+
+      const data = (await response.json()) as {
+        ok: true;
+        workSlug: string;
+      };
+
+      setWorks((prev) =>
+        prev.map((item) =>
+          item.slug === data.workSlug ? { ...item, visibility: "members_only" } : item,
+        ),
+      );
+      setTakedownSlug(data.workSlug);
+      setFeedback({
+        variant: "success",
+        message: `${P2_UI_COPY.admin.takedownSuccessNotice}（${data.workSlug}）`,
+      });
+      router.refresh();
+    } catch {
+      setFeedback({ variant: "error", message: P2_UI_COPY.auth.errorNetwork });
+    } finally {
+      setTakedownSubmitting(false);
+    }
+  };
+
+  const trimmedTakedownSlug = takedownSlug.trim();
+
+  return (
+    <div className="mx-auto max-w-[1040px] py-[var(--spacing-1)]">
+      <RouteHeadingFocus targetId="desk-admin-heading" />
+
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Link
+            href="/desk"
+            className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[0.82rem] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+          >
+            {P2_UI_COPY.studio.backToDesk}
+          </Link>
+          <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
+            {P2_UI_COPY.admin.eyebrow}
+          </p>
+          <h1
+            id="desk-admin-heading"
+            tabIndex={-1}
+            className="m-0 mt-1.5 font-[family-name:var(--font-display-serif)] text-[1.75rem] font-normal tracking-[0.03em] text-[var(--ink-primary)] focus:outline-none"
+          >
+            {SITE_COPY.desk.admin.title}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+          <Link
+            href="/desk/admin/copy"
+            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
+          >
+            {P3_UI_COPY.adminP3.navCopyConsole}
+          </Link>
+          <Link
+            href="/desk/admin/bulletins"
+            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
+          >
+            {P3_UI_COPY.adminP3.navBulletinsConsole}
+          </Link>
+          <span>
+            {formatSiteCopy(P2_UI_COPY.desk.welcomeTemplate, {
+              username: initialData.actor.username,
+            })}
+          </span>
+          <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 text-[12px] font-medium text-[var(--ink-primary)]">
+            {P2_UI_COPY.desk.roleAdmin}
+          </span>
+        </div>
+      </div>
+
+      <section className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-6 sm:p-8">
+        <div
+          role="tablist"
+          aria-label={SITE_COPY.desk.admin.title}
+          className="mb-6 flex flex-wrap gap-1 border-b border-[var(--border-hair)]"
+        >
+          <IndexTab
+            active={activeTab === "invites"}
+            count={invites.length}
+            onClick={() => handleSwitchTab("invites")}
+          >
+            {P2_UI_COPY.admin.tabInvites}
+          </IndexTab>
+          <IndexTab
+            active={activeTab === "claims"}
+            count={pendingClaimsCount}
+            onClick={() => handleSwitchTab("claims")}
+          >
+            {P2_UI_COPY.admin.tabClaims}
+          </IndexTab>
+          <IndexTab
+            active={activeTab === "users"}
+            count={users.length}
+            onClick={() => handleSwitchTab("users")}
+          >
+            {P2_UI_COPY.admin.tabUsers}
+          </IndexTab>
+          <IndexTab
+            active={activeTab === "takedown"}
+            count={works.length}
+            onClick={() => handleSwitchTab("takedown")}
+          >
+            {P2_UI_COPY.admin.tabTakedown}
+          </IndexTab>
+        </div>
+
+        {feedback ? (
+          <StatusNotice variant={feedback.variant} className="mb-6">
+            {feedback.message}
+          </StatusNotice>
+        ) : null}
+
+        {activeTab === "invites" ? (
+          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabInvites}>
+            <SectionRule eyebrow={SITE_COPY.desk.admin.invitesHeading} spacingTop="none" />
+
+            <form
+              onSubmit={(event) => void handleIssueInvite(event)}
+              noValidate
+              className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-3 sm:items-end"
+            >
+              <HairlineInput
+                label={P2_UI_COPY.admin.inviteBatchLabel}
+                placeholder={P2_UI_COPY.admin.inviteBatchPlaceholder}
+                maxLength={64}
+                required
+                value={batchLabel}
+                error={inviteFieldError}
+                onChange={(e) => {
+                  setBatchLabel(e.target.value);
+                  if (inviteFieldError) setInviteFieldError(null);
+                }}
+              />
+              <HairlineInput
+                label={P2_UI_COPY.admin.inviteMaxUsesLabel}
+                type="number"
+                min={1}
+                max={500}
+                required
+                value={maxUsesInput}
+                onChange={(e) => {
+                  setMaxUsesInput(e.target.value);
+                  if (inviteFieldError) setInviteFieldError(null);
+                }}
+                className="font-[family-name:var(--font-mono)]"
+              />
+              <HairlineInput
+                label={P2_UI_COPY.admin.inviteExpiresDaysLabel}
+                type="number"
+                min={1}
+                max={3650}
+                value={expiresDaysInput}
+                onChange={(e) => {
+                  setExpiresDaysInput(e.target.value);
+                  if (inviteFieldError) setInviteFieldError(null);
+                }}
+                className="font-[family-name:var(--font-mono)]"
+              />
+              <div className="sm:col-span-3">
+                <ArictiaButton type="submit" tone="zone" disabled={inviteSubmitting}>
+                  {inviteSubmitting
+                    ? SITE_COPY.chrome.status.loadingDelayed
+                    : P2_UI_COPY.admin.inviteIssueSubmit}
+                </ArictiaButton>
+              </div>
+            </form>
+
+            {issuedInvite ? (
+              <div className="mt-6 border border-[var(--border-control)] bg-[var(--bg-whisper)] p-4">
+                <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                  {P2_UI_COPY.admin.inviteIssuedBanner}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <code className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-3 py-1.5 font-[family-name:var(--font-mono)] text-[0.95rem] tracking-[0.06em] text-[var(--ink-primary)]">
+                      {issuedInvite.code}
+                    </code>
+                    <span className="font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-secondary)]">
+                      {issuedInvite.maxUses}
+                    </span>
+                    {issuedInvite.expiresAt ? (
+                      <span className="font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-muted)]">
+                        {formatIsoTimestamp(issuedInvite.expiresAt)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <PaperButton
+                    variant="secondary"
+                    onClick={() => void handleCopyText(issuedInvite.code, "invite")}
+                  >
+                    <Icon name="copy" size={14} className="mr-1.5" />
+                    {copiedKey === "invite"
+                      ? P2_UI_COPY.admin.inviteCopiedNotice
+                      : P2_UI_COPY.admin.inviteCopyAction}
+                  </PaperButton>
+                </div>
+              </div>
+            ) : null}
+
+            <SectionRule eyebrow={P2_UI_COPY.admin.inviteListHeading} />
+
+            <div className="mt-4">
+              {invites.length === 0 ? (
+                <EmptyState message={P2_UI_COPY.admin.inviteListEmpty} />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-[var(--border-hair)] font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                        <th className="py-2.5 pr-4 font-medium">
+                          {SITE_COPY.pages.auth.inviteCodeLabel}
+                        </th>
+                        <th className="py-2.5 pr-4 font-medium">
+                          {P2_UI_COPY.admin.inviteBatchLabel}
+                        </th>
+                        <th className="py-2.5 pr-4 font-medium">
+                          {P2_UI_COPY.admin.inviteMaxUsesLabel}
+                        </th>
+                        <th className="py-2.5 font-medium">
+                          {P2_UI_COPY.authorProfile.readingWallTableDate}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-hair)] text-[0.88rem]">
+                      {invites.map((invite) => (
+                        <tr key={invite.id}>
+                          <td className="py-3 pr-4">
+                            <div className="flex items-center gap-2">
+                              <span className="font-[family-name:var(--font-mono)] text-[0.82rem] text-[var(--ink-primary)]">
+                                {invite.code}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={P2_UI_COPY.admin.inviteCopyAction}
+                                onClick={() => void handleCopyText(invite.code, invite.id)}
+                                className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                              >
+                                <Icon name={copiedKey === invite.id ? "check" : "copy"} size={14} />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4 font-[family-name:var(--font-ui)] text-[0.85rem] text-[var(--ink-secondary)]">
+                            {invite.batchLabel}
+                          </td>
+                          <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[0.82rem] tabular-nums text-[var(--ink-secondary)]">
+                            {invite.usedCount}/{invite.maxUses}
+                          </td>
+                          <td className="py-3 font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-muted)]">
+                            {invite.expiresAt
+                              ? formatIsoTimestamp(invite.expiresAt)
+                              : formatIsoTimestamp(invite.createdAt)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {activeTab === "claims" ? (
+          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabClaims}>
+            <SectionRule eyebrow={SITE_COPY.desk.admin.claimsApprovalHeading} spacingTop="none" />
+
+            <div className="mt-5">
+              {sortedClaims.length === 0 ? (
+                <EmptyState message={P2_UI_COPY.admin.claimsPendingEmpty} />
+              ) : (
+                <>
+                  {pendingClaimsCount === 0 ? (
+                    <StatusNotice variant="info" className="mb-4">
+                      {P2_UI_COPY.admin.claimsPendingEmpty}
+                    </StatusNotice>
+                  ) : null}
+                  <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
+                    {sortedClaims.map((claim) => {
+                      const statusLabel =
+                        claim.status === "approved"
+                          ? P2_UI_COPY.desk.claimStatusApproved
+                          : claim.status === "rejected"
+                            ? P2_UI_COPY.desk.claimStatusRejected
+                            : P2_UI_COPY.desk.claimStatusPending;
+                      const visibilityLabel =
+                        claim.requestedLinkVisibility === "strictly_isolated"
+                          ? P2_UI_COPY.desk.linkStrictlyIsolated
+                          : P2_UI_COPY.desk.linkPublicGrouped;
+
+                      return (
+                        <li key={claim.id} className="py-4">
+                          <div className="flex flex-wrap items-start justify-between gap-4">
+                            <div className="min-w-0 flex-1 space-y-2">
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <span className="font-[family-name:var(--font-display-serif)] text-[1.05rem] text-[var(--ink-primary)]">
+                                  {claim.authorDisplayName}
+                                </span>
+                                <span className="font-[family-name:var(--font-mono)] text-[0.78rem] text-[var(--ink-muted)]">
+                                  {claim.authorSlug}
+                                </span>
+                                <span
+                                  className={`border px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                                    claim.status === "pending"
+                                      ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
+                                      : "border-[var(--border-hair)] text-[var(--ink-muted)]"
+                                  }`}
+                                >
+                                  {statusLabel}
+                                </span>
+                                <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                  {visibilityLabel}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                <span>
+                                  {SITE_COPY.pages.auth.usernameLabel}：{claim.applicantUsername}
+                                </span>
+                                <span className="font-[family-name:var(--font-mono)] text-[0.78rem] text-[var(--ink-muted)]">
+                                  {formatIsoTimestamp(claim.createdAt)}
+                                </span>
+                              </div>
+
+                              <p className="m-0 whitespace-pre-wrap break-words bg-[var(--bg-whisper)] px-3.5 py-2.5 font-[family-name:var(--font-body-serif)] text-[0.92rem] leading-[1.7] text-[var(--ink-secondary)]">
+                                {claim.proofNote}
+                              </p>
+                            </div>
+
+                            {claim.status === "pending" ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <DangerConfirmAction
+                                  label={P2_UI_COPY.admin.claimApproveAction}
+                                  confirmTitle={P2_UI_COPY.admin.claimApproveConfirmTitle}
+                                  confirmDescription={
+                                    <>
+                                      <p className="m-0">
+                                        {P2_UI_COPY.admin.claimApproveConfirmDesc}
+                                      </p>
+                                      <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                                        {claim.applicantUsername} → {claim.authorDisplayName} (
+                                        <span className="font-[family-name:var(--font-mono)]">
+                                          {claim.authorSlug}
+                                        </span>
+                                        )
+                                      </p>
+                                    </>
+                                  }
+                                  disabled={busyClaimId === claim.id}
+                                  onConfirm={() => handleClaimDecision(claim.id, "approve")}
+                                />
+                                <DangerConfirmAction
+                                  label={P2_UI_COPY.admin.claimRejectAction}
+                                  confirmTitle={P2_UI_COPY.admin.claimRejectConfirmTitle}
+                                  confirmDescription={
+                                    <>
+                                      <p className="m-0">
+                                        {P2_UI_COPY.admin.claimRejectConfirmDesc}
+                                      </p>
+                                      <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                                        {claim.applicantUsername} → {claim.authorDisplayName}
+                                      </p>
+                                    </>
+                                  }
+                                  disabled={busyClaimId === claim.id}
+                                  onConfirm={() => handleClaimDecision(claim.id, "reject")}
+                                />
+                              </div>
+                            ) : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {activeTab === "users" ? (
+          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabUsers}>
+            <SectionRule eyebrow={SITE_COPY.desk.admin.usersHeading} spacingTop="none" />
+
+            {issuedResetCode ? (
+              <div className="mt-5 border border-[var(--border-control)] bg-[var(--bg-whisper)] p-4">
+                <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                  {P2_UI_COPY.admin.userResetCodeIssuedBanner}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-[family-name:var(--font-ui)] text-[0.85rem] font-medium text-[var(--ink-secondary)]">
+                      {issuedResetCode.username}
+                    </span>
+                    <code className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-3 py-1.5 font-[family-name:var(--font-mono)] text-[0.95rem] tracking-[0.06em] text-[var(--ink-primary)]">
+                      {issuedResetCode.code}
+                    </code>
+                    <span className="font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-muted)]">
+                      {formatIsoTimestamp(issuedResetCode.expiresAt)}
+                    </span>
+                  </div>
+                  <PaperButton
+                    variant="secondary"
+                    onClick={() => void handleCopyText(issuedResetCode.code, "reset-code")}
+                  >
+                    <Icon name="copy" size={14} className="mr-1.5" />
+                    {copiedKey === "reset-code"
+                      ? P2_UI_COPY.admin.inviteCopiedNotice
+                      : P2_UI_COPY.admin.inviteCopyAction}
+                  </PaperButton>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="mt-5">
+              {users.length === 0 ? (
+                <EmptyState message={P2_UI_COPY.admin.usersEmpty} />
+              ) : (
+                <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
+                  {users.map((user) => {
+                    const draft = userDrafts[user.id] ?? {
+                      role: user.role,
+                      status: user.status,
+                      requirePreReview: user.requirePreReview,
+                    };
+                    const isSelf = user.id === initialData.actor.id;
+                    const isDirty =
+                      draft.role !== user.role ||
+                      draft.status !== user.status ||
+                      draft.requirePreReview !== user.requirePreReview;
+                    const isSaving = busyUserId === user.id;
+                    const isResetting = busyResetUserId === user.id;
+
+                    return (
+                      <li key={user.id} className="py-5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="font-[family-name:var(--font-ui)] text-[0.95rem] font-medium text-[var(--ink-primary)]">
+                              {user.username}
+                            </span>
+                            {isSelf ? (
+                              <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                {P2_UI_COPY.desk.roleAdmin}
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="font-[family-name:var(--font-mono)] text-[0.78rem] text-[var(--ink-muted)]">
+                            {formatIsoTimestamp(user.createdAt)}
+                          </span>
+                        </div>
+
+                        <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-[minmax(8rem,1fr)_minmax(9rem,1fr)_auto] sm:items-end">
+                          <HairlineSelect
+                            label={SITE_COPY.desk.admin.usersHeading}
+                            value={draft.role}
+                            disabled={isSaving || user.status === "deactivated"}
+                            onChange={(e) =>
+                              updateUserDraft(user.id, {
+                                role: e.target.value as AdminUserRecord["role"],
+                              })
+                            }
+                          >
+                            <option value="member">{P2_UI_COPY.desk.roleMember}</option>
+                            <option value="curator">{P2_UI_COPY.desk.roleCurator}</option>
+                            <option value="admin">{P2_UI_COPY.desk.roleAdmin}</option>
+                          </HairlineSelect>
+
+                          <HairlineSelect
+                            label={P2_UI_COPY.authorProfile.readingWallTableStatus}
+                            value={draft.status}
+                            disabled={isSaving || isSelf}
+                            onChange={(e) =>
+                              updateUserDraft(user.id, {
+                                status: e.target.value as AdminUserRecord["status"],
+                              })
+                            }
+                          >
+                            <option value="active">{P2_UI_COPY.admin.userStatusActive}</option>
+                            <option value="suspended" disabled={isSelf}>
+                              {P2_UI_COPY.admin.userStatusSuspended}
+                            </option>
+                            <option value="deactivated" disabled={isSelf}>
+                              {P2_UI_COPY.admin.userStatusDeactivated}
+                            </option>
+                          </HairlineSelect>
+
+                          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                            <input
+                              type="checkbox"
+                              checked={draft.requirePreReview}
+                              disabled={isSaving || draft.status === "deactivated"}
+                              onChange={(e) =>
+                                updateUserDraft(user.id, { requirePreReview: e.target.checked })
+                              }
+                              className="h-4 w-4 accent-[var(--ink-primary)]"
+                            />
+                            <span>{P2_UI_COPY.admin.userRequirePreReviewLabel}</span>
+                          </label>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-3">
+                          {draft.status === "deactivated" ? (
+                            <DangerConfirmAction
+                              label={P2_UI_COPY.admin.userSaveStatusAction}
+                              confirmTitle={P2_UI_COPY.admin.userDeactivateConfirmTitle}
+                              confirmDescription={
+                                <>
+                                  <p className="m-0">
+                                    {P2_UI_COPY.admin.userDeactivateConfirmDesc}
+                                  </p>
+                                  <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                                    {SITE_COPY.pages.auth.usernameLabel}：{user.username}
+                                  </p>
+                                </>
+                              }
+                              disabled={isSelf || isSaving || !isDirty}
+                              onConfirm={() => handleSaveUserStatus(user.id)}
+                            />
+                          ) : (
+                            <PaperButton
+                              variant="primary"
+                              busy={isSaving}
+                              disabled={!isDirty || (isSelf && draft.status !== "active")}
+                              onClick={() => void handleSaveUserStatus(user.id)}
+                            >
+                              {P2_UI_COPY.admin.userSaveStatusAction}
+                            </PaperButton>
+                          )}
+
+                          <PaperButton
+                            variant="secondary"
+                            busy={isResetting}
+                            disabled={user.status === "deactivated"}
+                            onClick={() => void handleIssueResetCode(user)}
+                          >
+                            <Icon name="key-round" size={14} className="mr-1.5" />
+                            {SITE_COPY.desk.admin.issueResetTokenAction}
+                          </PaperButton>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {activeTab === "takedown" ? (
+          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabTakedown}>
+            <SectionRule eyebrow={SITE_COPY.desk.admin.workTakedownAction} spacingTop="none" />
+
+            <StatusNotice variant="info" className="mt-5">
+              {SITE_COPY.desk.admin.workTakedownConfirmNotice}
+            </StatusNotice>
+
+            <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-end">
+              <HairlineInput
+                label={P2_UI_COPY.admin.takedownSlugLabel}
+                placeholder={P2_UI_COPY.admin.takedownSlugPlaceholder}
+                value={takedownSlug}
+                onChange={(e) => setTakedownSlug(e.target.value)}
+                containerClassName="flex-1"
+                className="font-[family-name:var(--font-mono)]"
+              />
+              <DangerConfirmAction
+                label={SITE_COPY.desk.admin.workTakedownAction}
+                confirmTitle={SITE_COPY.desk.admin.workTakedownAction}
+                confirmDescription={
+                  <>
+                    <p className="m-0">{SITE_COPY.desk.admin.workTakedownConfirmNotice}</p>
+                    {trimmedTakedownSlug ? (
+                      <p className="m-0 mt-2 font-[family-name:var(--font-mono)] text-[0.85rem] text-[var(--ink-primary)]">
+                        {trimmedTakedownSlug}
+                      </p>
+                    ) : null}
+                  </>
+                }
+                disabled={!trimmedTakedownSlug || takedownSubmitting}
+                onConfirm={handleTakedownWork}
+              />
+            </div>
+
+            <SectionRule eyebrow={P2_UI_COPY.admin.takedownRecentHeading} />
+
+            <div className="mt-4">
+              {works.length === 0 ? (
+                <EmptyState message={P2_UI_COPY.desk.worksEmpty} />
+              ) : (
+                <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
+                  {works.map((work) => {
+                    const isSelected = trimmedTakedownSlug === work.slug;
+                    const visibilityLabel =
+                      work.visibility === "published"
+                        ? P2_UI_COPY.desk.visibilityPublished
+                        : P2_UI_COPY.desk.visibilityMembersOnly;
+
+                    return (
+                      <li key={work.slug}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTakedownSlug(work.slug);
+                            setFeedback(null);
+                          }}
+                          className={`flex min-h-[44px] w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-3 py-3 text-left transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
+                            isSelected
+                              ? "border-l-2 border-l-[var(--ink-primary)] bg-[var(--bg-whisper)]"
+                              : "bg-transparent hover:bg-[var(--bg-whisper)]"
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
+                            <span className="font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)]">
+                              {work.title}
+                            </span>
+                            <span className="font-[family-name:var(--font-mono)] text-[0.78rem] text-[var(--ink-muted)]">
+                              {work.slug}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                              {visibilityLabel}
+                            </span>
+                            <span className="font-[family-name:var(--font-mono)] text-[0.78rem] text-[var(--ink-muted)]">
+                              {formatIsoTimestamp(work.updatedAt)}
+                            </span>
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}

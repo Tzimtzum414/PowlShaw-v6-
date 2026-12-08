@@ -1,59 +1,31 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
+import { DayNightToggle } from "@/components/primitives/DayNightToggle";
+import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
+import { PaperDrawer } from "@/components/primitives/overlays";
 import {
   applyPaperToDom,
-  applyThemeSettingToDom,
-  DayNightPaperPopover,
+  selectEffectiveTheme,
+  useAppearanceState,
   V6_PAPERS,
-} from "@/components/primitives/DayNightPaperPopover";
-import { PaperDrawer } from "@/components/primitives/overlays";
+} from "@/lib/ui/appearance";
+import { useClientPathname } from "@/lib/ui/client-pathname";
+import {
+  FONT_SIZE_STEPS_PX,
+  setGlobalStandardPaper,
+  setWorkStandardPaperOverride,
+  useReaderPrefs,
+  writeFontStep,
+} from "@/lib/ui/reader-prefs";
 import { useRoutePopoverCleanup } from "@/lib/ui/view-transition";
 
-const FONT_SIZE_STEPS_PX = [14, 15.5, 17, 19, 21] as const;
-const FONT_STEP_STORAGE_KEY = "ps-book-font-step";
-const STANDARD_PAPER_STORAGE_KEY = "ps-standard-paper";
-const BOOK_PREFS_EVENT = "ps:book-prefs";
-
-function subscribeBookPrefs(onStoreChange: () => void) {
-  window.addEventListener("storage", onStoreChange);
-  window.addEventListener(BOOK_PREFS_EVENT, onStoreChange);
-  return () => {
-    window.removeEventListener("storage", onStoreChange);
-    window.removeEventListener(BOOK_PREFS_EVENT, onStoreChange);
-  };
-}
-
-function readFontStepSnapshot(): number {
-  try {
-    const raw = window.localStorage.getItem(FONT_STEP_STORAGE_KEY);
-    if (raw === null) return 2;
-    const parsed = Number(raw);
-    if (Number.isInteger(parsed) && parsed >= 0 && parsed < FONT_SIZE_STEPS_PX.length) {
-      return parsed;
-    }
-  } catch {
-    // Ignore storage access errors.
-  }
-  return 2;
-}
-
-function readStandardPaperSnapshot(): boolean {
-  try {
-    return window.localStorage.getItem(STANDARD_PAPER_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
+function extractWorkSlugFromPathname(pathname: string): string | null {
+  const match = /^\/works\/([^/]+)/.exec(pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
 export interface BookShellFrameProps {
@@ -70,16 +42,18 @@ export interface BookShellFrameProps {
  */
 export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   useRoutePopoverCleanup();
-  const fontStepIndex = useSyncExternalStore(subscribeBookPrefs, readFontStepSnapshot, () => 2);
-  const standardPaper = useSyncExternalStore(
-    subscribeBookPrefs,
-    readStandardPaperSnapshot,
-    () => false,
-  );
+  const pathname = useClientPathname();
+  const activeWorkSlug = extractWorkSlugFromPathname(pathname);
+  const {
+    fontStepIndex,
+    activeFontSizePx,
+    effectiveStandardPaper: standardPaper,
+  } = useReaderPrefs(activeWorkSlug);
   const [toolsDrawerOpen, setToolsDrawerOpen] = useState(false);
   const [retracted, setRetracted] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [headerHasFocus, setHeaderHasFocus] = useState(false);
+  const { paper, effectiveTheme } = useAppearanceState();
 
   const lastScrollYRef = useRef(0);
   const upwardDeltaRef = useRef(0);
@@ -118,28 +92,19 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   }, [toolsDrawerOpen, headerHasFocus]);
 
   const adjustFontStep = (dir: -1 | 1) => {
-    const next = Math.min(FONT_SIZE_STEPS_PX.length - 1, Math.max(0, fontStepIndex + dir));
-    try {
-      window.localStorage.setItem(FONT_STEP_STORAGE_KEY, String(next));
-      window.dispatchEvent(new Event(BOOK_PREFS_EVENT));
-    } catch {
-      // Ignore storage error.
-    }
+    writeFontStep(fontStepIndex + dir);
   };
 
   const toggleStandardPaper = () => {
     const next = !standardPaper;
-    try {
-      if (next) window.localStorage.setItem(STANDARD_PAPER_STORAGE_KEY, "1");
-      else window.localStorage.removeItem(STANDARD_PAPER_STORAGE_KEY);
-      window.dispatchEvent(new Event(BOOK_PREFS_EVENT));
-    } catch {
-      // Ignore storage error.
+    if (activeWorkSlug) {
+      setWorkStandardPaperOverride(activeWorkSlug, next);
+    } else {
+      setGlobalStandardPaper(next);
     }
   };
 
   const { readerBar, nav, topbar } = SITE_COPY.chrome;
-  const activeFontSizePx = FONT_SIZE_STEPS_PX[fontStepIndex] ?? 17;
   const isRetractedVisual = retracted && !toolsDrawerOpen && !headerHasFocus;
 
   const bookScopeStyle = {
@@ -184,7 +149,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
           <Link
             href="/home"
             aria-label={readerBar.back}
-            className="inline-flex min-h-[44px] shrink-0 items-center px-1 text-[var(--ink-primary)] no-underline"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center px-1 text-[var(--ink-primary)] no-underline"
           >
             <span className="max-[399px]:hidden">[ {readerBar.back} ]</span>
             <span className="min-[400px]:hidden">[ {readerBar.backCompact} ]</span>
@@ -199,7 +164,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
             aria-pressed={standardPaper}
             aria-label={readerBar.standardPaper}
             onClick={toggleStandardPaper}
-            className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center bg-transparent px-1 ${
+            className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 ${
               standardPaper
                 ? "font-medium text-[var(--ink-primary)] underline"
                 : "text-[var(--ink-secondary)]"
@@ -214,7 +179,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
             aria-expanded={toolsDrawerOpen}
             aria-label={readerBar.mobileToolsTrigger}
             onClick={() => setToolsDrawerOpen(true)}
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center bg-transparent px-1 text-[var(--ink-primary)]"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 text-[var(--ink-primary)]"
           >
             <span className="max-[399px]:hidden">[ {readerBar.mobileToolsTrigger} ]</span>
             <span className="min-[400px]:hidden">[ ⋯ ]</span>
@@ -269,7 +234,10 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                   [ {readerBar.fontIncrease} ]
                 </button>
 
-                <DayNightPaperPopover variant="eyebrow" />
+                <div className="flex items-center gap-1">
+                  <PaperSchemePopover variant="eyebrow" />
+                  <DayNightToggle variant="eyebrow" />
+                </div>
               </div>
             </div>
           </div>
@@ -280,9 +248,9 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
               <Link
                 href="/home"
                 aria-label={nav.brandHomeAriaLabel}
-                className="inline-flex min-h-[44px] items-center gap-2 text-[var(--ink-primary)] no-underline"
+                className="ps-syzygy-trigger inline-flex min-h-[44px] items-center gap-2 text-[var(--ink-primary)] no-underline"
               >
-                <BrandMark size={24} showWordmark />
+                <BrandMark size={28} showWordmark />
               </Link>
 
               <nav
@@ -398,43 +366,103 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
           </div>
 
           <div className="flex flex-col gap-2 border-b border-[var(--border-hair)] pb-3">
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(
                 [
                   { key: "light", label: topbar.themeLightFull },
                   { key: "dark", label: topbar.themeDarkFull },
-                  {
-                    key: "system",
-                    label: `${SITE_COPY.prologue.themeLightLabel}/${SITE_COPY.prologue.themeDarkLabel}`,
-                  },
                 ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => applyThemeSettingToDom(item.key, true)}
-                  className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-[var(--bg-sheet)] px-1 text-[12px] text-[var(--ink-primary)]"
-                >
-                  {item.label}
-                </button>
-              ))}
+              ).map((item) => {
+                const active = effectiveTheme === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectEffectiveTheme(item.key, true)}
+                    className={`min-h-[44px] cursor-pointer border px-2 text-[12px] transition-colors duration-[140ms] ${
+                      active
+                        ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {V6_PAPERS.map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => applyPaperToDom(p.key, true)}
-                  className="flex min-h-[44px] cursor-pointer items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 text-[12px] text-[var(--ink-primary)]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
-                    style={{ backgroundColor: p.dayHex }}
-                  />
-                  <span>{p.label}</span>
-                </button>
-              ))}
+            <div className="grid grid-cols-4 gap-2">
+              {V6_PAPERS.map((p) => {
+                const active = paper === p.key;
+                const groundHex = effectiveTheme === "dark" ? p.nightHex : p.dayHex;
+                const sheetHex = effectiveTheme === "dark" ? "#1E1D1B" : "#FFFFFF";
+                const strokeHex = effectiveTheme === "dark" ? "#989084" : "#716D65";
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={p.label}
+                    title={p.label}
+                    onClick={() => applyPaperToDom(p.key, true)}
+                    className={`flex h-[44px] w-full cursor-pointer items-center justify-center border p-1 transition-colors duration-[140ms] ${
+                      active
+                        ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] hover:border-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 32 32" className="h-full w-full">
+                      <rect
+                        x="0.5"
+                        y="0.5"
+                        width="31"
+                        height="31"
+                        fill={groundHex}
+                        stroke={strokeHex}
+                        strokeOpacity="0.35"
+                        strokeWidth="1"
+                      />
+                      <rect
+                        x="5.5"
+                        y="5.5"
+                        width="21"
+                        height="21"
+                        fill={sheetHex}
+                        stroke={strokeHex}
+                        strokeOpacity="0.28"
+                        strokeWidth="0.75"
+                      />
+                      <line
+                        x1="9"
+                        y1="12"
+                        x2="23"
+                        y2="12"
+                        stroke={strokeHex}
+                        strokeOpacity="0.55"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="9"
+                        y1="16"
+                        x2="20"
+                        y2="16"
+                        stroke={strokeHex}
+                        strokeOpacity="0.4"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="9"
+                        y1="20"
+                        x2="17"
+                        y2="20"
+                        stroke={strokeHex}
+                        strokeOpacity="0.35"
+                        strokeWidth="1.2"
+                      />
+                    </svg>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

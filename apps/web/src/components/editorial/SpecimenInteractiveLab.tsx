@@ -8,10 +8,10 @@ import { CycleWheel, type CycleWheelItem } from "@/components/primitives/CycleWh
 import {
   APPEARANCE_EVENT,
   applyPaperToDom,
-  applyThemeSettingToDom,
+  selectEffectiveTheme,
+  useAppearanceState,
   V6_PAPERS,
-  type PaperKey,
-} from "@/components/primitives/DayNightPaperPopover";
+} from "@/lib/ui/appearance";
 import { EditionNumeral } from "@/components/primitives/EditionNumeral";
 import { EditionStrip } from "@/components/primitives/EditionStrip";
 import { EmptyState } from "@/components/primitives/EmptyState";
@@ -208,7 +208,7 @@ type MarkState = "done" | "reading" | "want";
  * Interactive Four-Paper × Day/Night & Soft 28px Reading Mark Wall + 20px MarginBubbleDrop Showcase.
  */
 export function SpecimenPaperAndZonesLab() {
-  const [activePaper, setActivePaper] = useState<PaperKey>("washi");
+  const { paper: activePaper, effectiveTheme } = useAppearanceState();
   const [markStates, setMarkStates] = useState<MarkState[]>([
     "done",
     "done",
@@ -224,18 +224,6 @@ export function SpecimenPaperAndZonesLab() {
     "want",
   ]);
   const [activeBubble, setActiveBubble] = useState<number | null>(1);
-
-  useEffect(() => {
-    const sync = () => {
-      const p = document.documentElement.getAttribute("data-paper");
-      if (p === "washi" || p === "porcelain" || p === "dawn" || p === "gallery") {
-        setActivePaper(p);
-      }
-    };
-    sync();
-    window.addEventListener(APPEARANCE_EVENT, sync);
-    return () => window.removeEventListener(APPEARANCE_EVENT, sync);
-  }, []);
 
   const cycleMark = (idx: number) => {
     setMarkStates((prev) =>
@@ -268,7 +256,9 @@ export function SpecimenPaperAndZonesLab() {
               <span
                 aria-hidden="true"
                 className="h-3.5 w-3.5 border border-[var(--border-control)]"
-                style={{ backgroundColor: paper.dayHex }}
+                style={{
+                  backgroundColor: effectiveTheme === "dark" ? paper.nightHex : paper.dayHex,
+                }}
               />
               <span>{paper.label}</span>
             </button>
@@ -276,20 +266,29 @@ export function SpecimenPaperAndZonesLab() {
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => applyThemeSettingToDom("light", true)}
-            className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-transparent px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {SITE_COPY.chrome.topbar.themeLightFull}
-          </button>
-          <button
-            type="button"
-            onClick={() => applyThemeSettingToDom("dark", true)}
-            className="min-h-[44px] cursor-pointer border border-[var(--border-control)] bg-transparent px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {SITE_COPY.chrome.topbar.themeDarkFull}
-          </button>
+          {(
+            [
+              { key: "light", label: SITE_COPY.chrome.topbar.themeLightFull },
+              { key: "dark", label: SITE_COPY.chrome.topbar.themeDarkFull },
+            ] as const
+          ).map((item) => {
+            const active = effectiveTheme === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => selectEffectiveTheme(item.key, true)}
+                className={`min-h-[44px] cursor-pointer border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors ${
+                  active
+                    ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                    : "border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
