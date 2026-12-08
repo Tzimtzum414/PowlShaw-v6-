@@ -694,6 +694,142 @@ describe("bundle deduplication and review identity", () => {
     expect(result.manifest.eventJudges?.[0]?.judgePersonaAlias).toMatch(/^匿名校验员\d+$/u);
   });
 
+  it("uses stable anonymous slots for generic judge labels in later editions", async () => {
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/匿名作品.docx",
+      minimalDocxTitled("匿名作品", "匿名作品正文".repeat(20)),
+    );
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/第六届破晓第一轮评议表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "评议人", "评议人2"],
+          ["《匿名作品》", "第一条泛称评议正文。", "第二条泛称评议正文。"],
+        ],
+        "科幻组",
+      ),
+    );
+
+    const result = await build("later-generic-anonymous");
+    expect(result.manifest.eventJudges).toHaveLength(2);
+    expect(
+      result.manifest.eventJudges?.every((judge) =>
+        /^匿名校验员\d+$/u.test(judge.judgePersonaAlias),
+      ),
+    ).toBe(true);
+    expect(result.manifest.reviews).toHaveLength(2);
+    expect(
+      result.manifest.reviews?.every(
+        (review) =>
+          review.judgeId !== null &&
+          review.judgeDisplayName.startsWith("匿名校验员") &&
+          review.reviewerUserId === null,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps later-edition free signatures unbound from event judges", async () => {
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/自由署名作品.docx",
+      minimalDocxTitled("自由署名作品", "自由署名作品正文".repeat(20)),
+    );
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/第六届破晓第一轮评议表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "夜航船"],
+          ["《自由署名作品》", "这是自由临时署名评议，不应绑定 event_judge。"],
+        ],
+        "科幻组",
+      ),
+    );
+
+    const result = await build("later-free-signature");
+    expect(result.manifest.eventJudges).toHaveLength(0);
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]).toEqual(
+      expect.objectContaining({
+        judgeId: null,
+        judgeDisplayName: "夜航船",
+        reviewerUserId: null,
+      }),
+    );
+  });
+
+  it("anonymizes early-edition real names without leaking legacy labels", async () => {
+    await put(
+      "3.第三届破晓/匿名真名作品.docx",
+      minimalDocxTitled("匿名真名作品", "匿名真名作品正文".repeat(20)),
+    );
+    await put(
+      "3.第三届破晓/第三届评议表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "IAmOuter"],
+          ["《匿名真名作品》", "这是第三届真实姓名评委的评议正文。"],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("early-real-name-anonymous");
+    expect(result.manifest.eventJudges).toHaveLength(1);
+    expect(result.manifest.eventJudges?.[0]?.judgePersonaAlias).toMatch(/^匿名校验员\d+$/u);
+    expect(result.manifest.eventJudges?.[0]?.legacyReviewerLabel).toBeUndefined();
+    expect(result.manifest.reviews?.[0]?.judgeDisplayName).toBe(
+      result.manifest.eventJudges?.[0]?.judgePersonaAlias,
+    );
+  });
+
+  it("does not create event judges from rule acknowledgment or header labels", async () => {
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/噪声标签作品.docx",
+      minimalDocxTitled("噪声标签作品", "噪声标签作品正文".repeat(20)),
+    );
+    await put(
+      "6.第六届破晓/第六届破晓第一轮科幻组/第六届破晓第一轮评议表.xlsx",
+      await buildXlsxFixture(
+        [
+          [
+            "作品",
+            "总体规则：1.此次活动分为两组",
+            "特别鸣谢：感谢评委",
+            "第一组",
+            "评委ID",
+            "原作者评议",
+          ],
+          [
+            "《噪声标签作品》",
+            "规则说明正文，不应当成为评委。",
+            "鸣谢正文，不应当成为评委。",
+            "分组正文，不应当成为评委。",
+            "这是表头误标下的真实评议正文。",
+            "这是原作者对改写作品的自由署名评议。",
+          ],
+        ],
+        "科幻组",
+      ),
+    );
+
+    const result = await build("non-judge-labels");
+    expect(
+      result.manifest.eventJudges?.some((judge) =>
+        /总体规则|特别鸣谢|第一组|评委ID|原作者评议/u.test(
+          `${judge.judgePersonaAlias}\u0000${judge.legacyReviewerLabel ?? ""}`,
+        ),
+      ),
+    ).toBe(false);
+    expect(result.manifest.reviews).toHaveLength(5);
+    expect(
+      result.manifest.reviews?.every(
+        (review) => review.judgeDisplayName.trim().length > 0 && review.reviewerUserId === null,
+      ),
+    ).toBe(true);
+    expect(
+      result.manifest.reviews?.find((review) => review.judgeDisplayName === "原作者评议")?.judgeId,
+    ).toBeNull();
+  });
+
   it("does not guess a submission when the same event has ambiguous titles without a track hint", async () => {
     await put(
       "4.第四届破晓/奇幻组/同题.docx",

@@ -406,6 +406,19 @@ function sourceDisambiguationLabel(sourceId: string): string {
   return `来源${shortHash8(sourceId)}`;
 }
 
+const GENERIC_JUDGE_LABEL_PATTERN =
+  /^(?:(?:匿名)?(?:评议人|评委|评审|评论人|审核人|评议员|评价|评委观点|评审投票理由|DOCX评议|组员|写作组评委|特邀编辑评委)[\s_-]*[0-9一二三四五六七八九十百零〇A-Za-z]*|评委ID|评委名|评委名及篇名|评语|描述|列\s*\d+|Column\s*\d+|Unnamed(?::\s*\d+)?|冬季限定版评议区|[0-9一二三四五六七八九十百零〇]*)$/iu;
+const NON_JUDGE_LABEL_PATTERN =
+  /^(?:总体规则|特别鸣谢|鸣谢|感谢|第[一二三四五六七八九十0-9]+组|分组|组别|编号|序号|作品|作品名|文章名|题目|篇名|原作|原作者|规则|说明|备注|总分|票数|晋级|评分|分数|投票|结果|QQ号|评语|描述|评委名及篇名|冬季限定版评议区|列\d+)(?:[:：（）()]|$)/iu;
+
+function isGenericJudgeLabel(label: string): boolean {
+  return GENERIC_JUDGE_LABEL_PATTERN.test(label.trim());
+}
+
+function isNonJudgeNoiseLabel(label: string): boolean {
+  return NON_JUDGE_LABEL_PATTERN.test(label.trim());
+}
+
 function stableAnonymousSlot(
   label: string,
   sourceId: string,
@@ -413,13 +426,14 @@ function stableAnonymousSlot(
   cellKey: string,
 ): number {
   const explicit =
-    /(?:匿名)?(?:评议人|评委|评审|评论人|审核人)[\s_-]*(\d+)/u.exec(label) ??
-    /^(\d+)$/u.exec(label.trim());
+    /(?:匿名)?(?:评议人|评委|评审|评论人|审核人|评议员|评价|评委观点|组员)[\s_-]*(\d+)/u.exec(
+      label,
+    ) ?? /^(\d+)$/u.exec(label.trim());
   if (explicit?.[1] !== undefined && Number(explicit[1]) > 0) return Number(explicit[1]);
-  const generic = /^(?:匿名)?(?:评议人|评委|评审|评论人|审核人|评议员)?\d*$/u.test(label.trim());
-  const cell = /R(\d+)C(\d+)/u.exec(cellKey);
-  const context = generic ? `${label}\u0000${sourceId}\u0000${sheetName}` : label;
-  void cell;
+  const context = isGenericJudgeLabel(label)
+    ? `${label}\u0000${sourceId}\u0000${sheetName}`
+    : label;
+  void cellKey;
   return (Number.parseInt(sha256Hex(context).slice(0, 8), 16) % 1_000_000) + 1;
 }
 
@@ -1576,7 +1590,12 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       eventId: event.id,
       legacySourceId,
       judgePersonaAlias,
-      legacyReviewerLabel: label,
+      ...(anonymous &&
+      (!isGenericJudgeLabel(label) ||
+        label.trim().length === 0 ||
+        /^(?:评委ID|评委名|DOCX评议|评审投票理由)$/u.test(label.trim()))
+        ? {}
+        : { legacyReviewerLabel: label }),
       sortOrder: eventJudges.length + 1,
     };
     eventJudges.push(judge);
@@ -1644,17 +1663,16 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         continue;
       }
       const split = splitReviewPostscripts(entry.text);
-      const freeSignature = /^(?:原作者|作者|原作)评议$/u.test(entry.reviewerLabel.trim());
-      const judge = freeSignature
-        ? null
-        : judgeFor(
-            event,
-            entry.reviewerLabel,
-            (event.editionNumber ?? 0) <= 3,
-            raw.sourceId,
-            entry.sheetName,
-            entry.cellKey,
-          );
+      const reviewerLabel = entry.reviewerLabel.trim();
+      const freeSignature = /^(?:原作者|作者|原作)评议$/u.test(reviewerLabel);
+      const noiseLabel = isNonJudgeNoiseLabel(reviewerLabel);
+      const bindJudge =
+        !freeSignature &&
+        !noiseLabel &&
+        ((event.editionNumber ?? 0) <= 3 || isGenericJudgeLabel(reviewerLabel));
+      const judge = bindJudge
+        ? judgeFor(event, reviewerLabel, true, raw.sourceId, entry.sheetName, entry.cellKey)
+        : null;
       const reviewId = deterministicId(
         "review",
         `${raw.sourceId}:${entry.sheetName}:${entry.cellKey}`,
@@ -1675,7 +1693,9 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         trackId: track.slug,
         submissionId,
         judgeId: judge?.id ?? null,
-        judgeDisplayName: judge?.judgePersonaAlias ?? entry.reviewerLabel.trim(),
+        judgeDisplayName:
+          judge?.judgePersonaAlias ??
+          (noiseLabel ? "历史评议" : reviewerLabel.length > 0 ? reviewerLabel : "历史评议"),
         bodyMarkdown: split.body,
         passVote: null,
         isLongReview: countWords(split.body) >= 240 ? 1 : 0,
