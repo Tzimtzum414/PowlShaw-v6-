@@ -70,7 +70,7 @@ function getIsLoggedInServer(): boolean {
  */
 export function EditorialHeader({
   accountDisplayName,
-  unreadInboxCount = 0,
+  unreadInboxCount,
 }: Readonly<EditorialHeaderProps>) {
   useRoutePopoverCleanup();
   const pathname = useClientPathname();
@@ -83,6 +83,7 @@ export function EditorialHeader({
   const [accountOpen, setAccountOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [openSubmenuKey, setOpenSubmenuKey] = useState<string | null>(null);
+  const [liveUnreadCount, setLiveUnreadCount] = useState<number | null>(null);
   const { paper, effectiveTheme } = useAppearanceState();
 
   const isEditorStudioRoute = pathname === "/desk/editor" || pathname.startsWith("/desk/editor/");
@@ -132,6 +133,66 @@ export function EditorialHeader({
     el.addEventListener("toggle", onToggle);
     return () => el.removeEventListener("toggle", onToggle);
   }, [isLoggedIn]);
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      return;
+    }
+
+    let activeController: AbortController | null = null;
+    let disposed = false;
+
+    const syncInboxSummary = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void fetch("/api/private/inbox/summary", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok || disposed) return;
+          const data = (await res.json().catch(() => null)) as {
+            readonly unreadCount?: unknown;
+          } | null;
+          if (
+            !disposed &&
+            data &&
+            typeof data.unreadCount === "number" &&
+            Number.isFinite(data.unreadCount)
+          ) {
+            setLiveUnreadCount(Math.max(0, Math.trunc(data.unreadCount)));
+          }
+        })
+        .catch(() => {
+          // Ignore aborted or transient background sync errors.
+        });
+    };
+
+    syncInboxSummary();
+
+    const onFocus = () => syncInboxSummary();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncInboxSummary();
+      }
+    };
+    const onInboxChange = () => syncInboxSummary();
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("ps-inbox-change", onInboxChange);
+
+    return () => {
+      disposed = true;
+      activeController?.abort();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("ps-inbox-change", onInboxChange);
+    };
+  }, [isLoggedIn, pathname]);
 
   const { nav, topbar, colophon } = SITE_COPY.chrome;
   const { pages, prologue } = SITE_COPY;
@@ -185,9 +246,11 @@ export function EditorialHeader({
     },
   ];
 
+  const effectiveUnreadCount = isLoggedIn ? (liveUnreadCount ?? unreadInboxCount ?? 0) : 0;
+
   const inboxLabel =
-    unreadInboxCount > 0
-      ? nav.inboxUnreadTemplate.replace("{count}", String(unreadInboxCount))
+    effectiveUnreadCount > 0
+      ? nav.inboxUnreadTemplate.replace("{count}", String(effectiveUnreadCount))
       : nav.inbox;
 
   const displayAccount = accountDisplayName?.trim() || topbar.accountMenuProfile;

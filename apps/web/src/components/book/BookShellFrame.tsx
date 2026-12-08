@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
-import { SITE_COPY } from "@/config/site-copy";
+import { P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
+import { Icon } from "@/components/primitives/Icon";
 import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
 import { PaperDrawer } from "@/components/primitives/overlays";
 import {
@@ -13,6 +14,7 @@ import {
   useAppearanceState,
   V6_PAPERS,
 } from "@/lib/ui/appearance";
+import { BookShellControlsProvider, useBookShellOverrides } from "@/lib/ui/book-shell-context";
 import { useClientPathname } from "@/lib/ui/client-pathname";
 import {
   FONT_SIZE_STEPS_PX,
@@ -33,7 +35,7 @@ export interface BookShellFrameProps {
 }
 
 /**
- * V6 `(book)` Immersive Inner-Book Shell (`00 §4.2`, `02 §2.1–2.2`, `D74`):
+ * V6 `(book)` Immersive Inner-Book Shell (`00 §4.2`, `02 §2.1–2.2`, `07 §3.3`, `D74`):
  * - Strictly scoped to `/works/[slug]*` and `/reading/[slug]/[chapter]` (plus `/specimen-book` verification route).
  * - Shares active four-paper `--bg-page` ground and elevated `--bg-sheet` pure-white single-column golden folio
  *   (`--measure-book: min(100%, clamp(32em, 40em, 720px))`) with zero V5 3-column squeeze or dark washi tint.
@@ -41,8 +43,18 @@ export interface BookShellFrameProps {
  *   which synchronously maintains `--shell-visible-h` (`tokens.css`) for exact `scroll-margin-top` and `CLS = 0`.
  */
 export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
+  return (
+    <BookShellControlsProvider>
+      <BookShellFrameInner>{children}</BookShellFrameInner>
+    </BookShellControlsProvider>
+  );
+}
+
+function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
   useRoutePopoverCleanup();
   const pathname = useClientPathname();
+  const overrides = useBookShellOverrides();
+  const isReadingRoomRoute = overrides?.mode === "reading_room" || pathname.startsWith("/reading/");
   const activeWorkSlug = extractWorkSlugFromPathname(pathname);
   const {
     fontStepIndex,
@@ -106,6 +118,15 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
 
   const { readerBar, nav, topbar } = SITE_COPY.chrome;
   const isRetractedVisual = retracted && !toolsDrawerOpen && !headerHasFocus;
+  const showStandardPaper = overrides?.showStandardPaper ?? !isReadingRoomRoute;
+  const backHref = overrides?.backHref ?? (isReadingRoomRoute ? "/reading" : "/home");
+  const backLabel =
+    overrides?.backLabel ??
+    (isReadingRoomRoute ? P5_UI_COPY.reading.backToBookLink : readerBar.back);
+  const backCompactLabel =
+    overrides?.backCompactLabel ??
+    (isReadingRoomRoute ? P5_UI_COPY.reading.backToBookCompact : readerBar.backCompact);
+  const centerTitle = overrides?.centerTitle ?? SITE_COPY.prologue.brandTitle;
 
   const bookScopeStyle = {
     "--book-font-size": `${activeFontSizePx}px`,
@@ -114,9 +135,9 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   return (
     <div
       data-shell="book"
-      data-zone="works"
+      data-zone={isReadingRoomRoute ? "core" : "works"}
       data-header-collapsed={isRetractedVisual ? "true" : "false"}
-      data-standard-paper={standardPaper ? "true" : "false"}
+      data-standard-paper={showStandardPaper && standardPaper ? "true" : "false"}
       style={bookScopeStyle}
       className="flex min-h-dvh flex-col bg-[var(--bg-page)] text-[var(--ink-primary)]"
     >
@@ -131,7 +152,7 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         />
       </div>
 
-      {/* Sticky + Transform Compositor Header (`02 §2.1–2.2`, `D74` — zero fixed spacer, zero CLS) */}
+      {/* Sticky + Transform Compositor Header (`02 §2.1–2.2`, `07 §3.3`, `D74` — zero fixed spacer, zero CLS) */}
       <header
         onFocusCapture={() => {
           setHeaderHasFocus(true);
@@ -145,72 +166,166 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         className="ps-book-sticky-shell"
       >
         {/* Mobile < 640px Merged 48px Single-Bar Immersive Header (`< 400px` compact abbreviations) */}
-        <div className="ps-system-ui flex h-[var(--reader-mobile-bar-h)] items-center justify-between gap-2 border-b border-[var(--ws-accent)] px-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium sm:hidden">
-          <Link
-            href="/home"
-            aria-label={readerBar.back}
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center px-1 text-[var(--ink-primary)] no-underline"
-          >
-            <span className="max-[399px]:hidden">[ {readerBar.back} ]</span>
-            <span className="min-[400px]:hidden">[ {readerBar.backCompact} ]</span>
-          </Link>
+        <div className="ps-system-ui flex h-[var(--reader-mobile-bar-h)] items-center justify-between gap-1.5 border-b border-[var(--ws-accent)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium sm:hidden">
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Link
+              href={backHref}
+              aria-label={backLabel}
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center px-1 text-[var(--ink-primary)] no-underline"
+            >
+              <span className="max-[399px]:hidden">[ {backCompactLabel} ]</span>
+              <span className="min-[400px]:hidden">[ {readerBar.backCompact} ]</span>
+            </Link>
+
+            {overrides?.tocTrigger ? (
+              <button
+                type="button"
+                aria-label={overrides.tocTrigger.ariaLabel ?? overrides.tocTrigger.label}
+                aria-pressed={overrides.tocTrigger.pressed}
+                onClick={overrides.tocTrigger.onClick}
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 text-[var(--ink-primary)]"
+              >
+                <Icon name="menu" size={16} />
+              </button>
+            ) : null}
+          </div>
 
           <span className="min-w-0 flex-1 truncate text-center font-[family-name:var(--font-display-serif)] text-[0.88rem] text-[var(--ink-secondary)]">
-            {SITE_COPY.prologue.brandTitle}
+            {centerTitle}
           </span>
 
-          <button
-            type="button"
-            aria-pressed={standardPaper}
-            aria-label={readerBar.standardPaper}
-            onClick={toggleStandardPaper}
-            className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 ${
-              standardPaper
-                ? "font-medium text-[var(--ink-primary)] underline"
-                : "text-[var(--ink-secondary)]"
-            }`}
-          >
-            <span className="max-[399px]:hidden">[ {readerBar.standardPaper} ]</span>
-            <span className="min-[400px]:hidden">[ {readerBar.standardPaperCompact} ]</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {showStandardPaper ? (
+              <button
+                type="button"
+                aria-pressed={standardPaper}
+                aria-label={readerBar.standardPaper}
+                onClick={toggleStandardPaper}
+                className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 ${
+                  standardPaper
+                    ? "font-medium text-[var(--ink-primary)] underline"
+                    : "text-[var(--ink-secondary)]"
+                }`}
+              >
+                <span className="max-[399px]:hidden">[ {readerBar.standardPaper} ]</span>
+                <span className="min-[400px]:hidden">[ {readerBar.standardPaperCompact} ]</span>
+              </button>
+            ) : overrides?.notesTrigger ? (
+              <button
+                type="button"
+                aria-label={overrides.notesTrigger.ariaLabel ?? overrides.notesTrigger.label}
+                onClick={overrides.notesTrigger.onClick}
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 text-[var(--accent-vermilion-ink)]"
+              >
+                <span>
+                  [ {overrides.notesTrigger.compactLabel ?? overrides.notesTrigger.label} ]
+                </span>
+              </button>
+            ) : null}
 
-          <button
-            type="button"
-            aria-expanded={toolsDrawerOpen}
-            aria-label={readerBar.mobileToolsTrigger}
-            onClick={() => setToolsDrawerOpen(true)}
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 text-[var(--ink-primary)]"
-          >
-            <span className="max-[399px]:hidden">[ {readerBar.mobileToolsTrigger} ]</span>
-            <span className="min-[400px]:hidden">[ ⋯ ]</span>
-          </button>
+            <button
+              type="button"
+              aria-expanded={toolsDrawerOpen}
+              aria-label={readerBar.mobileToolsTrigger}
+              onClick={() => setToolsDrawerOpen(true)}
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center bg-transparent px-1 text-[var(--ink-primary)]"
+            >
+              <span className="max-[399px]:hidden">[ {readerBar.mobileToolsTrigger} ]</span>
+              <span className="min-[400px]:hidden">[ ⋯ ]</span>
+            </button>
+          </div>
         </div>
 
         {/* Desktop & Tablet >= 640px Pointer-Split Reading Eyebrow + 58px Main Bar */}
         <div className="hidden sm:block">
           {/* 34px (fine) / 44px (coarse) Solid Opaque `.ps-system-ui` Reading Eyebrow (`z-[102]`) */}
           <div className="ps-system-ui relative z-[102] border-b border-[var(--ws-accent)]">
-            <div className="mx-auto flex h-[var(--reader-eyebrow-h)] max-w-[1200px] items-center justify-between px-6 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-              <Link
-                href="/home"
-                className="inline-flex min-h-[34px] items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
-              >
-                [ {readerBar.back} ]
-              </Link>
-
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  aria-pressed={standardPaper}
-                  onClick={toggleStandardPaper}
-                  className={`inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px] ${
-                    standardPaper
-                      ? "font-medium text-[var(--ink-primary)] underline"
-                      : "text-[var(--ink-secondary)]"
-                  }`}
+            <div className="mx-auto flex h-[var(--reader-eyebrow-h)] max-w-[1200px] items-center justify-between gap-3 px-6 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+              <div className="flex min-w-0 items-center gap-3">
+                <Link
+                  href={backHref}
+                  className="inline-flex min-h-[34px] shrink-0 items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
                 >
-                  [ {standardPaper ? readerBar.originalSkin : readerBar.standardPaper} ]
-                </button>
+                  [ {backLabel} ]
+                </Link>
+
+                {overrides?.tocTrigger ? (
+                  <button
+                    type="button"
+                    aria-pressed={overrides.tocTrigger.pressed}
+                    onClick={overrides.tocTrigger.onClick}
+                    className="inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1.5 bg-transparent px-1 text-[var(--ink-primary)] underline-offset-[0.2em] hover:text-[var(--accent-vermilion-ink)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
+                  >
+                    <Icon name="menu" size={14} />
+                    <span>{overrides.tocTrigger.label}</span>
+                  </button>
+                ) : null}
+
+                {isReadingRoomRoute && overrides?.centerTitle ? (
+                  <span className="hidden min-w-0 truncate font-[family-name:var(--font-display-serif)] text-[13px] font-normal text-[var(--ink-primary)] lg:inline">
+                    {overrides.centerTitle}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2.5">
+                {overrides?.spoilerLock ? (
+                  <button
+                    type="button"
+                    disabled={overrides.spoilerLock.disabled}
+                    aria-pressed={overrides.spoilerLock.pressed}
+                    onClick={overrides.spoilerLock.onClick}
+                    className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 bg-transparent px-1 underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline disabled:cursor-not-allowed disabled:opacity-60 [@media(pointer:coarse)]:min-h-[44px] ${
+                      overrides.spoilerLock.pressed
+                        ? "text-[var(--accent-vermilion-ink)]"
+                        : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    <Icon name="lock" size={12} />
+                    <span>{overrides.spoilerLock.label}</span>
+                  </button>
+                ) : null}
+
+                {overrides?.bubblesToggle ? (
+                  <button
+                    type="button"
+                    data-bubbles-toggle="true"
+                    aria-pressed={overrides.bubblesToggle.pressed}
+                    onClick={overrides.bubblesToggle.onClick}
+                    className={`inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px] ${
+                      overrides.bubblesToggle.pressed
+                        ? "text-[var(--accent-vermilion-ink)] underline"
+                        : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    [ {overrides.bubblesToggle.label} ]
+                  </button>
+                ) : null}
+
+                {overrides?.notesTrigger ? (
+                  <button
+                    type="button"
+                    onClick={overrides.notesTrigger.onClick}
+                    className="inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 text-[var(--ink-secondary)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
+                  >
+                    [ {overrides.notesTrigger.label} ]
+                  </button>
+                ) : null}
+
+                {showStandardPaper ? (
+                  <button
+                    type="button"
+                    aria-pressed={standardPaper}
+                    onClick={toggleStandardPaper}
+                    className={`inline-flex min-h-[34px] cursor-pointer items-center bg-transparent px-1 underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px] ${
+                      standardPaper
+                        ? "font-medium text-[var(--ink-primary)] underline"
+                        : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    [ {standardPaper ? readerBar.originalSkin : readerBar.standardPaper} ]
+                  </button>
+                ) : null}
 
                 <button
                   type="button"
@@ -303,21 +418,31 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         </article>
       </main>
 
-      {/* Mobile & Coarse-Pointer Persistent Bottom-Edge `[标准纸本]` Escape Badge when Header Collapses */}
+      {/* Mobile & Coarse-Pointer Persistent Bottom-Edge Escape Badge when Header Collapses */}
       <div
         inert={!isRetractedVisual}
         className={`ps-system-ui fixed right-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-[103] flex items-center gap-1 border border-[var(--border-control)] px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-opacity duration-[150ms] sm:[@media(pointer:fine)]:hidden ${
           isRetractedVisual ? "visible opacity-100" : "invisible pointer-events-none opacity-0"
         }`}
       >
-        <button
-          type="button"
-          aria-pressed={standardPaper}
-          onClick={toggleStandardPaper}
-          className="inline-flex min-h-[44px] cursor-pointer items-center bg-transparent px-1.5 text-[var(--ink-primary)]"
-        >
-          [ {standardPaper ? readerBar.originalSkin : readerBar.standardPaper} ]
-        </button>
+        {showStandardPaper ? (
+          <button
+            type="button"
+            aria-pressed={standardPaper}
+            onClick={toggleStandardPaper}
+            className="inline-flex min-h-[44px] cursor-pointer items-center bg-transparent px-1.5 text-[var(--ink-primary)]"
+          >
+            [ {standardPaper ? readerBar.originalSkin : readerBar.standardPaper} ]
+          </button>
+        ) : overrides?.notesTrigger ? (
+          <button
+            type="button"
+            onClick={overrides.notesTrigger.onClick}
+            className="inline-flex min-h-[44px] cursor-pointer items-center bg-transparent px-1.5 text-[var(--accent-vermilion-ink)]"
+          >
+            [ {overrides.notesTrigger.compactLabel ?? overrides.notesTrigger.label} ]
+          </button>
+        ) : null}
         <button
           type="button"
           aria-label={SITE_COPY.pages.salon.collapsedExpandAction}
@@ -336,6 +461,47 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
         side="bottom"
       >
         <div className="flex flex-col gap-4 font-[family-name:var(--font-ui)] text-[13px] font-medium">
+          {overrides?.spoilerLock || overrides?.bubblesToggle ? (
+            <div className="flex flex-col gap-2 border-b border-[var(--border-hair)] pb-3">
+              {overrides.spoilerLock ? (
+                <button
+                  type="button"
+                  disabled={overrides.spoilerLock.disabled}
+                  aria-pressed={overrides.spoilerLock.pressed}
+                  onClick={overrides.spoilerLock.onClick}
+                  className={`flex min-h-[44px] w-full cursor-pointer items-center justify-between border px-3 text-[12.5px] disabled:cursor-not-allowed disabled:opacity-60 ${
+                    overrides.spoilerLock.pressed
+                      ? "border-[var(--accent-vermilion)] bg-[var(--surface-bubble-drop)] text-[var(--accent-vermilion-ink)]"
+                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Icon name="lock" size={12} />
+                    <span>{overrides.spoilerLock.label}</span>
+                  </span>
+                </button>
+              ) : null}
+              {overrides.bubblesToggle ? (
+                <button
+                  type="button"
+                  data-bubbles-toggle="true"
+                  aria-pressed={overrides.bubblesToggle.pressed}
+                  onClick={() => {
+                    overrides.bubblesToggle?.onClick();
+                    setToolsDrawerOpen(false);
+                  }}
+                  className={`flex min-h-[44px] w-full cursor-pointer items-center justify-between border px-3 text-[12.5px] ${
+                    overrides.bubblesToggle.pressed
+                      ? "border-[var(--accent-vermilion)] bg-[var(--surface-bubble-drop)] text-[var(--accent-vermilion-ink)]"
+                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <span>{overrides.bubblesToggle.label}</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="flex items-center justify-between border-b border-[var(--border-hair)] pb-3">
             <span className="text-[var(--ink-muted)]">
               {readerBar.fontDecrease} / {readerBar.fontIncrease}

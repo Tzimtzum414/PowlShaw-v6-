@@ -1168,6 +1168,117 @@ dialog.ps-paper-drawer[open] {
   scrollbar-color: var(--border-control) transparent;
 }
 
+/* P5 Co-Reading & Work Margin Bubble Dotted Underlines (`07 §3.1, §3.3`, zero line-height jitter, `in oklab`) */
+::highlight(ps-bubble-quote) {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in oklab, var(--accent-vermilion) 65%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.24em;
+  background-color: transparent;
+}
+
+::highlight(ps-bubble-quote-active) {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--accent-vermilion);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.24em;
+  background-color: var(--surface-bubble-drop);
+}
+
+.ps-bubble-quote-mark {
+  background-color: transparent;
+  color: inherit;
+  border-bottom: 1px dotted color-mix(in oklab, var(--accent-vermilion) 65%, transparent);
+  padding-bottom: 1px;
+  cursor: pointer;
+}
+
+.ps-bubble-quote-mark[data-active="true"] {
+  border-bottom-color: var(--accent-vermilion);
+  background-color: var(--surface-bubble-drop);
+}
+
+/* P5 Reading Room Embedded Book Illustrations (`07 §3.3`, intrinsic aspect ratio + smart night dim) */
+.ps-reading-chapter-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: var(--spacing-1);
+  margin-inline: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ps-reading-chapter-prose img[data-bright="true"] {
+    filter: brightness(0.88) contrast(0.95);
+  }
+}
+
+:root[data-theme="dark"] .ps-reading-chapter-prose img[data-bright="true"] {
+  filter: brightness(0.88) contrast(0.95);
+}
+
+/* P5 Responsive Top-Layer Overlay Drawer (`07 §3.3`, `modern-web-guidance` `animate-to-from-top-layer`) */
+dialog.ps-paper-drawer[data-mobile-bottom="true"] {
+  align-items: stretch;
+  justify-content: flex-end;
+}
+
+@media (max-width: 639px) {
+  dialog.ps-paper-drawer[data-mobile-bottom="true"] {
+    align-items: flex-end;
+    justify-content: stretch;
+  }
+
+  dialog.ps-paper-drawer[data-mobile-bottom="true"] > .ps-drawer-sheet {
+    height: 68svh;
+    max-height: 72svh;
+    width: 100%;
+    border-left-width: 0;
+    border-top: 2px solid var(--ink-primary);
+  }
+}
+
+/* Progressive top-layer entry transitions (`modern-web-guidance` `animate-to-from-top-layer`) */
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ps-modal-dialog,
+  dialog.ps-paper-drawer {
+    opacity: 0;
+    transition-property: opacity, display, overlay;
+    transition-duration: 180ms;
+    transition-timing-function: var(--ease-editorial);
+    transition-behavior: allow-discrete;
+  }
+
+  dialog.ps-modal-dialog[open],
+  dialog.ps-paper-drawer[open] {
+    opacity: 1;
+  }
+
+  @starting-style {
+    dialog.ps-modal-dialog[open],
+    dialog.ps-paper-drawer[open] {
+      opacity: 0;
+    }
+  }
+}
+
+/* P5 Mobile & Desktop Safe-Area Floating Selection Bar (`07 §4 R3`, zero horizontal overflow) */
+.ps-selection-float-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(0.85rem, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 140;
+  max-width: calc(100vw - 1.5rem);
+  border: 1px solid var(--border-control);
+  border-top: 2px solid var(--accent-vermilion);
+  background-color: var(--bg-sheet);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-popover);
+}
+
 /* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */
 @media (prefers-reduced-motion: reduce) {
   .ps-icon-action:hover,

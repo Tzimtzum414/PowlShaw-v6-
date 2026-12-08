@@ -9,6 +9,7 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -18,6 +19,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   extractCustomCssArtistNote,
@@ -25,9 +27,18 @@ import {
   type WorkReadingViewDto,
   type WorkTypographyConfigDto,
 } from "@powlshaw/contracts";
-import { P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatSiteCopy, P2_UI_COPY, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { Colophon } from "@/components/editorial/Colophon";
-import { Fleuron, Icon, PaperButton, PaperDrawer } from "@/components/primitives";
+import { Fleuron, Icon, MarginBubbleDrop, PaperButton, PaperDrawer } from "@/components/primitives";
+import { BubbleNotesDrawer } from "@/components/reading/BubbleNotesDrawer";
+import { SelectionFloatBar } from "@/components/reading/SelectionFloatBar";
+import { useRegisterBookShellOverrides } from "@/lib/ui/book-shell-context";
+import {
+  applyBubbleQuoteHighlights,
+  clearBubbleQuoteHighlights,
+  rebindChapterBubbles,
+  type CapturedSelectionAnchor,
+} from "@/lib/ui/bubble-anchors";
 import {
   setGlobalStandardPaper,
   setWorkStandardPaperOverride,
@@ -89,19 +100,42 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
   const [skinSourceOpen, setSkinSourceOpen] = useState<boolean>(false);
   const [copiedCss, setCopiedCss] = useState<boolean>(false);
   const [bgmExpanded, setBgmExpanded] = useState<boolean>(false);
+  // Track 1 single-work margin bubbles (`07 §3.1`, `D12`): strictly default OFF, never rendered for guests.
+  const [workBubblesEnabled, setWorkBubblesEnabled] = useState<boolean>(false);
+  const [workNotesOpen, setWorkNotesOpen] = useState<boolean>(false);
+  const [focusedBubbleParagraph, setFocusedBubbleParagraph] = useState<number | null>(null);
+  const [pendingWorkAnchor, setPendingWorkAnchor] = useState<CapturedSelectionAnchor | null>(null);
+  const [workComposeMode, setWorkComposeMode] = useState<"quote" | "chapter_note">("quote");
+  const [savingQuickPrivate, setSavingQuickPrivate] = useState<boolean>(false);
+  const [workDropHosts, setWorkDropHosts] = useState<
+    readonly {
+      readonly paragraphIndex: number;
+      readonly host: HTMLSpanElement;
+      readonly count: number;
+    }[]
+  >([]);
   const proseRef = useRef<HTMLDivElement | null>(null);
+
+  const chapterSlugParam = view.currentChapter?.slug ?? null;
+
+  const fetchViewerState = useCallback(
+    async (signal?: AbortSignal) => {
+      const query = chapterSlugParam ? `?chapterSlug=${encodeURIComponent(chapterSlugParam)}` : "";
+      const res = await fetch(
+        `/api/private/work-state/${encodeURIComponent(view.work.slug)}${query}`,
+        signal ? { signal, cache: "no-store" } : { cache: "no-store" },
+      );
+      if (!res.ok) return null;
+      return (await res.json()) as PrivateWorkViewerStateDto;
+    },
+    [chapterSlugParam, view.work.slug],
+  );
 
   // On-demand private viewer state: strictly ZERO requests when `ps_logged_in=1` is absent
   useEffect(() => {
     if (!isLoggedIn) return;
     const controller = new AbortController();
-    void fetch(`/api/private/work-state/${encodeURIComponent(view.work.slug)}`, {
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return (await res.json()) as PrivateWorkViewerStateDto;
-      })
+    void fetchViewerState(controller.signal)
       .then((data) => {
         if (data) setViewerState(data);
       })
@@ -109,9 +143,148 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
         // Ignore abort or transient offline failures
       });
     return () => controller.abort();
-  }, [isLoggedIn, view.work.slug]);
+  }, [fetchViewerState, isLoggedIn]);
 
   const effectiveViewerState = isLoggedIn ? viewerState : null;
+  const workBubbles = useMemo(
+    () => effectiveViewerState?.bubbles ?? [],
+    [effectiveViewerState?.bubbles],
+  );
+  const workCoReaderOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const bubble of workBubbles) {
+      counts.set(bubble.displayName, (counts.get(bubble.displayName) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([displayName, count]) => ({ displayName, count }))
+      .sort((a, b) => b.count - a.count || a.displayName.localeCompare(b.displayName));
+  }, [workBubbles]);
+
+  // Register Track 1 bubbles toggle in `(book)` eyebrow ONLY for logged-in members (`07 §3.1`, guest = zero toggle)
+  const bookShellOverrides = useMemo(() => {
+    if (!isLoggedIn) return null;
+    const p5 = P5_UI_COPY.reading;
+    return {
+      mode: "work" as const,
+      showStandardPaper: true,
+      bubblesToggle: {
+        label: workBubblesEnabled ? p5.workBubblesToggleOn : p5.workBubblesToggleOff,
+        pressed: workBubblesEnabled,
+        onClick: () => setWorkBubblesEnabled((prev) => !prev),
+      },
+      ...(workBubblesEnabled
+        ? {
+            notesTrigger: {
+              label: `${SITE_COPY.pages.reading.notesDrawerTrigger} (${workBubbles.length})`,
+              compactLabel: SITE_COPY.pages.reading.notesDrawerTrigger,
+              onClick: () => {
+                setFocusedBubbleParagraph(null);
+                setWorkComposeMode("chapter_note");
+                setWorkNotesOpen(true);
+              },
+            },
+          }
+        : {}),
+    };
+  }, [isLoggedIn, workBubbles.length, workBubblesEnabled]);
+  useRegisterBookShellOverrides(bookShellOverrides);
+
+  // Rebind Track 1 single-work margin bubbles & mount `20px` droplets ONLY when logged in AND toggled ON
+  useEffect(() => {
+    const proseEl = proseRef.current;
+    if (!proseEl) return;
+
+    let cancelled = false;
+    const hosts: {
+      readonly paragraphIndex: number;
+      readonly host: HTMLSpanElement;
+      readonly count: number;
+    }[] = [];
+
+    const existingHosts = proseEl.querySelectorAll<HTMLElement>('[data-bubble-ui="true"]');
+    existingHosts.forEach((node) => node.remove());
+
+    if (!isLoggedIn || !workBubblesEnabled) {
+      clearBubbleQuoteHighlights();
+      return;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      const rebound = rebindChapterBubbles(proseEl, workBubbles);
+      const activeBubbleRef =
+        focusedBubbleParagraph !== null
+          ? (rebound.byParagraph.get(focusedBubbleParagraph)?.[0]?.bubble.bubbleRef ?? null)
+          : null;
+      applyBubbleQuoteHighlights(rebound, activeBubbleRef);
+
+      for (const [paragraphIndex, items] of rebound.byParagraph.entries()) {
+        const paraEl = rebound.paragraphs[paragraphIndex];
+        if (!paraEl || items.length === 0) continue;
+        const host = document.createElement("span");
+        host.setAttribute("data-bubble-ui", "true");
+        host.className = "inline-flex align-middle ml-1";
+        paraEl.appendChild(host);
+        hosts.push({ paragraphIndex, host, count: items.length });
+      }
+      setWorkDropHosts([...hosts]);
+    });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frameId);
+      clearBubbleQuoteHighlights();
+      for (const entry of hosts) {
+        entry.host.remove();
+      }
+    };
+  }, [
+    focusedBubbleParagraph,
+    isLoggedIn,
+    view.reading.contentHtml,
+    workBubbles,
+    workBubblesEnabled,
+  ]);
+
+  const workBubbleTargetType = chapterSlugParam ? "work_chapter" : "work";
+  const workBubbleTargetRef = chapterSlugParam
+    ? `${view.work.slug}:${chapterSlugParam}`
+    : view.work.slug;
+
+  const refreshWorkViewerState = useCallback(async () => {
+    if (!isLoggedIn) return;
+    const data = await fetchViewerState();
+    if (data) setViewerState(data);
+  }, [fetchViewerState, isLoggedIn]);
+
+  const handleQuickPrivateWorkBubble = async (anchor: CapturedSelectionAnchor) => {
+    if (!isLoggedIn || savingQuickPrivate) return;
+    setSavingQuickPrivate(true);
+    try {
+      const res = await fetch(`/api/reading/${encodeURIComponent(view.work.slug)}/bubbles`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          targetType: workBubbleTargetType,
+          targetRef: workBubbleTargetRef,
+          authorSlug: effectiveViewerState?.ownAuthors[0]?.slug ?? null,
+          quoteExact: anchor.quoteExact,
+          quotePrefix: anchor.quotePrefix,
+          quoteSuffix: anchor.quoteSuffix,
+          paragraphIndex: anchor.paragraphIndex,
+          charOffsetStart: anchor.charOffsetStart,
+          charOffsetEnd: anchor.charOffsetEnd,
+          noteText: "",
+          visibility: "private_self",
+        }),
+      });
+      if (res.ok) {
+        await refreshWorkViewerState();
+      }
+    } finally {
+      setSavingQuickPrivate(false);
+    }
+  };
 
   const parsedSkinSource = useMemo(() => {
     if (!view.rawCustomCssSource) return null;
@@ -508,6 +681,65 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
       <div className="mt-[var(--spacing-2)]">
         <Colophon />
       </div>
+
+      {/* Track 1 Single-Work Margin Bubble Droplets, Selection Bar & Overlay Drawer (Logged-in ONLY, Default OFF) */}
+      {isLoggedIn &&
+        workBubblesEnabled &&
+        workDropHosts.map((entry) =>
+          createPortal(
+            <MarginBubbleDrop
+              key={entry.paragraphIndex}
+              count={entry.count}
+              active={workNotesOpen && focusedBubbleParagraph === entry.paragraphIndex}
+              ariaLabel={`${formatSiteCopy(P5_UI_COPY.reading.quoteParagraphLabelTemplate, {
+                paragraph: entry.paragraphIndex + 1,
+              })} · ${entry.count} 枚气泡`}
+              onClick={() => {
+                setFocusedBubbleParagraph(entry.paragraphIndex);
+                setWorkComposeMode("quote");
+                setWorkNotesOpen(true);
+              }}
+            />,
+            entry.host,
+          ),
+        )}
+
+      {isLoggedIn && workBubblesEnabled ? (
+        <>
+          <SelectionFloatBar
+            proseRef={proseRef}
+            enabled={true}
+            savingQuickPrivate={savingQuickPrivate}
+            onDropBubble={(anchor) => {
+              setPendingWorkAnchor(anchor);
+              setFocusedBubbleParagraph(anchor.paragraphIndex);
+              setWorkComposeMode("quote");
+              setWorkNotesOpen(true);
+            }}
+            onQuickPrivateSave={(anchor) => void handleQuickPrivateWorkBubble(anchor)}
+          />
+
+          <BubbleNotesDrawer
+            open={workNotesOpen}
+            onClose={() => setWorkNotesOpen(false)}
+            title={P5_UI_COPY.reading.workBubbleDrawerTitle}
+            chapterNoteLabel={P5_UI_COPY.reading.workChapterNoteLabel}
+            apiSlug={view.work.slug}
+            targetType={workBubbleTargetType}
+            targetRef={workBubbleTargetRef}
+            bubbles={workBubbles}
+            coReaderOptions={workCoReaderOptions}
+            ownAuthors={effectiveViewerState?.ownAuthors ?? []}
+            canWrite={Boolean(effectiveViewerState)}
+            focusedParagraphIndex={focusedBubbleParagraph}
+            onClearFocusedParagraph={() => setFocusedBubbleParagraph(null)}
+            pendingAnchor={pendingWorkAnchor}
+            onClearPendingAnchor={() => setPendingWorkAnchor(null)}
+            initialComposeMode={workComposeMode}
+            onMutated={refreshWorkViewerState}
+          />
+        </>
+      ) : null}
 
       {/* Chapter TOC Overlay Drawer */}
       <PaperDrawer

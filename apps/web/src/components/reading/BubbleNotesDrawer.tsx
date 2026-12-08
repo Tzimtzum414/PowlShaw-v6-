@@ -1,0 +1,677 @@
+"use client";
+
+import { useMemo, useState, type FormEvent } from "react";
+import {
+  CHAPTER_NOTE_PARAGRAPH_INDEX,
+  type MarginBubbleViewDto,
+  type PublicAuthorLinkDto,
+} from "@powlshaw/contracts";
+import {
+  ArictiaButton,
+  DangerConfirmAction,
+  EmptyState,
+  HairlineSelect,
+  Icon,
+  PaperButton,
+  PaperDrawer,
+  StatusNotice,
+} from "@/components/primitives";
+import { formatSiteCopy, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import type { CapturedSelectionAnchor } from "@/lib/ui/bubble-anchors";
+
+export interface BubbleNotesDrawerProps {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly title?: string;
+  readonly chapterNoteLabel?: string;
+  /** Route slug passed to `/api/reading/[apiSlug]/bubbles*` (book slug or work slug). */
+  readonly apiSlug: string;
+  readonly targetType: "book_chapter" | "work" | "work_chapter";
+  readonly targetRef: string;
+  readonly chapterIndex?: number | undefined;
+  readonly bubbles: readonly MarginBubbleViewDto[];
+  readonly coReaderOptions: readonly { readonly displayName: string; readonly count: number }[];
+  readonly ownAuthors: readonly PublicAuthorLinkDto[];
+  readonly canWrite: boolean;
+  readonly focusedParagraphIndex: number | null;
+  readonly onClearFocusedParagraph: () => void;
+  readonly pendingAnchor: CapturedSelectionAnchor | null;
+  readonly onClearPendingAnchor: () => void;
+  readonly initialComposeMode?: "quote" | "chapter_note";
+  readonly onMutated: () => Promise<void>;
+}
+
+/**
+ * Overlay Co-Reading & Work Margin Bubble Drawer (`07 §3.1, §3.3`, `D75`).
+ * - Desktop `>= 640px`: right-side overlay sheet (zero prose squeeze).
+ * - Mobile `< 640px`: `68svh` bottom-anchored sheet (`PaperDrawer mobileBottom`).
+ * - Pins dedicated 「整章总批 (Chapter Notes)」 slot at top using `CHAPTER_NOTE_PARAGRAPH_INDEX = -1`.
+ */
+export function BubbleNotesDrawer({
+  open,
+  onClose,
+  title,
+  chapterNoteLabel,
+  apiSlug,
+  targetType,
+  targetRef,
+  chapterIndex,
+  bubbles,
+  coReaderOptions,
+  ownAuthors,
+  canWrite,
+  focusedParagraphIndex,
+  onClearFocusedParagraph,
+  pendingAnchor,
+  onClearPendingAnchor,
+  initialComposeMode = "quote",
+  onMutated,
+}: Readonly<BubbleNotesDrawerProps>) {
+  const readingCopy = SITE_COPY.pages.reading;
+  const p5 = P5_UI_COPY.reading;
+
+  const [scopeFilter, setScopeFilter] = useState<"all" | "mine">("all");
+  const [partnerFilter, setPartnerFilter] = useState<string>("");
+  const [composeModeOverride, setComposeModeOverride] = useState<"quote" | "chapter_note" | null>(
+    null,
+  );
+  const [authorSlug, setAuthorSlug] = useState<string>(ownAuthors[0]?.slug ?? "");
+  const [visibility, setVisibility] = useState<"co_reading_shared" | "private_self">(
+    "co_reading_shared",
+  );
+  const [noteText, setNoteText] = useState<string>("");
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [openReplyRef, setOpenReplyRef] = useState<string | null>(null);
+  const [busyReactionKey, setBusyReactionKey] = useState<string | null>(null);
+  const [busyReplyRef, setBusyReplyRef] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    readonly variant: "success" | "error";
+    readonly text: string;
+  } | null>(null);
+
+  const effectiveComposeMode: "quote" | "chapter_note" =
+    composeModeOverride ?? (pendingAnchor ? "quote" : initialComposeMode);
+
+  const filteredBubbles = useMemo(() => {
+    return bubbles.filter((bubble) => {
+      if (scopeFilter === "mine" && !bubble.isMine) return false;
+      if (partnerFilter && bubble.displayName !== partnerFilter) return false;
+      return true;
+    });
+  }, [bubbles, partnerFilter, scopeFilter]);
+
+  const chapterNotes = useMemo(
+    () => filteredBubbles.filter((bubble) => bubble.isChapterNote),
+    [filteredBubbles],
+  );
+
+  const quoteBubbles = useMemo(() => {
+    const list = filteredBubbles.filter((bubble) => !bubble.isChapterNote);
+    if (focusedParagraphIndex === null) return list;
+    return list.filter((bubble) => bubble.anchor.paragraphIndex === focusedParagraphIndex);
+  }, [filteredBubbles, focusedParagraphIndex]);
+
+  const handleToggleReaction = async (bubble: MarginBubbleViewDto, kind: "clever" | "agree") => {
+    const lockKey = `${bubble.bubbleRef}:${kind}`;
+    if (busyReactionKey === lockKey) return;
+    setBusyReactionKey(lockKey);
+    setNotice(null);
+    const active = kind === "clever" ? bubble.reactions.myClever : bubble.reactions.myAgree;
+    try {
+      const res = await fetch(
+        `/api/reading/${encodeURIComponent(apiSlug)}/bubbles/${encodeURIComponent(bubble.bubbleRef)}/reactions`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            kind,
+            action: active ? "remove" : "add",
+          }),
+        },
+      );
+      if (!res.ok) {
+        setNotice({
+          variant: "error",
+          text:
+            res.status === 429
+              ? SITE_COPY.errors.rateLimited
+              : SITE_COPY.errors.unexpectedErrorDescription,
+        });
+        return;
+      }
+      await onMutated();
+    } catch {
+      setNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
+    } finally {
+      setBusyReactionKey(null);
+    }
+  };
+
+  const handleSubmitReply = async (bubbleRef: string) => {
+    const text = (replyDrafts[bubbleRef] ?? "").trim();
+    if (!text || busyReplyRef === bubbleRef) return;
+    setBusyReplyRef(bubbleRef);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/reading/${encodeURIComponent(apiSlug)}/bubbles/${encodeURIComponent(bubbleRef)}/replies`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contentText: text }),
+        },
+      );
+      if (!res.ok) {
+        setNotice({
+          variant: "error",
+          text:
+            res.status === 429
+              ? SITE_COPY.errors.rateLimited
+              : SITE_COPY.errors.unexpectedErrorDescription,
+        });
+        return;
+      }
+      setReplyDrafts((prev) => ({ ...prev, [bubbleRef]: "" }));
+      setOpenReplyRef(null);
+      await onMutated();
+    } catch {
+      setNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
+    } finally {
+      setBusyReplyRef(null);
+    }
+  };
+
+  const handleWithdrawBubble = async (bubbleRef: string) => {
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/reading/${encodeURIComponent(apiSlug)}/bubbles/${encodeURIComponent(bubbleRef)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) {
+        setNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
+        return;
+      }
+      await onMutated();
+    } catch {
+      setNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
+    }
+  };
+
+  const handleCreateBubble = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting || !canWrite) return;
+    const isChapterNote = effectiveComposeMode === "chapter_note";
+    const trimmedNote = noteText.trim();
+    if (isChapterNote && trimmedNote.length === 0) return;
+    if (!isChapterNote && !pendingAnchor) return;
+
+    setSubmitting(true);
+    setNotice(null);
+    try {
+      const payload = isChapterNote
+        ? {
+            targetType,
+            targetRef,
+            ...(chapterIndex !== undefined ? { chapterIndex } : {}),
+            authorSlug: authorSlug.trim() || null,
+            quoteExact: "",
+            quotePrefix: "",
+            quoteSuffix: "",
+            paragraphIndex: CHAPTER_NOTE_PARAGRAPH_INDEX,
+            charOffsetStart: 0,
+            charOffsetEnd: 0,
+            noteText: trimmedNote,
+            visibility,
+          }
+        : {
+            targetType,
+            targetRef,
+            ...(chapterIndex !== undefined ? { chapterIndex } : {}),
+            authorSlug: authorSlug.trim() || null,
+            quoteExact: pendingAnchor!.quoteExact,
+            quotePrefix: pendingAnchor!.quotePrefix,
+            quoteSuffix: pendingAnchor!.quoteSuffix,
+            paragraphIndex: pendingAnchor!.paragraphIndex,
+            charOffsetStart: pendingAnchor!.charOffsetStart,
+            charOffsetEnd: pendingAnchor!.charOffsetEnd,
+            noteText: trimmedNote,
+            visibility,
+          };
+
+      const res = await fetch(`/api/reading/${encodeURIComponent(apiSlug)}/bubbles`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        setNotice({
+          variant: "error",
+          text:
+            res.status === 429
+              ? SITE_COPY.errors.rateLimited
+              : SITE_COPY.errors.unexpectedErrorDescription,
+        });
+        return;
+      }
+      setNoteText("");
+      if (!isChapterNote) onClearPendingAnchor();
+      setNotice({ variant: "success", text: p5.composerSuccessNotice });
+      await onMutated();
+    } catch {
+      setNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const renderBubbleCard = (bubble: MarginBubbleViewDto) => {
+    const cleverBusy = busyReactionKey === `${bubble.bubbleRef}:clever`;
+    const agreeBusy = busyReactionKey === `${bubble.bubbleRef}:agree`;
+
+    return (
+      <article
+        key={bubble.bubbleRef}
+        data-bubble-card={bubble.isChapterNote ? "chapter-note" : "quote"}
+        className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-3.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[var(--ink-primary)]">{bubble.displayName}</span>
+            {bubble.visibility === "private_self" ? (
+              <span
+                data-private-lock-badge="true"
+                className="inline-flex items-center gap-1 border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ink-secondary)]"
+              >
+                <Icon name="lock" size={12} />
+                <span>{p5.privateLockBadge}</span>
+              </span>
+            ) : null}
+          </div>
+          <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+            {bubble.createdDateLabel}
+          </span>
+        </div>
+
+        {!bubble.isChapterNote && bubble.anchor.exact ? (
+          <blockquote className="m-0 mt-2 border-l-2 border-[var(--accent-vermilion)] pl-2.5 font-[family-name:var(--font-body-serif)] text-[0.88rem] leading-[1.7] text-[var(--ink-secondary)]">
+            {bubble.anchor.exact}
+          </blockquote>
+        ) : null}
+
+        {bubble.noteText ? (
+          <p
+            className={`m-0 mt-2 font-[family-name:var(--font-marginalia)] text-[0.92rem] leading-[1.72] whitespace-pre-wrap ${
+              bubble.isWithdrawnPlaceholder
+                ? "text-[var(--ink-muted)]"
+                : "text-[var(--ink-primary)]"
+            }`}
+          >
+            {bubble.noteText}
+          </p>
+        ) : null}
+
+        {!bubble.isWithdrawnPlaceholder ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+            <button
+              type="button"
+              disabled={cleverBusy}
+              aria-pressed={bubble.reactions.myClever}
+              title={bubble.reactions.cleverNames.join("、") || undefined}
+              onClick={() => void handleToggleReaction(bubble, "clever")}
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 border px-2 max-sm:min-h-[44px] ${
+                bubble.reactions.myClever
+                  ? "border-[var(--accent-vermilion)] bg-[var(--surface-bubble-drop)] text-[var(--accent-vermilion-ink)]"
+                  : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)]"
+              }`}
+            >
+              <span>〔{readingCopy.reactionClever}〕</span>
+              {bubble.reactions.cleverCount > 0 ? (
+                <span className="font-[family-name:var(--font-en)] tabular-nums">
+                  {bubble.reactions.cleverCount}
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              disabled={agreeBusy}
+              aria-pressed={bubble.reactions.myAgree}
+              title={bubble.reactions.agreeNames.join("、") || undefined}
+              onClick={() => void handleToggleReaction(bubble, "agree")}
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 border px-2 max-sm:min-h-[44px] ${
+                bubble.reactions.myAgree
+                  ? "border-[var(--accent-vermilion)] bg-[var(--surface-bubble-drop)] text-[var(--accent-vermilion-ink)]"
+                  : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)]"
+              }`}
+            >
+              <span>〔{readingCopy.reactionAgree}〕</span>
+              {bubble.reactions.agreeCount > 0 ? (
+                <span className="font-[family-name:var(--font-en)] tabular-nums">
+                  {bubble.reactions.agreeCount}
+                </span>
+              ) : null}
+            </button>
+
+            {canWrite ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenReplyRef((prev) => (prev === bubble.bubbleRef ? null : bubble.bubbleRef))
+                }
+                className="inline-flex min-h-[36px] cursor-pointer items-center border-0 bg-transparent px-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline max-sm:min-h-[44px]"
+              >
+                {SITE_COPY.pages.work.replyAction}
+              </button>
+            ) : null}
+
+            {bubble.isMine ? (
+              <DangerConfirmAction
+                label={p5.withdrawBubbleAction}
+                confirmTitle={p5.withdrawBubbleConfirmTitle}
+                confirmDescription={p5.withdrawBubbleConfirmDesc}
+                onConfirm={() => handleWithdrawBubble(bubble.bubbleRef)}
+                className="ml-auto"
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Single-layer Replies */}
+        {bubble.replies.length > 0 ? (
+          <ul className="m-0 mt-3 list-none space-y-2 border-t border-[var(--border-hair)] pt-2.5 pl-3">
+            {bubble.replies.map((reply) => (
+              <li
+                key={reply.replyRef}
+                className="border-l border-[var(--border-hair)] pl-2.5 text-[0.86rem]"
+              >
+                <div className="flex items-baseline justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                  <span className="text-[var(--ink-primary)]">{reply.displayName}</span>
+                  <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                    {reply.createdDateLabel}
+                  </span>
+                </div>
+                <p className="m-0 mt-1 font-[family-name:var(--font-body-serif)] leading-[1.65] text-[var(--ink-secondary)]">
+                  {reply.contentText}
+                </p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {openReplyRef === bubble.bubbleRef && canWrite && !bubble.isWithdrawnPlaceholder ? (
+          <div className="mt-3 flex gap-2 border-t border-[var(--border-hair)] pt-2.5">
+            <input
+              type="text"
+              aria-label={p5.replyPlaceholder}
+              placeholder={p5.replyPlaceholder}
+              value={replyDrafts[bubble.bubbleRef] ?? ""}
+              onChange={(e) =>
+                setReplyDrafts((prev) => ({ ...prev, [bubble.bubbleRef]: e.target.value }))
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSubmitReply(bubble.bubbleRef);
+                }
+              }}
+              className="min-h-[40px] min-w-0 flex-1 border-0 border-b border-[var(--border-control)] bg-transparent px-1 font-[family-name:var(--font-body-serif)] text-[0.9rem] text-[var(--ink-primary)] focus:border-b-2 focus:border-[var(--ink-primary)]"
+            />
+            <PaperButton
+              variant="secondary"
+              disabled={
+                busyReplyRef === bubble.bubbleRef || !(replyDrafts[bubble.bubbleRef] ?? "").trim()
+              }
+              onClick={() => void handleSubmitReply(bubble.bubbleRef)}
+            >
+              {p5.replySubmitAction}
+            </PaperButton>
+          </div>
+        ) : null}
+      </article>
+    );
+  };
+
+  const chapterNotesTitle = chapterNoteLabel ?? readingCopy.chapterNotesHeading;
+
+  return (
+    <PaperDrawer
+      open={open}
+      onClose={onClose}
+      title={title ?? p5.notesDrawerHeading}
+      mobileBottom={true}
+      widthClass="w-[min(27rem,92dvw)]"
+    >
+      <div className="flex flex-col gap-4">
+        {notice ? <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice> : null}
+
+        {/* Partner / Mine Filter Strip (hidden when zero bubbles) */}
+        {bubbles.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { key: "all", label: readingCopy.filterAllPartners },
+                  { key: "mine", label: readingCopy.filterMineOnly },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={scopeFilter === tab.key}
+                  onClick={() => setScopeFilter(tab.key)}
+                  className={`inline-flex min-h-[36px] cursor-pointer items-center border px-2.5 max-sm:min-h-[44px] ${
+                    scopeFilter === tab.key
+                      ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
+                      : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {coReaderOptions.length > 1 ? (
+              <select
+                aria-label={p5.notesFilterPartnerLabel}
+                value={partnerFilter}
+                onChange={(e) => setPartnerFilter(e.target.value)}
+                className="min-h-[36px] border-0 border-b border-[var(--border-control)] bg-[var(--bg-sheet)] px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] max-sm:min-h-[44px]"
+              >
+                <option value="">{p5.notesFilterAllPartners}</option>
+                {coReaderOptions.map((opt) => (
+                  <option key={opt.displayName} value={opt.displayName}>
+                    {opt.displayName} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Pinned Top Slot: Dedicated Chapter Notes (`paragraph_index = -1`, `D75`) */}
+        <section
+          aria-label={chapterNotesTitle}
+          data-chapter-notes-slot="true"
+          className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-whisper)] p-3.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.06em] text-[var(--accent-vermilion-ink)]">
+              {chapterNotesTitle} ({chapterNotes.length})
+            </h2>
+            {canWrite ? (
+              <button
+                type="button"
+                onClick={() => setComposeModeOverride("chapter_note")}
+                className="inline-flex min-h-[34px] cursor-pointer items-center border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline max-sm:min-h-[44px]"
+              >
+                [ + {chapterNotesTitle} ]
+              </button>
+            ) : null}
+          </div>
+
+          {chapterNotes.length === 0 ? (
+            <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-muted)]">
+              {p5.chapterNotesEmpty}
+            </p>
+          ) : (
+            <div className="mt-3 flex flex-col gap-2.5">{chapterNotes.map(renderBubbleCard)}</div>
+          )}
+        </section>
+
+        {/* Quote-Anchored Margin Bubbles */}
+        <section aria-label={p5.quoteBubblesHeading} className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+              {focusedParagraphIndex !== null
+                ? `${formatSiteCopy(p5.quoteParagraphLabelTemplate, { paragraph: focusedParagraphIndex + 1 })} · ${p5.quoteBubblesHeading} (${quoteBubbles.length})`
+                : `${p5.quoteBubblesHeading} (${quoteBubbles.length})`}
+            </h2>
+            {focusedParagraphIndex !== null ? (
+              <button
+                type="button"
+                onClick={onClearFocusedParagraph}
+                className="inline-flex min-h-[36px] cursor-pointer items-center border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] hover:underline max-sm:min-h-[44px]"
+              >
+                [ {p5.notesShowAllParagraphs} ]
+              </button>
+            ) : null}
+          </div>
+
+          {quoteBubbles.length === 0 ? (
+            <EmptyState
+              message={SITE_COPY.empty.readingChapterBubbles}
+              showWatermark={false}
+              className="py-7"
+            />
+          ) : (
+            <div className="flex flex-col gap-2.5">{quoteBubbles.map(renderBubbleCard)}</div>
+          )}
+        </section>
+
+        {/* Bottom Quick-Compose Note Sheet (`划句留泡 / 整章总批`) */}
+        <section
+          aria-label={p5.composerHeading}
+          className="border-t-2 border-t-[var(--ink-primary)] bg-[var(--bg-whisper)] p-4"
+        >
+          {!canWrite ? (
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-muted)]">
+              {p5.composerReadonlyBlocked}
+            </p>
+          ) : (
+            <form onSubmit={(e) => void handleCreateBubble(e)} className="flex flex-col gap-3">
+              <div className="flex items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                <button
+                  type="button"
+                  aria-pressed={effectiveComposeMode === "quote"}
+                  onClick={() => setComposeModeOverride("quote")}
+                  className={`inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center border max-sm:min-h-[44px] ${
+                    effectiveComposeMode === "quote"
+                      ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
+                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  {readingCopy.quoteBubbleModeLabel}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={effectiveComposeMode === "chapter_note"}
+                  onClick={() => setComposeModeOverride("chapter_note")}
+                  className={`inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center border max-sm:min-h-[44px] ${
+                    effectiveComposeMode === "chapter_note"
+                      ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
+                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  {chapterNotesTitle}
+                </button>
+              </div>
+
+              {effectiveComposeMode === "quote" ? (
+                pendingAnchor ? (
+                  <div className="border-l-2 border-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-3 py-2">
+                    <div className="flex items-center justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                      <span>{p5.composerSelectedQuoteLabel}</span>
+                      <button
+                        type="button"
+                        onClick={onClearPendingAnchor}
+                        className="cursor-pointer border-0 bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <p className="m-0 mt-1 font-[family-name:var(--font-body-serif)] text-[0.88rem] leading-[1.65] text-[var(--ink-primary)]">
+                      {pendingAnchor.quoteExact}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-muted)]">
+                    {p5.composerNoSelectionHint}
+                  </p>
+                )
+              ) : null}
+
+              <textarea
+                aria-label={p5.composerHeading}
+                rows={3}
+                maxLength={1000}
+                placeholder={
+                  effectiveComposeMode === "chapter_note"
+                    ? readingCopy.chapterNotePlaceholder
+                    : p5.composerNotePlaceholder
+                }
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                className="w-full resize-y border border-[var(--border-control)] bg-[var(--bg-sheet)] p-2.5 font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.7] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)]"
+              />
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {ownAuthors.length > 0 ? (
+                  <HairlineSelect
+                    label={p5.composerAuthorLabel}
+                    value={authorSlug}
+                    onChange={(e) => setAuthorSlug(e.target.value)}
+                  >
+                    {ownAuthors.map((author) => (
+                      <option key={author.slug} value={author.slug}>
+                        {author.displayName}
+                      </option>
+                    ))}
+                    <option value="">{p5.enrollPenNameDefaultAccount}</option>
+                  </HairlineSelect>
+                ) : null}
+
+                <HairlineSelect
+                  label={p5.composerVisibilityLabel}
+                  value={visibility}
+                  onChange={(e) =>
+                    setVisibility(e.target.value as "co_reading_shared" | "private_self")
+                  }
+                >
+                  <option value="co_reading_shared">{readingCopy.bubbleSharedOption}</option>
+                  <option value="private_self">{readingCopy.bubblePrivateOption}</option>
+                </HairlineSelect>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <ArictiaButton
+                  type="submit"
+                  tone="zone"
+                  disabled={
+                    submitting ||
+                    (effectiveComposeMode === "chapter_note"
+                      ? noteText.trim().length === 0
+                      : !pendingAnchor)
+                  }
+                >
+                  {readingCopy.bubbleSubmitAction}
+                </ArictiaButton>
+              </div>
+            </form>
+          )}
+        </section>
+      </div>
+    </PaperDrawer>
+  );
+}

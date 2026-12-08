@@ -143,6 +143,9 @@ export interface PaperDrawerProps {
   onClose: () => void;
   title: string;
   side?: "right" | "left" | "bottom";
+  /** When true, renders as a right-side overlay sheet on `>= 640px` and a `68svh` bottom sheet on `< 640px` (`07 §3.3`). */
+  mobileBottom?: boolean;
+  widthClass?: string;
   children: ReactNode;
 }
 
@@ -155,6 +158,8 @@ export function PaperDrawer({
   onClose,
   title,
   side = "right",
+  mobileBottom = false,
+  widthClass,
   children,
 }: Readonly<PaperDrawerProps>) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -185,25 +190,28 @@ export function PaperDrawer({
     return () => dialog.removeEventListener("close", handleClose);
   }, [onClose]);
 
-  const layoutClass =
-    side === "bottom"
+  const layoutClass = mobileBottom
+    ? ""
+    : side === "bottom"
       ? "items-end justify-stretch"
       : side === "left"
         ? "items-stretch justify-start"
         : "items-stretch justify-end";
 
+  const resolvedWidth = widthClass ?? "w-[min(20rem,84dvw)]";
   const sheetClass =
-    side === "bottom"
+    side === "bottom" && !mobileBottom
       ? "max-h-[82svh] w-full border-t-2 border-t-[var(--ink-primary)]"
-      : side === "left"
-        ? "h-svh w-[min(20rem,84dvw)] border-r border-[var(--border-hair)]"
-        : "h-svh w-[min(20rem,84dvw)] border-l border-[var(--border-hair)]";
+      : side === "left" && !mobileBottom
+        ? `h-svh ${resolvedWidth} border-r border-[var(--border-hair)]`
+        : `h-svh ${resolvedWidth} border-l border-[var(--border-hair)]`;
 
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
       data-paper-drawer={side}
+      data-mobile-bottom={mobileBottom ? "true" : undefined}
       onClick={(e) => {
         if (sheetRef.current && !sheetRef.current.contains(e.target as Node)) {
           dialogRef.current?.close();
@@ -213,7 +221,7 @@ export function PaperDrawer({
     >
       <div
         ref={sheetRef}
-        className={`flex flex-col overflow-y-auto bg-[var(--bg-book-page)] p-5 ${sheetClass}`}
+        className={`ps-drawer-sheet flex flex-col overflow-y-auto bg-[var(--bg-book-page)] p-5 ${sheetClass}`}
       >
         <div className="mb-4 flex items-center justify-between border-b border-[var(--border-hair)] pb-3">
           <h1

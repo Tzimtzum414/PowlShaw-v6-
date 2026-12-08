@@ -1,0 +1,415 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import type { ReadingBookOverviewDto, ReadingProgressMatrixPrivateDto } from "@powlshaw/contracts";
+import {
+  ArictiaButton,
+  EmptyState,
+  Icon,
+  PaperButton,
+  RouteHeadingFocus,
+  SectionRule,
+  Stamp,
+  StatusNotice,
+} from "@/components/primitives";
+import { formatSiteCopy, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import type { ReadingBookPrivateContext } from "@/app/(editorial)/reading/_data";
+import { EnrollDialog } from "./EnrollDialog";
+import { ProgressMatrixSection } from "./ProgressMatrixSection";
+
+export interface ReadingBookClientProps {
+  readonly overview: ReadingBookOverviewDto;
+  readonly accessMode: "enrolled_only" | "concluded_members_readonly";
+  readonly privateContext: ReadingBookPrivateContext;
+}
+
+function statusLabel(status: ReadingBookOverviewDto["book"]["status"]): string {
+  switch (status) {
+    case "recruiting":
+      return SITE_COPY.pages.reading.statusRecruiting;
+    case "active":
+      return SITE_COPY.pages.reading.statusActive;
+    case "concluded":
+      return SITE_COPY.pages.reading.statusConcluded;
+  }
+}
+
+/**
+ * Refactoring UI Constraint Brief (`07 §3.2`):
+ * - Primary focus: Book typographic header + single primary enrollment/reading room CTA.
+ * - Secondary focus: 4-cell schedule strip + private collapsible weekly progress matrix.
+ * - Tertiary focus: Spoiler-guarded long-form essay stream with on-demand expand.
+ */
+export function ReadingBookClient({
+  overview,
+  accessMode,
+  privateContext,
+}: Readonly<ReadingBookClientProps>) {
+  const router = useRouter();
+  const readingCopy = SITE_COPY.pages.reading;
+  const p5 = P5_UI_COPY.reading;
+
+  const [matrix, setMatrix] = useState<ReadingProgressMatrixPrivateDto | null>(
+    privateContext.matrix,
+  );
+  const [myAuthorSlug, setMyAuthorSlug] = useState<string | null>(
+    privateContext.myEnrolledAuthorSlug,
+  );
+  const [enrollOpen, setEnrollOpen] = useState<boolean>(false);
+  const [expandedEssays, setExpandedEssays] = useState<Record<string, string>>({});
+  const [loadingEssayRef, setLoadingEssayRef] = useState<string | null>(null);
+  const [essayError, setEssayError] = useState<string | null>(null);
+
+  const myEnrollment = matrix?.myEnrollment ?? null;
+  const isEnrolled = myEnrollment !== null;
+  const currentChapterIndex = myEnrollment?.lastChapterIndex ?? 1;
+  const spoilerLockOn = myEnrollment?.spoilerLockEnabled ?? false;
+
+  const handleExpandEssay = async (essayRef: string, inlineHtml: string | null) => {
+    if (inlineHtml !== null) {
+      setExpandedEssays((prev) => ({ ...prev, [essayRef]: inlineHtml }));
+      return;
+    }
+    if (loadingEssayRef === essayRef) return;
+    setLoadingEssayRef(essayRef);
+    setEssayError(null);
+    try {
+      const res = await fetch(
+        `/api/reading/${encodeURIComponent(overview.book.slug)}/essays?essayRef=${encodeURIComponent(essayRef)}`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) {
+        setEssayError(SITE_COPY.errors.unexpectedErrorDescription);
+        return;
+      }
+      const data = (await res.json()) as { contentHtml?: string };
+      setExpandedEssays((prev) => ({
+        ...prev,
+        [essayRef]: data.contentHtml ?? p5.essayNoContentFallback,
+      }));
+    } catch {
+      setEssayError(SITE_COPY.errors.serviceUnavailableDescription);
+    } finally {
+      setLoadingEssayRef(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-[var(--spacing-2)]">
+      <div>
+        <Link
+          href="/reading"
+          className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+        >
+          {p5.backToHallLink}
+        </Link>
+      </div>
+
+      {/* Book Typographic Folio Header */}
+      <section className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-7 sm:px-9 sm:py-9">
+        <div className="flex flex-wrap items-center gap-3">
+          <Stamp>{statusLabel(overview.book.status)}</Stamp>
+          <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+            {formatSiteCopy(p5.chaptersCountTemplate, { count: overview.totalChapters })}
+          </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-7 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-8">
+            <RouteHeadingFocus targetId="reading-book-heading" />
+            <h1
+              id="reading-book-heading"
+              tabIndex={-1}
+              className="m-0 font-[family-name:var(--font-display-serif)] text-[clamp(1.75rem,3.2vw,2.45rem)] font-normal leading-[1.3] tracking-[0.03em] text-[var(--ink-primary)]"
+            >
+              {overview.book.title}
+            </h1>
+            <p className="m-0 mt-2 font-[family-name:var(--font-marginalia)] text-[1rem] text-[var(--ink-secondary)]">
+              {overview.book.bookAuthor}
+            </p>
+            {overview.book.introMarkdown.trim().length > 0 ? (
+              <p className="m-0 mt-4 max-w-[44em] font-[family-name:var(--font-body-serif)] text-[0.96rem] leading-[1.9] whitespace-pre-wrap text-[var(--ink-secondary)]">
+                {overview.book.introMarkdown}
+              </p>
+            ) : null}
+            <p className="m-0 mt-5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] tabular-nums">
+              {formatSiteCopy(p5.summaryMetaTemplate, {
+                members: overview.enrolledMemberCount,
+                bubbles: overview.totalSharedBubblesCount,
+                essays: overview.totalEssaysCount,
+              })}
+            </p>
+          </div>
+
+          <div className="flex flex-col items-start gap-4 lg:col-span-4 lg:items-end">
+            {isEnrolled ? (
+              <ArictiaButton
+                href={`/reading/${encodeURIComponent(overview.book.slug)}/${currentChapterIndex}`}
+                tone="zone"
+              >
+                {formatSiteCopy(p5.continueChapterTemplate, { chapter: currentChapterIndex })}
+              </ArictiaButton>
+            ) : overview.book.status === "concluded" &&
+              accessMode === "concluded_members_readonly" &&
+              privateContext.isLoggedIn ? (
+              <ArictiaButton
+                href={`/reading/${encodeURIComponent(overview.book.slug)}/1`}
+                tone="zone"
+              >
+                {p5.enterReadonlyRoomAction}
+              </ArictiaButton>
+            ) : privateContext.isLoggedIn ? (
+              <ArictiaButton tone="zone" onClick={() => setEnrollOpen(true)}>
+                {readingCopy.enrollAction}
+              </ArictiaButton>
+            ) : (
+              <ArictiaButton
+                href={`/login?next=${encodeURIComponent(`/reading/${overview.book.slug}`)}`}
+                tone="ink"
+              >
+                {SITE_COPY.chrome.nav.login}
+              </ArictiaButton>
+            )}
+
+            {privateContext.isLoggedIn ? (
+              <Link
+                href={`/reading/${encodeURIComponent(overview.book.slug)}/essays/new`}
+                className="ps-spine-action"
+              >
+                <span>{readingCopy.writeEssayAction}</span>
+                <span aria-hidden="true" className="ps-spine-action__arrow">
+                  →
+                </span>
+              </Link>
+            ) : null}
+          </div>
+        </div>
+
+        {/* 4-Cell Weekly Schedule Grid */}
+        {overview.book.scheduleWeeks.length > 0 ? (
+          <div className="mt-7 border-t border-[var(--border-hair)] pt-5">
+            <h2 className="m-0 mb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]">
+              {readingCopy.scheduleHeading}
+            </h2>
+            <ol className="m-0 grid list-none grid-cols-1 gap-px bg-[var(--border-hair)] p-0 sm:grid-cols-2 lg:grid-cols-4">
+              {overview.book.scheduleWeeks.map((week) => (
+                <li
+                  key={`${week.weekNumber}-${week.label}`}
+                  className="flex flex-col justify-between gap-1.5 bg-[var(--bg-whisper)] px-4 py-3"
+                >
+                  <span className="font-[family-name:var(--font-mono)] text-[11.5px] tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
+                    WEEK {String(week.weekNumber).padStart(2, "0")}
+                  </span>
+                  <span className="font-[family-name:var(--font-body-serif)] text-[0.92rem] text-[var(--ink-primary)]">
+                    {week.label}
+                  </span>
+                  {week.targetChapterIndex > 0 ? (
+                    <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                      {formatSiteCopy(p5.matrixChapterColTemplate, {
+                        chapter: week.targetChapterIndex,
+                      })}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
+      </section>
+
+      {/* Private Collapsible Weekly Progress Matrix */}
+      <ProgressMatrixSection
+        bookSlug={overview.book.slug}
+        totalChapters={overview.totalChapters}
+        enrolledMemberCount={overview.enrolledMemberCount}
+        isLoggedIn={privateContext.isLoggedIn}
+        actorUsername={privateContext.actorUsername}
+        myEnrolledAuthorSlug={myAuthorSlug}
+        matrix={matrix}
+        onMatrixUpdated={setMatrix}
+        onOpenEnroll={() => setEnrollOpen(true)}
+      />
+
+      {/* Spoiler-Guarded Long-Form Essays Stream */}
+      <section aria-label={readingCopy.essaysHeading} className="flex flex-col gap-4">
+        <SectionRule
+          eyebrow={`${readingCopy.essaysHeading} (${overview.essays.length})`}
+          spacingTop="none"
+          trailing={
+            privateContext.isLoggedIn ? (
+              <Link
+                href={`/reading/${encodeURIComponent(overview.book.slug)}/essays/new`}
+                className="inline-flex min-h-[36px] items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)] max-sm:min-h-[44px]"
+              >
+                <Icon name="pen-line" size={13} />
+                <span>{readingCopy.writeEssayAction}</span>
+              </Link>
+            ) : undefined
+          }
+        />
+
+        {essayError ? <StatusNotice variant="error">{essayError}</StatusNotice> : null}
+
+        {overview.essays.length === 0 ? (
+          <EmptyState
+            message={SITE_COPY.empty.readingEssays}
+            action={
+              privateContext.isLoggedIn ? (
+                <ArictiaButton
+                  href={`/reading/${encodeURIComponent(overview.book.slug)}/essays/new`}
+                  tone="ink"
+                >
+                  {readingCopy.writeEssayAction}
+                </ArictiaButton>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="flex flex-col divide-y divide-[var(--border-hair)] border border-[var(--border-hair)] bg-[var(--bg-sheet)]">
+            {overview.essays.map((item) => {
+              const spoilerChapter = item.essay.maxSpoilerChapterIndex;
+              const exceedsProgress =
+                isEnrolled &&
+                spoilerLockOn &&
+                spoilerChapter !== null &&
+                spoilerChapter > currentChapterIndex;
+              const needsFold =
+                exceedsProgress || item.essay.hasSpoilerWarning || item.essay.contentHtml === null;
+              const revealedHtml = expandedEssays[item.essayRef] ?? null;
+              const isExpanded = !needsFold || revealedHtml !== null;
+              const htmlToShow = revealedHtml ?? item.essay.contentHtml;
+
+              return (
+                <article key={item.essayRef} className="px-6 py-6 sm:px-8">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="m-0 font-[family-name:var(--font-display-serif)] text-[1.22rem] font-normal text-[var(--ink-primary)]">
+                      {item.essay.title}
+                    </h3>
+                    <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                      {item.publishedDateLabel}
+                    </span>
+                  </div>
+
+                  <div className="mt-1.5 flex flex-wrap items-center gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                    <Link
+                      href={`/authors/${encodeURIComponent(item.author.slug)}`}
+                      className="text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+                    >
+                      {item.author.displayName}
+                    </Link>
+                    {spoilerChapter !== null ? (
+                      <span>
+                        {formatSiteCopy(p5.matrixChapterColTemplate, { chapter: spoilerChapter })}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {!isExpanded ? (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-dashed border-[var(--border-control)] bg-[var(--bg-whisper)] px-4 py-3.5">
+                      <p className="m-0 flex items-center gap-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]">
+                        <Icon
+                          name="lock"
+                          size={13}
+                          className="shrink-0 text-[var(--accent-vermilion-ink)]"
+                        />
+                        <span>
+                          {spoilerChapter !== null && isEnrolled
+                            ? formatSiteCopy(p5.essayFoldPromptTemplate, {
+                                current: currentChapterIndex,
+                                spoiler: spoilerChapter,
+                              })
+                            : spoilerChapter !== null
+                              ? formatSiteCopy(readingCopy.essaySpoilerFoldTemplate, {
+                                  chapter: spoilerChapter,
+                                })
+                              : p5.essayGenericSpoilerPrompt}
+                        </span>
+                      </p>
+                      <PaperButton
+                        variant="secondary"
+                        disabled={loadingEssayRef === item.essayRef}
+                        onClick={() =>
+                          void handleExpandEssay(item.essayRef, item.essay.contentHtml)
+                        }
+                      >
+                        {loadingEssayRef === item.essayRef
+                          ? p5.essayExpanding
+                          : p5.essayExpandAction}
+                      </PaperButton>
+                    </div>
+                  ) : (
+                    <div className="mt-4">
+                      {htmlToShow ? (
+                        <div
+                          className="ps-prose max-w-[var(--measure-book)] text-[0.96rem] leading-[1.9] text-[var(--ink-primary)]"
+                          dangerouslySetInnerHTML={{ __html: htmlToShow }}
+                        />
+                      ) : (
+                        <p className="m-0 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)]">
+                          {p5.essayNoContentFallback}
+                        </p>
+                      )}
+                      {needsFold ? (
+                        <div className="mt-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedEssays((prev) => {
+                                const next = { ...prev };
+                                delete next[item.essayRef];
+                                return next;
+                              })
+                            }
+                            className="inline-flex min-h-[44px] cursor-pointer items-center border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
+                          >
+                            [ {p5.essayCollapseAction} ]
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <EnrollDialog
+        open={enrollOpen}
+        onClose={() => setEnrollOpen(false)}
+        bookSlug={overview.book.slug}
+        bookTitle={overview.book.title}
+        bookAuthor={overview.book.bookAuthor}
+        ownAuthors={privateContext.ownAuthors}
+        onEnrolled={async ({ spoilerLockEnabled, authorSlug }) => {
+          setMyAuthorSlug(authorSlug);
+          try {
+            const refreshedRes = await fetch(
+              `/api/reading/${encodeURIComponent(overview.book.slug)}/matrix`,
+              { cache: "no-store" },
+            );
+            if (refreshedRes.ok) {
+              setMatrix((await refreshedRes.json()) as ReadingProgressMatrixPrivateDto);
+            } else {
+              setMatrix({
+                myEnrollment: {
+                  lastChapterIndex: 1,
+                  lastScrollParagraph: 0,
+                  completedChapterIndices: [],
+                  spoilerLockEnabled,
+                },
+                memberProgressRows: matrix?.memberProgressRows ?? [],
+              });
+            }
+          } catch {
+            // Keep optimistic enrollment state
+          }
+          router.refresh();
+        }}
+      />
+    </div>
+  );
+}
