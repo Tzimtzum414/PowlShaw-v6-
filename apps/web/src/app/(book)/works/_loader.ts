@@ -15,7 +15,8 @@ async function loadCachedPublicWorkView(
   "use cache";
   cacheLife("hours");
   try {
-    cacheTag(CACHE_TAGS.work(slug));
+    // Sol Ticket #9: also depend on `salon` tag so D22 multi-work salon narrowing invalidates backlinks
+    cacheTag(CACHE_TAGS.work(slug), CACHE_TAGS.salon());
   } catch {
     // Malformed slugs still fail closed in loadWorkReadingView
   }

@@ -43,7 +43,11 @@ export function ArictiaButton({
     <>
       <span aria-hidden="true" className="ps-arictia-btn__h" />
       <span aria-hidden="true" className="ps-arictia-btn__v" />
-      {leadingGlyph ? <span aria-hidden="true">{leadingGlyph}</span> : null}
+      {leadingGlyph ? (
+        <span aria-hidden="true" className="ps-arictia-btn__glyph">
+          {leadingGlyph}
+        </span>
+      ) : null}
       <span>{children}</span>
     </>
   );

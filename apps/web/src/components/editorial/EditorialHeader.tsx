@@ -8,7 +8,8 @@ import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
 import { Icon } from "@/components/primitives/Icon";
 import { PaperSchemePopover } from "@/components/primitives/PaperSchemePopover";
-import { PaperDialog, PaperDrawer } from "@/components/primitives/overlays";
+import { PaperDrawer } from "@/components/primitives/overlays";
+import { SearchModal } from "@/components/editorial/SearchModal";
 import {
   applyPaperToDom,
   selectEffectiveTheme,
@@ -132,7 +133,7 @@ export function EditorialHeader({
     return () => el.removeEventListener("toggle", onToggle);
   }, [isLoggedIn]);
 
-  const { nav, topbar, searchModal, colophon } = SITE_COPY.chrome;
+  const { nav, topbar, colophon } = SITE_COPY.chrome;
   const { pages, prologue } = SITE_COPY;
   const searchShortcut = isApple ? nav.searchShortcutMac : nav.searchShortcutOther;
   const searchTriggerLabel = APPEARANCE_COPY.searchTriggerAriaTemplate.replace(
@@ -301,9 +302,15 @@ export function EditorialHeader({
                 onClick={() => setSearchOpen(true)}
                 aria-label={searchTriggerLabel}
                 title={searchTriggerLabel}
-                className="ps-icon-action h-[34px] w-[34px] max-sm:h-[44px] max-sm:w-[44px]"
+                className="ps-icon-action h-[34px] min-w-[34px] gap-1.5 px-1.5 max-sm:h-[44px] max-sm:min-w-[44px]"
               >
                 <Icon name="search" size={18} />
+                <kbd
+                  lang="en"
+                  className="hidden border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] leading-none text-[var(--ink-muted)] xl:inline-block"
+                >
+                  {searchShortcut}
+                </kbd>
               </button>
               <PaperSchemePopover />
               <DayNightToggle />
@@ -534,29 +541,75 @@ export function EditorialHeader({
             <div className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
               {topbar.paperSectionLabel}
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               {V6_PAPERS.map((p) => {
                 const active = paper === p.key;
+                const groundHex = effectiveTheme === "dark" ? p.nightHex : p.dayHex;
+                const sheetHex = effectiveTheme === "dark" ? "#1E1D1B" : "#FFFFFF";
+                const strokeHex = effectiveTheme === "dark" ? "#989084" : "#716D65";
                 return (
                   <button
                     key={p.key}
                     type="button"
                     aria-pressed={active}
+                    aria-label={p.label}
+                    title={p.label}
                     onClick={() => applyPaperToDom(p.key, true)}
-                    className={`flex min-h-[44px] cursor-pointer items-center gap-2 border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-[140ms] ${
+                    className={`flex h-[44px] w-full cursor-pointer items-center justify-center border p-1 transition-colors duration-[140ms] ${
                       active
                         ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
                         : "border-[var(--border-control)] bg-[var(--bg-sheet)] hover:border-[var(--ink-primary)]"
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
-                      style={{
-                        backgroundColor: effectiveTheme === "dark" ? p.nightHex : p.dayHex,
-                      }}
-                    />
-                    <span>{p.label}</span>
+                    <svg aria-hidden="true" viewBox="0 0 32 32" className="h-full w-full">
+                      <rect
+                        x="0.5"
+                        y="0.5"
+                        width="31"
+                        height="31"
+                        fill={groundHex}
+                        stroke={strokeHex}
+                        strokeOpacity="0.35"
+                        strokeWidth="1"
+                      />
+                      <rect
+                        x="5.5"
+                        y="5.5"
+                        width="21"
+                        height="21"
+                        fill={sheetHex}
+                        stroke={strokeHex}
+                        strokeOpacity="0.28"
+                        strokeWidth="0.75"
+                      />
+                      <line
+                        x1="9"
+                        y1="12"
+                        x2="23"
+                        y2="12"
+                        stroke={strokeHex}
+                        strokeOpacity="0.55"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="9"
+                        y1="16"
+                        x2="20"
+                        y2="16"
+                        stroke={strokeHex}
+                        strokeOpacity="0.4"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="9"
+                        y1="20"
+                        x2="17"
+                        y2="20"
+                        stroke={strokeHex}
+                        strokeOpacity="0.35"
+                        strokeWidth="1.2"
+                      />
+                    </svg>
                   </button>
                 );
               })}
@@ -565,34 +618,12 @@ export function EditorialHeader({
         </nav>
       </PaperDrawer>
 
-      {/* Quick Search Shell Dialog */}
-      <PaperDialog
+      {/* Live Quick Search Modal (`⌘K` / `Ctrl K` → `GET /api/search`) */}
+      <SearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        title={searchModal.dialogTitle}
-      >
-        <div className="flex flex-col gap-3">
-          <input
-            type="search"
-            autoFocus
-            placeholder={searchModal.inputPlaceholder}
-            aria-label={searchModal.dialogTitle}
-            className="min-h-[44px] w-full border-0 border-b border-[var(--border-control)] bg-transparent px-0 py-1.5 font-[family-name:var(--font-body-serif)] text-[0.95rem] text-[var(--ink-primary)] focus:border-b-2 focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-          <div className="flex items-center justify-between gap-3">
-            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-              {searchModal.keyboardHint}
-            </p>
-            <Link
-              href="/search"
-              onClick={() => setSearchOpen(false)}
-              className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] no-underline hover:underline"
-            >
-              {pages.home.viewAllWorksLink} →
-            </Link>
-          </div>
-        </div>
-      </PaperDialog>
+        shortcutLabel={searchShortcut}
+      />
     </>
   );
 }

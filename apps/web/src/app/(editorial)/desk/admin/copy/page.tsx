@@ -1,0 +1,96 @@
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import {
+  isCopyOverrideKey,
+  MAX_COPY_OVERRIDE_LENGTH,
+  siteSettingSchemas,
+  type CopyOverridesMap,
+} from "@powlshaw/contracts";
+import { requireDeskActor } from "@/app/(editorial)/desk/_data";
+import { AdminCopyClient } from "@/components/desk/AdminCopyClient";
+import { P3_UI_COPY, PROLOGUE_CURATED_EPIGRAPH_POOL } from "@/config/site-copy";
+import { STATIC_PROLOGUE_AUDIO_PATH } from "@/lib/ui/prologue-audio-manifest.generated";
+import { getDatabase } from "@/server/db";
+
+export const instant = false;
+
+export const metadata: Metadata = {
+  title: P3_UI_COPY.adminP3.copyPageTitle,
+  robots: { index: false, follow: false },
+};
+
+function parseJsonSafe(raw: unknown): unknown {
+  if (typeof raw !== "string") return null;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCopyOverrides(raw: unknown): CopyOverridesMap {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isCopyOverrideKey(key)) continue;
+    if (
+      typeof value !== "string" ||
+      value.length === 0 ||
+      value.length > MAX_COPY_OVERRIDE_LENGTH
+    ) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean as CopyOverridesMap;
+}
+
+export default async function DeskAdminCopyPage() {
+  const actor = await requireDeskActor("/desk/admin/copy");
+  if (actor.role !== "admin" && actor.role !== "curator") {
+    redirect("/home");
+  }
+
+  const handle = await getDatabase();
+  const res = await handle.client.execute({
+    sql: `SELECT key, value_json
+            FROM site_settings
+           WHERE key IN ('site.copy_overrides', 'prologue.epigraph_pool', 'prologue.audio_asset_key')`,
+    args: [],
+  });
+
+  const byKey = new Map<string, unknown>();
+  for (const row of res.rows) {
+    const key = row["key"];
+    if (typeof key === "string") {
+      byKey.set(key, parseJsonSafe(row["value_json"]));
+    }
+  }
+
+  const initialOverrides = sanitizeCopyOverrides(byKey.get("site.copy_overrides"));
+
+  const parsedPool = siteSettingSchemas["prologue.epigraph_pool"].safeParse(
+    byKey.get("prologue.epigraph_pool"),
+  );
+  const initialEpigraphs =
+    parsedPool.success && parsedPool.data.length > 0
+      ? parsedPool.data
+      : [...PROLOGUE_CURATED_EPIGRAPH_POOL];
+
+  const parsedAudio = siteSettingSchemas["prologue.audio_asset_key"].safeParse(
+    byKey.get("prologue.audio_asset_key"),
+  );
+  const initialAudioAssetKey = parsedAudio.success ? parsedAudio.data : null;
+
+  return (
+    <AdminCopyClient
+      actor={{ username: actor.username, role: actor.role }}
+      initialOverrides={initialOverrides}
+      initialEpigraphs={initialEpigraphs}
+      initialAudioAssetKey={initialAudioAssetKey}
+      builtInAudioPath={STATIC_PROLOGUE_AUDIO_PATH}
+    />
+  );
+}

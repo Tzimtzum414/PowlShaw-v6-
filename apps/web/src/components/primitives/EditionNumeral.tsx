@@ -20,9 +20,9 @@ export function EditionNumeral({
 }: Readonly<EditionNumeralProps>) {
   const sizeClass =
     variant === "hero"
-      ? "text-[clamp(5.5rem,14vw,11rem)] leading-[0.88]"
+      ? "text-[clamp(4.75rem,11.5vw,9rem)] leading-[0.88]"
       : variant === "edition"
-        ? "text-[clamp(4.5rem,9vw,6.5rem)] leading-[0.92]"
+        ? "text-[clamp(4.25rem,8.5vw,6.25rem)] leading-[0.92]"
         : "text-[2.44rem] leading-none";
 
   const toneClass =
@@ -35,7 +35,7 @@ export function EditionNumeral({
   return (
     <span
       lang="en"
-      className={`inline-block select-none font-[family-name:var(--font-edition-numeral)] font-light tracking-[-0.015em] tabular-nums ${sizeClass} ${toneClass} ${className}`.trim()}
+      className={`inline-block select-none font-[family-name:var(--font-edition-numeral)] font-normal tracking-[-0.02em] tabular-nums ${sizeClass} ${toneClass} ${className}`.trim()}
       style={{ fontOpticalSizing: "auto" }}
     >
       {children}

@@ -45,10 +45,10 @@
     "PS-CJK-Punct-Body", "Newsreader", "Newsreader Fallback", "Noto Serif SC",
     "Source Han Serif SC", "Source Han Serif SC Fallback", Georgia, serif;
   --font-marginalia:
-    "PS-CJK-Punct-Kai", "Newsreader Italic", "LXGW WenKai Screen", "LXGW WenKai Screen Fallback",
-    "Kaiti SC", "KaiTi", serif;
+    "PS-CJK-Punct-Fangsong", "Newsreader Italic", "Zhuque Fangsong", "Zhuque Fangsong Fallback",
+    "STFangsong", "FangSong", "Noto Serif SC", serif;
   --font-en: "Newsreader", "Newsreader Fallback", Georgia, "Times New Roman", serif;
-  --font-edition-numeral: var(--font-en);
+  --font-edition-numeral: Georgia, "Newsreader", "Newsreader Fallback", "Times New Roman", serif;
   --font-mono:
     "JetBrains Mono", "JetBrains Mono Fallback", "Source Code Pro", ui-monospace, monospace;
   --font-ui:
@@ -403,7 +403,7 @@
     "Newsreader", "Newsreader Fallback", "GenRyuMin", "Noto Serif SC", "Source Han Serif SC", serif;
   --font-body-serif:
     "Newsreader", "Newsreader Fallback", "Noto Serif SC", "Source Han Serif SC", serif;
-  --font-marginalia: "Newsreader Italic", "LXGW WenKai Screen", serif;
+  --font-marginalia: "Newsreader Italic", "Zhuque Fangsong", "STFangsong", "FangSong", serif;
 }
 
 /* Special Event Accent Scoping */

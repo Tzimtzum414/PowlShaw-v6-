@@ -449,7 +449,8 @@ export async function verifyTokensContrast() {
         );
       }
 
-      // D75: `#9E3E37` strictly decorative hairline only (`tokens.css` `--accent-hair` or `zone-tokens.ts` `nightDecorativeHairline`)
+      // D75: `#9E3E37` strictly decorative hairline only (`tokens.css` `--accent-hair` or `zone-tokens.ts` `nightDecorativeHairline`),
+      // plus server-side day-ground static OG PNG seal rendering (`src/server/seo/og*.ts`, 6.37:1 AAA on `#F9F8F5`).
       if (/#9e3e37\b/i.test(line)) {
         const allowedTokensDecl =
           rel === "src/styles/tokens.css" && /^\s*--accent-hair:\s*#9e3e37\s*;/i.test(line);
@@ -457,7 +458,9 @@ export async function verifyTokensContrast() {
           rel === "src/config/zone-tokens.ts" &&
           (/^\s*nightDecorativeHairline:\s*["']#9E3E37["'],?\s*$/.test(line) ||
             /^\s*const\s+NIGHT_DECORATIVE_KILN_HEX\s*=\s*["']#9E3E37["'];?\s*$/.test(line));
-        if (!allowedTokensDecl && !allowedZoneDecl) {
+        const allowedStaticDayOgRenderer =
+          rel === "src/server/seo/og.ts" || rel === "src/server/seo/og-render.ts";
+        if (!allowedTokensDecl && !allowedZoneDecl && !allowedStaticDayOgRenderer) {
           issues.push(
             `[scan:kiln-9e3e37] ${loc} references decorative-only #9E3E37 outside tokens.css --accent-hair / zone-tokens.ts (D75)`,
           );

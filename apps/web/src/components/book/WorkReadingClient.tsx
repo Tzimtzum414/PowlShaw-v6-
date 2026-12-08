@@ -11,9 +11,11 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import Link from "next/link";
@@ -40,7 +42,7 @@ import { WorkCommentsSection } from "./WorkCommentsSection";
 const FONT_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["bodyFont"], string>> = {
   genryumin: '"GenRyuMin", "Noto Serif SC", serif',
   source_han_serif: '"Noto Serif SC", "Source Han Serif SC", serif',
-  lxgw_wenkai: '"LXGW WenKai Screen", serif',
+  lxgw_wenkai: '"Zhuque Fangsong", "STFangsong", "FangSong", serif',
   newsreader: '"Newsreader", Georgia, serif',
   jetbrains_mono: '"JetBrains Mono", ui-monospace, monospace',
 };
@@ -87,6 +89,7 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
   const [skinSourceOpen, setSkinSourceOpen] = useState<boolean>(false);
   const [copiedCss, setCopiedCss] = useState<boolean>(false);
   const [bgmExpanded, setBgmExpanded] = useState<boolean>(false);
+  const proseRef = useRef<HTMLDivElement | null>(null);
 
   // On-demand private viewer state: strictly ZERO requests when `ps_logged_in=1` is absent
   useEffect(() => {
@@ -126,9 +129,34 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
 
   const effectivePreset = effectiveStandardPaper ? "classic_book" : view.work.layoutPreset;
   const shouldInjectWorkskinCss = !effectiveStandardPaper && view.compiledScopedCss.length > 0;
+  // Sol P0 #6: wrap author workskin CSS in lower-priority `@layer workskin` so unlayered system
+  // components (`.ps-block-heimu`, `.ps-system-ui`, reading chrome) always win the cascade.
+  const layeredWorkskinCss = useMemo(
+    () => (shouldInjectWorkskinCss ? `@layer workskin {\n${view.compiledScopedCss}\n}` : ""),
+    [shouldInjectWorkskinCss, view.compiledScopedCss],
+  );
   const showColorPolicyNotice =
     !effectiveStandardPaper &&
     (view.colorSchemePolicy === "light_only" || view.colorSchemePolicy === "custom_only");
+
+  // Sol P0 #6: ensure every `.ps-block-heimu` spoiler inside prose is keyboard focusable & ARIA-exposed
+  useEffect(() => {
+    const container = proseRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>(".ps-block-heimu");
+    nodes.forEach((node) => {
+      if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+      if (!node.hasAttribute("role")) node.setAttribute("role", "button");
+      const revealed = node.getAttribute("data-revealed") === "true";
+      node.setAttribute("aria-pressed", revealed ? "true" : "false");
+    });
+  }, [view.reading.contentHtml]);
+
+  const toggleHeimuElement = (heimu: HTMLElement) => {
+    const next = heimu.getAttribute("data-revealed") !== "true";
+    heimu.setAttribute("data-revealed", next ? "true" : "false");
+    heimu.setAttribute("aria-pressed", next ? "true" : "false");
+  };
 
   const canvasStyle = useMemo(() => {
     if (effectiveStandardPaper) {
@@ -145,8 +173,17 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
     const target = event.target as HTMLElement | null;
     const heimu = target?.closest<HTMLElement>(".ps-block-heimu");
     if (heimu) {
-      const revealed = heimu.getAttribute("data-revealed") === "true";
-      heimu.setAttribute("data-revealed", revealed ? "false" : "true");
+      toggleHeimuElement(heimu);
+    }
+  };
+
+  const handleProseKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target as HTMLElement | null;
+    const heimu = target?.closest<HTMLElement>(".ps-block-heimu");
+    if (heimu) {
+      event.preventDefault();
+      toggleHeimuElement(heimu);
     }
   };
 
@@ -189,8 +226,8 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
 
   return (
     <div className="flex flex-col">
-      {/* Inject server-validated scoped CSS ONLY when Standard Paper escape valve is OFF */}
-      {shouldInjectWorkskinCss ? <style>{view.compiledScopedCss}</style> : null}
+      {/* Inject server-validated scoped CSS inside lower-priority `@layer workskin` ONLY when Standard Paper is OFF */}
+      {layeredWorkskinCss ? <style>{layeredWorkskinCss}</style> : null}
 
       {/* Color Scheme Policy Notice (`light_only` / `custom_only`) + Dual-Layer Standard Paper Controls */}
       {showColorPolicyNotice || effectiveStandardPaper ? (
@@ -294,7 +331,9 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
           {/* Primary Sanitized Work Prose Body */}
           {view.reading.contentHtml.trim().length > 0 ? (
             <div
+              ref={proseRef}
               onClick={handleProseClick}
+              onKeyDown={handleProseKeyDown}
               data-paragraph-mode={view.typography.indentMode}
               className="ps-prose ps-work-body"
               dangerouslySetInnerHTML={{ __html: view.reading.contentHtml }}

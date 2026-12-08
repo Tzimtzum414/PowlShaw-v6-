@@ -78,7 +78,7 @@ import {
 const FONT_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["bodyFont"], string>> = {
   genryumin: '"GenRyuMin", "Noto Serif SC", serif',
   source_han_serif: '"Noto Serif SC", "Source Han Serif SC", serif',
-  lxgw_wenkai: '"LXGW WenKai Screen", serif',
+  lxgw_wenkai: '"Zhuque Fangsong", "STFangsong", "FangSong", serif',
   newsreader: '"Newsreader", Georgia, serif',
   jetbrains_mono: '"JetBrains Mono", ui-monospace, monospace',
 };

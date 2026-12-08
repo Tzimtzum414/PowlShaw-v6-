@@ -391,29 +391,75 @@ export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
                 );
               })}
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               {V6_PAPERS.map((p) => {
                 const active = paper === p.key;
+                const groundHex = effectiveTheme === "dark" ? p.nightHex : p.dayHex;
+                const sheetHex = effectiveTheme === "dark" ? "#1E1D1B" : "#FFFFFF";
+                const strokeHex = effectiveTheme === "dark" ? "#989084" : "#716D65";
                 return (
                   <button
                     key={p.key}
                     type="button"
                     aria-pressed={active}
+                    aria-label={p.label}
+                    title={p.label}
                     onClick={() => applyPaperToDom(p.key, true)}
-                    className={`flex min-h-[44px] cursor-pointer items-center gap-2 border px-2.5 text-[12px] text-[var(--ink-primary)] transition-colors duration-[140ms] ${
+                    className={`flex h-[44px] w-full cursor-pointer items-center justify-center border p-1 transition-colors duration-[140ms] ${
                       active
                         ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
                         : "border-[var(--border-control)] bg-[var(--bg-sheet)] hover:border-[var(--ink-primary)]"
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0 border border-[var(--border-control)]"
-                      style={{
-                        backgroundColor: effectiveTheme === "dark" ? p.nightHex : p.dayHex,
-                      }}
-                    />
-                    <span>{p.label}</span>
+                    <svg aria-hidden="true" viewBox="0 0 32 32" className="h-full w-full">
+                      <rect
+                        x="0.5"
+                        y="0.5"
+                        width="31"
+                        height="31"
+                        fill={groundHex}
+                        stroke={strokeHex}
+                        strokeOpacity="0.35"
+                        strokeWidth="1"
+                      />
+                      <rect
+                        x="5.5"
+                        y="5.5"
+                        width="21"
+                        height="21"
+                        fill={sheetHex}
+                        stroke={strokeHex}
+                        strokeOpacity="0.28"
+                        strokeWidth="0.75"
+                      />
+                      <line
+                        x1="9"
+                        y1="12"
+                        x2="23"
+                        y2="12"
+                        stroke={strokeHex}
+                        strokeOpacity="0.55"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="9"
+                        y1="16"
+                        x2="20"
+                        y2="16"
+                        stroke={strokeHex}
+                        strokeOpacity="0.4"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="9"
+                        y1="20"
+                        x2="17"
+                        y2="20"
+                        stroke={strokeHex}
+                        strokeOpacity="0.35"
+                        strokeWidth="1.2"
+                      />
+                    </svg>
                   </button>
                 );
               })}

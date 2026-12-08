@@ -53,7 +53,7 @@ function fontSizeForScale(scale: EmptyRoomExportBlock["scale"]): number {
 
 function fontFamilyForScale(scale: EmptyRoomExportBlock["scale"]): string {
   if (scale === "note") {
-    return '"LXGW WenKai Screen", "Kaiti SC", serif';
+    return '"Zhuque Fangsong", "STFangsong", "FangSong", serif';
   }
   return '"Noto Serif SC", "Source Han Serif SC", "Newsreader", Georgia, serif';
 }

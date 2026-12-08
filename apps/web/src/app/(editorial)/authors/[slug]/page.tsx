@@ -21,7 +21,35 @@ async function getCachedAuthorProfile(slug: string): Promise<AuthorProfileViewDt
     // Malformed slugs fail closed below
   }
   const handle = await getDatabase();
-  return loadAuthorProfile(handle.client, slug);
+  const profile = await loadAuthorProfile(handle.client, slug);
+  if (profile) {
+    // Sol Tickets #10/#11/#12: bind cached author profile to displayed `work:<slug>` tags
+    // (capped well within Next.js 16's 128-tag-per-call limit) so D22 takedown / visibility
+    // narrowing invalidates referencing author pages without unbounded pending-tag fanout.
+    const referencedWorkSlugs = new Set<string>();
+    for (const work of profile.works) {
+      if (work.slug) referencedWorkSlugs.add(work.slug);
+    }
+    for (const review of profile.reviews) {
+      if (review.workSlug) referencedWorkSlugs.add(review.workSlug);
+    }
+    for (const mark of profile.readingMarks) {
+      if (mark.targetType === "work" && mark.slug) referencedWorkSlugs.add(mark.slug);
+    }
+    const workTags: string[] = [];
+    for (const workSlug of referencedWorkSlugs) {
+      if (workTags.length >= 120) break;
+      try {
+        workTags.push(CACHE_TAGS.work(workSlug));
+      } catch {
+        // Ignore non-standard historical slugs
+      }
+    }
+    if (workTags.length > 0) {
+      cacheTag(...workTags);
+    }
+  }
+  return profile;
 }
 
 export async function generateMetadata({

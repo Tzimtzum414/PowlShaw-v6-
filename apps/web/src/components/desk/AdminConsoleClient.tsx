@@ -16,7 +16,7 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
-import { formatSiteCopy, P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatSiteCopy, P2_UI_COPY, P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import type {
   AdminClaimRecord,
   AdminConsoleData,
@@ -515,6 +515,18 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
         </div>
 
         <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+          <Link
+            href="/desk/admin/copy"
+            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
+          >
+            {P3_UI_COPY.adminP3.navCopyConsole}
+          </Link>
+          <Link
+            href="/desk/admin/bulletins"
+            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
+          >
+            {P3_UI_COPY.adminP3.navBulletinsConsole}
+          </Link>
           <span>
             {formatSiteCopy(P2_UI_COPY.desk.welcomeTemplate, {
               username: initialData.actor.username,
