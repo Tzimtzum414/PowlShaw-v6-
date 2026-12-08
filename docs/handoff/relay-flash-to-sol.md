@@ -82,7 +82,8 @@ pnpm build
 3. **F2 语义已按 spec 收紧**：byline 需要“被本帖引用/摘句作品署名”。若 UI 提供笔名下拉，请按此口径过滤候选，避免 403 体验。若产品判断应放宽为“仅认领”，需先改 spec 再改测试，勿单边改码。
 4. **未做**（不在 P6 后端范围）：`archive` 快照导出路由、`/salon` 页面的 server actions/Route Handlers 接线、页面级 no-store 验证。合订本只提供 `SalonThreadAnthologyBundle`（`works` + `skippedSlugs`），四入口（章节页/插图/气泡/全站检索）的 UI 复用仍需 UI 棒落地。
 5. **既有 flake**：`tests/p1-v6-rework.test.ts:69` 在并行满载下偶发 5s 超时（单跑 9/9 稳定），与 P6 无关。
-6. **灾备观察**：`apps/web/src/server/backup/bundle.ts` 的 `dumpDatabase` 会遍历 `TABLE_NAMES`（含 8 张休眠表）做全库快照读取；静态审计判 PASS（非业务入口），relay 建议措辞保持“静态零入口；休眠表仅存在于 contracts 注册表与灾备全表快照”。
+6. **外部联调顺手修（非 P6，已单独提交）**：`apps/web/src/server/search/documents.ts` 的 `rebuildReviewSearchDocument` 原 `LEFT JOIN submissions` 指向 V5 表名，V6 50 表只有 `event_submissions`（`reviews.submission_id` 即引用它），真实重建会抛 `no such table: submissions`。已改为 `LEFT JOIN event_submissions` 并新增 `tests/search-review-document.test.ts`（2 例：published 生成 review 文档 + FTS、draft 删除文档），聚焦 14 例全绿。该问题由并发迁移会话发现，不属于 P6 规格范围。
+7. **灾备观察**：`apps/web/src/server/backup/bundle.ts` 的 `dumpDatabase` 会遍历 `TABLE_NAMES`（含 8 张休眠表）做全库快照读取；静态审计判 PASS（非业务入口），relay 建议措辞保持“静态零入口；休眠表仅存在于 contracts 注册表与灾备全表快照”。
 
 ---
 
