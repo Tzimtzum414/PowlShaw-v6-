@@ -40,6 +40,18 @@ function minimalDocxBody(body: string): Uint8Array {
   });
 }
 
+function minimalDocxReview(lines: readonly string[]): Uint8Array {
+  const paragraphs = lines.map((line) => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`).join("");
+  const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>${paragraphs}<w:sectPr/></w:body></w:document>`;
+  return buildZipFixture({
+    "[Content_Types].xml":
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    "word/document.xml": document,
+  });
+}
+
 function minimalDocxWithInlineImage(title: string): Uint8Array {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -966,6 +978,47 @@ describe("bundle deduplication and review identity", () => {
       ["呃", "有没有官功能？", "很有意思", "看球不懂。", "同上。"].sort(),
     );
     expect(result.manifest.unresolvedReviews).toHaveLength(0);
+  });
+
+  it("imports vote rationale DOCX as reviews instead of works", async () => {
+    await put(
+      "1.第一届破晓/春节序曲.docx",
+      minimalDocxTitled("春节序曲", "春节序曲作品正文，与投票理由汇总文档无关。".repeat(20)),
+    );
+    await put(
+      "1.第一届破晓/圣猫.docx",
+      minimalDocxTitled("圣猫", "圣猫作品正文，与投票理由汇总文档无关。".repeat(20)),
+    );
+    const reviewSourceId = "1.第一届破晓/第一届“破晓”奇幻组第四轮投票理由汇总.docx";
+    await put(
+      reviewSourceId,
+      minimalDocxReview([
+        "《春节序曲》：故事性强，设定贴近生活，叙事宏大。",
+        "《圣猫》：结构安排详略得当，历史感与画面感兼具。",
+      ]),
+    );
+
+    const result = await build("vote-rationale-review-source");
+    expect(result.manifest.works).toHaveLength(2);
+    expect(result.manifest.reviews).toHaveLength(2);
+    expect(
+      result.manifest.inventory.find((entry) => entry.sourceId === reviewSourceId)?.skipReason,
+    ).toBe("converted_source");
+    expect(
+      result.manifest.reviews?.every((review) => review.legacySourceId.startsWith(reviewSourceId)),
+    ).toBe(true);
+  });
+
+  it("classifies a vote rationale DOCX without review entries as non-work", async () => {
+    const reviewSourceId = "1.第一届破晓/第一届“破晓”奇幻组第四轮投票理由汇总.docx";
+    await put(reviewSourceId, minimalDocxReview(["仅行政说明，没有可抽取的评议正文。"]));
+
+    const result = await build("vote-rationale-non-work");
+    expect(result.manifest.works).toHaveLength(0);
+    expect(result.manifest.reviews).toHaveLength(0);
+    expect(
+      result.manifest.inventory.find((entry) => entry.sourceId === reviewSourceId)?.skipReason,
+    ).toBe("non_work");
   });
 
   it("keeps only substantive unmatched reviews with an auditable body hash", async () => {

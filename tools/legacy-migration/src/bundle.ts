@@ -63,7 +63,7 @@ import { parseWxr, type WxrWorkRef } from "./wxr.js";
 
 const GENERATED_AT_FALLBACK = "2026-12-01T00:00:00.000Z";
 const DEFAULT_OVERRIDES_PATH = fileURLToPath(new URL("../overrides.yaml", import.meta.url));
-const REVIEW_FILE_PATTERN = /评议|评审|评分|打分|评语|审稿|编辑评价/u;
+const REVIEW_FILE_PATTERN = /评议|评审|评分|打分|评语|审稿|编辑评价|投票理由/u;
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   pdf: "application/pdf",
@@ -713,7 +713,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
           entries,
         });
       }
-      markSkipped(candidate.sourceId, "converted_source");
+      markSkipped(candidate.sourceId, entries.length > 0 ? "converted_source" : "non_work");
       return false;
     }
 
