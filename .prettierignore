@@ -26,6 +26,8 @@ docs/superpowers/**
 docs/handoff/**
 .local-data/
 .local-storage/
+.shared-local-data/
+.shared-local-storage/
 .worktrees/
 .dsh-ops/
 playwright-report/

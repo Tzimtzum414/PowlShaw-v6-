@@ -8,6 +8,8 @@ export default tseslint.config(
       "**/coverage/**",
       "**/.local-data/**",
       "**/.local-storage/**",
+      "**/.shared-local-data/**",
+      "**/.shared-local-storage/**",
       "**/.worktrees/**",
       "**/.dsh-ops/**",
     ],
