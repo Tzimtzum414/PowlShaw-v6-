@@ -281,6 +281,13 @@ async function importWorks(
     );
     if (inserted) {
       await indexImportedWork(deps, work, contentHtml);
+    } else {
+      await deps.client.execute({
+        sql: `UPDATE search_documents
+                 SET visibility_scope = 'public', updated_at = ?
+               WHERE doc_type = 'work' AND entity_id = ? AND visibility_scope = 'published'`,
+        args: [deps.nowIso, work.id],
+      });
     }
   }
 }
@@ -302,7 +309,7 @@ async function indexImportedWork(
     `INSERT OR IGNORE INTO search_documents
        (doc_type, entity_id, related_work_id, visibility_scope, is_spoiler_zone,
         plain_excerpt_text, updated_at)
-     VALUES ('work', ?, NULL, 'published', 0, ?, ?)`,
+     VALUES ('work', ?, NULL, 'public', 0, ?, ?)`,
     [work.id, body.slice(0, 200), deps.nowIso],
   );
   if (!inserted) return;

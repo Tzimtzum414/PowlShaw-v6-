@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runImportWorks } from "../apps/web/scripts/import-bundle.ts";
 import { runVerifyMigration } from "../apps/web/scripts/verify-migration.ts";
+import { searchPublicGroups } from "../apps/web/src/server/queries/search.ts";
 import { LocalStorageProvider } from "../apps/web/src/server/storage/index.ts";
 import { createP2Database, P2_NOW } from "./helpers/p2-db.ts";
 import type { BundleManifest } from "../tools/legacy-migration/src/types.ts";
@@ -302,10 +303,26 @@ describe("P3 import-bundle --phase=works", () => {
     expect(salonHtml).toContain("旧站公告正文");
     expect(salonHtml).not.toContain("<script");
     const indexed = await client.execute({
-      sql: "SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'work'",
+      sql: "SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'work' AND visibility_scope = 'public'",
       args: [],
     });
     expect(Number(indexed.rows[0]?.count ?? 0)).toBe(2);
+
+    const searchResult = await searchPublicGroups(client, null, "第一篇");
+    expect(searchResult.works.map((hit) => hit.href)).toContain("/works/legacy-10-work-one");
+
+    await client.execute({
+      sql: "UPDATE search_documents SET visibility_scope = 'published' WHERE entity_id = ?",
+      args: [ID.workOne],
+    });
+    const invalidScopeVerify = await runVerifyMigration({
+      client,
+      storage: fixture.storage,
+      bundleDir: fixture.bundleDir,
+    });
+    expect(invalidScopeVerify.checks.find(({ name }) => name === "search_index_complete")?.ok).toBe(
+      false,
+    );
 
     const second = await runImportWorks({
       client,
@@ -317,6 +334,11 @@ describe("P3 import-bundle --phase=works", () => {
     expect(second.inserted["events"]).toBe(0);
     expect(second.inserted["media_assets"]).toBe(0);
     expect(second.skipped["works"]).toBe(2);
+    const repairedScope = await client.execute({
+      sql: "SELECT visibility_scope FROM search_documents WHERE entity_id = ?",
+      args: [ID.workOne],
+    });
+    expect(repairedScope.rows[0]?.visibility_scope).toBe("public");
 
     const verify = await runVerifyMigration({
       client,

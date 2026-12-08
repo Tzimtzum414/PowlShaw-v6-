@@ -426,13 +426,18 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
   const documents = await countWhere(client, "SELECT COUNT(*) AS count FROM search_documents");
   const fts = await countWhere(client, "SELECT COUNT(*) AS count FROM search_documents_fts");
   const works = await countWhere(client, "SELECT COUNT(*) AS count FROM works");
-  const ok = documents >= works && fts >= works && works >= manifest.works.length;
+  const invalidScope = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'work' AND visibility_scope = 'published'",
+  );
+  const ok =
+    documents >= works && fts >= works && works >= manifest.works.length && invalidScope === 0;
   return {
     name: "search_index_complete",
     ok,
     detail: ok
       ? `${documents} documents / ${fts} fts rows for ${works} works`
-      : `documents=${documents} fts=${fts} works=${works} expected>=${manifest.works.length}`,
+      : `documents=${documents} fts=${fts} works=${works} expected>=${manifest.works.length} invalid_scope=${invalidScope}`,
   };
 }
 
