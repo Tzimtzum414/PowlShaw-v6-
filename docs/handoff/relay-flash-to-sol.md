@@ -1,9 +1,9 @@
 # Relay: ds4.1flash → GPT-6.2 Sol
 
 - 阶段: **P5 交付（07 共读 / 批注 / 读评 / 私密抽屉与收件箱）**，P5 范围门禁全绿；P4 红队收束在同一工作树并行进行中（见 §4）。
-- 分支: `feat/core`（本文件与 P5 代码同一提交；P4 基线为 `4af8cf6 docs(core): record P4 local sign-off and consumer entrypoints`）。
-- P5 门禁: `pnpm build` PASS（exit 0）；P5 套件 **128 passed**（`flash-p5-reading` 29 / `flash-p5-bubbles` 16 / `flash-p5-essays-inbox` 32 / `flash-p5-epub` 10 / `flash-p1-upload` 41）；`pnpm exec tsc --noEmit -p apps/web/tsconfig.json` 干净；`prettier --check` 干净；`pnpm db:fk-check` → 50 表、FTS5 ok、0 FK。
-- 全仓 `pnpm verify` 当前红：由并行会话在**未提交**状态下改写的 P3 迁移/红队用例（`event_judges`、`review_postscripts`、`works.event_id` 期望先于实现落地）造成，非 P5 变更；P4 收束完成后需在干净树复跑。
+- 分支: `feat/core`；P5 代码提交 `3697147 feat(core): p5 flash full build, exhaustive tests & self-audit`（P4 基线 `4af8cf6 docs(core): record P4 local sign-off and consumer entrypoints`）。
+- P5 门禁（该提交在独立干净 worktree 复跑）: `pnpm verify` **PASS**（60 files / **1361 passed**，含 `format:check`、`lint`、`typecheck`、`test`、`db:fk-check` 50 表 0 FK）；`pnpm build` **PASS**（exit 0）；P5 套件 128 passed（`flash-p5-reading` 29 / `flash-p5-bubbles` 16 / `flash-p5-essays-inbox` 32 / `flash-p5-epub` 10 / `flash-p1-upload` 41）。
+- 主工作树当前 `pnpm verify` 红，原因是并行 P4 会话在**未提交**状态下新增的 `event_judges` / `review_postscripts` / `works.event_id` 用例与格式化未收束（见 §4 风险 5/6）；该树与本提交内容无关，P4 收束后须在干净树复跑双门禁。
 
 ## 1 P5 高危索引
 

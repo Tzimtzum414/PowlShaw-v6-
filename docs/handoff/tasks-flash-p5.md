@@ -65,5 +65,7 @@
 ## 7. 交付记录（ds4.1flash）
 
 - 实现范围：`server/reading/**`、`server/notifications/{inbox,rss}.ts`、`api/reading/**`、`api/private/{drawer,inbox,read,rss-token,summary}`、`api/inbox/rss/[token]`、`lib/server/epub-splitter.ts` 流式化、`uploads/{authorize,pipeline}.ts` taken_down/版权门闩。
+- 提交：`3697147 feat(core): p5 flash full build, exhaustive tests & self-audit`。
 - 测试：`tests/flash-p5-{reading,bubbles,essays-inbox,epub}.test.ts` 加 `flash-p1-upload` 流式用例，共 128 passed。
+- 门禁：提交在独立干净 worktree 复跑 `pnpm verify` PASS（60 files / 1361 passed，50 表 0 FK）与 `pnpm build` PASS。
 - 偏差与红队靶点：见 `docs/handoff/relay-flash-to-sol.md` §3/§6（`emit.ts` 受冻结通知枚举阻塞、`personal.ts` 由 P3 author-profile 承担）。
