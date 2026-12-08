@@ -26,7 +26,7 @@
 | `apps/web/src/server/salon/anthology.ts` | 合订本触发：`SALON_ANTHOLOGY_MIN_WORKS = 3`；复用 `loadAnthologyBundle`；draft/members_only/taken_down 落 `skippedSlugs`；去重保序；读路径复用 30 上限 |
 | `apps/web/src/server/salon/notify.ts` | 回复通知写入（摘录上限 100），通知类型/去重受 `packages/contracts` 白名单约束 |
 | `apps/web/src/server/salon/index.ts` | **页面唯一消费入口**：references / microcards / quotes / notify / write / 读模型 / anthology / lab 桶导出 |
-| `apps/web/src/server/queries/salon.ts` | `loadSalonPortalView`（5+7 门廊）、`loadSalonNotesView`（`YYYY-MM` 月度刻度聚合 + 分页 + 成员口径）、`loadSalonThreadsView`（`single/anthology/free/all` × `latest/active` 智能筛选排序）、`loadSalonThreadDetailView`（楼层锚号 / 首层引用 `#01` / 只看楼主）；`'use cache'` 外壳 `getSalon*View` + `cacheTag`；viewer 私有分支走 `withPrivateNoStore`；非法 `?month=` 归一化为 `null` 后才进缓存键 |
+| `apps/web/src/server/queries/salon.ts` | `loadSalonPortalView`（5+7 门廊）、`loadSalonNotesView`（`YYYY-MM` 月度刻度聚合 + 分页 + 成员口径）、`loadSalonThreadsView`（`single/anthology/free/all` × `latest/active` 智能筛选排序）、`loadSalonThreadDetailView`（楼层锚号 / 首层引用 `#01` / 只看楼主）；`'use cache'` 外壳 `getSalon*View` + `cacheTag`；viewer 私有分支直读 DB（页面侧以 `cookies()` / `connection()` 动态化，`withPrivateNoStore` 仅用于 Route Handler）；非法 `?month=` 归一化为 `null` 后才进缓存键 |
 | `apps/web/src/server/queries/lab.ts` | `/lab` 纯静态总厅：只读 `SITE_COPY.pages.lab` + `LAB_CATALOG_IDS`/`LAB_CATALOG_STATUS`，**零 DB**；`getLabHallViewCached` 用 `'use cache'` + `cacheTag('lab')` |
 | `apps/web/src/server/auth/rate-limit.ts` | `ACTION_POLICIES` 新增 `salon_post`(10/10m)、`salon_post_update`(30/10m)、`salon_reply`(30/10m)、`salon_delete`(20/10m)（注：spec 写的 `lib/rate-limit.ts` 已迁移到 `server/auth/rate-limit.ts`） |
 | `tests/flash-p6-*.test.ts` ×17 | 见 §3 |
@@ -86,7 +86,7 @@ pnpm build
 | `/salon` | `getSalonPortalView(viewer)`：`viewer === null` 走 `'use cache'`（`cacheTag('salon','salon:notes','salon:threads')`）；已登录 viewer 直读 DB | 页面先经 `cookies()` / `getSessionActor()` 解出 viewer，天然动态；guest 分支保留缓存 | 5 条 notes + 7 条 threads 门廊、月度刻度入口、筛选/排序、朱砂微匣、合订本按钮 |
 | `/salon/notes` | `getSalonNotesView(month)`：`month` 仅接受 `YYYY-MM`，非法值归 `null` 后进缓存键 | `'use cache'`；`searchParams.month` 使页面动态 | 月度刻度、按日/月分组、`#note-<id>` 锚号 |
 | `/salon/threads` | `getSalonThreadsView(smartFilter, sort)`：`all / single_work / anthology / free` × `activity / created` | `'use cache'`；`searchParams` 使页面动态 | 智能筛选条、置顶/活跃排序、1 篇 vs ≥3 篇徽标 |
-| `/salon/threads/[id]` | `loadSalonThreadDetailView(handle.client, id, viewer, { cursor, limit }, now)`（viewer 决定未揭面/共读可见性） | 不进 `'use cache'`；页面按 viewer 直读 | 楼层 `#post-<id>` 锚号、引用微匣、合订本按钮、回复/编辑/删除入口 |
+| `/salon/threads/[id]` | `loadSalonThreadDetailView(handle.client, viewer, threadId, { onlyOp })`（viewer 决定未揭面/共读可见性；回复分页由 `DETAIL_REPLY_LIMIT` 内部收束） | 不进 `'use cache'`；页面按 viewer 直读 | 楼层 `#post-<id>` 锚号、引用微匣、合订本按钮、回复/编辑/删除入口 |
 | `/lab` | `getLabHallViewCached()`：只读 `SITE_COPY.pages.lab` + `LAB_CATALOG_IDS/STATUS`，零 DB | `'use cache'` + `cacheTag('lab')`，**不要**加 no-store | 7 项不可点击编目（BP 对决 `待上线` / `pawlkmon go` `策划中`） |
 
    补充口径：
