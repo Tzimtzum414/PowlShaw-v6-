@@ -498,6 +498,58 @@ describe("xlsx multi-sheet review detection", () => {
     expect(["data", "rule_sheet"]).toContain(sheet.kind);
     expect(sheet.reviewEntries).toHaveLength(0);
   });
+
+  it("keeps side-by-side track blocks aligned to their own work columns", async () => {
+    const buffer = await buildMultiSheetFixture({
+      Sheet1: [
+        ["初赛说明", "", "", "", "奇幻说明", "", "", ""],
+        [
+          "作品/科幻组",
+          "观众/热度",
+          "评委观点1",
+          "评委观点2",
+          "作品/奇幻组",
+          "观众/热度",
+          "评委观点1",
+          "评委观点2",
+        ],
+        [
+          "《科幻甲》",
+          "2",
+          "科幻甲的第一条真实评议正文。",
+          "科幻甲的第二条真实评议正文。",
+          "《奇幻乙》",
+          "3",
+          "奇幻乙的第一条真实评议正文。",
+          "奇幻乙的第二条真实评议正文。",
+        ],
+      ],
+    });
+
+    const sheet = await convertFixture(buffer, "预赛评议表.xlsx");
+
+    expect(
+      sheet.reviewEntries.map((entry) => [entry.workTitle, entry.reviewerLabel, entry.text]),
+    ).toEqual([
+      ["科幻甲", "评委观点1", "科幻甲的第一条真实评议正文。"],
+      ["科幻甲", "评委观点2", "科幻甲的第二条真实评议正文。"],
+      ["奇幻乙", "评委观点1", "奇幻乙的第一条真实评议正文。"],
+      ["奇幻乙", "评委观点2", "奇幻乙的第二条真实评议正文。"],
+    ]);
+  });
+
+  it("preserves short reviews while filtering bracket and vote noise", async () => {
+    const buffer = await buildMultiSheetFixture({
+      Sheet1: [
+        ["作品", "评议人1", "评议人2", "评议人3", "评议人4", "评议人5"],
+        ["《甲》", "呃", "B1 B2 晋级", "胜者组三进二，总票数 3，弃权 1", "很有意思", "同上。"],
+      ],
+    });
+
+    const sheet = await convertFixture(buffer, "评议表.xlsx");
+
+    expect(sheet.reviewEntries.map((entry) => entry.text)).toEqual(["呃", "很有意思", "同上。"]);
+  });
 });
 
 const legacySourceRoot = process.env.LEGACY_SOURCE_ROOT ?? "";

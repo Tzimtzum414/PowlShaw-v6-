@@ -94,11 +94,14 @@ describe("bundle assembly", () => {
   let root = "";
   let outDir = "";
   let clockPath = "";
+  let overridesPath = "";
 
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "flash-p3-bundle-src-"));
     outDir = await mkdtemp(join(tmpdir(), "flash-p3-bundle-out-"));
     clockPath = join(outDir, "clock.json");
+    overridesPath = join(outDir, "empty-overrides.json");
+    await writeFile(overridesPath, JSON.stringify({ version: 1, works: {}, root: {} }), "utf8");
     const files: ReadonlyArray<readonly [string, Uint8Array | string]> = [
       ["1.第一届破晓/张三-《北方》.docx", minimalDocx("北方")],
       ["1.第一届破晓/图片.png", PNG_BYTES],
@@ -120,7 +123,13 @@ describe("bundle assembly", () => {
 
   it("writes manifest.html/media and reconciles skipped sheets", async () => {
     const scanned = await scanSource({ root });
-    const result = await buildBundle({ root, outDir, inventory: scanned.entries, clockPath, overridesPath });
+    const result = await buildBundle({
+      root,
+      outDir,
+      inventory: scanned.entries,
+      clockPath,
+      overridesPath,
+    });
     const manifest = result.manifest;
 
     expect(manifest.version).toBe(1);
@@ -274,14 +283,14 @@ describe("bundle deduplication and review identity", () => {
     else await writeFile(absolute, content);
   }
 
-  async function build(name: string, reverse = false) {
+  async function build(name: string, reverse = false, realOverrides = false) {
     const scanned = await scanSource({ root });
     return buildBundle({
       root,
       outDir: join(outDir, name),
       inventory: reverse ? [...scanned.entries].reverse() : scanned.entries,
       clockPath: join(outDir, `${name}-clock.json`),
-      overridesPath,
+      ...(realOverrides ? {} : { overridesPath }),
       write: false,
     });
   }
@@ -361,7 +370,7 @@ describe("bundle deduplication and review identity", () => {
       minimalDocxTitled("时停魔法", "干净完整的预赛正文。".repeat(30)),
     );
 
-    const result = await build("canonical-source-override");
+    const result = await build("canonical-source-override", false, true);
     expect(result.manifest.works).toHaveLength(1);
     expect(result.manifest.works[0]?.legacySourceId).toBe("3.第三届破晓/奇幻组预赛/时停魔法.docx");
     expect(result.manifest.works[0]?.title).toBe("时停魔法");
@@ -390,7 +399,7 @@ describe("bundle deduplication and review identity", () => {
       minimalDocxTitled("海米妮的生日礼物", "干净短篇正文".repeat(30) + "写作指令"),
     );
 
-    const result = await build("suffixed-canonical-sources");
+    const result = await build("suffixed-canonical-sources", false, true);
     expect(result.manifest.works.map((work) => work.title).sort()).toEqual([
       "墙外人",
       "海米妮的生日礼物",
@@ -416,7 +425,7 @@ describe("bundle deduplication and review identity", () => {
       minimalDocxTitled("命のシェイプ", "同一份正文".repeat(30)),
     );
 
-    const result = await build("japanese-title-canonical");
+    const result = await build("japanese-title-canonical", false, true);
     expect(result.manifest.works).toHaveLength(1);
     expect(result.manifest.works[0]?.title).toBe("いのちのシェイプ (生命的形状）");
     expect(result.manifest.works[0]?.legacySourceId).toContain("いのちのシェイプ");
@@ -469,7 +478,7 @@ describe("bundle deduplication and review identity", () => {
     );
   });
 
-  it("uses global unique title fallback and keeps identical reviews for different works", async () => {
+  it("does not bind a cross-edition unique title and keeps identical reviews for different works", async () => {
     await put("2.第二届破晓/全局回退.docx", minimalDocx("全局回退"));
     await put("4.第四届破晓/甲.docx", minimalDocxTitled("甲", "甲正文".repeat(20)));
     await put("4.第四届破晓/乙.docx", minimalDocxTitled("乙", "乙正文".repeat(20)));
@@ -477,7 +486,7 @@ describe("bundle deduplication and review identity", () => {
     const review = await buildXlsxFixture(
       [
         ["作品", "评议人1"],
-        ["《全局回退》", "这是一条跨届回退评议，用于验证全局唯一标题映射。"],
+        ["《全局回退》", "这是一条跨届同名评议，必须保持未匹配而不能静默绑定异场作品。"],
         ["《甲》", sameBody],
         ["《乙》", sameBody],
       ],
@@ -486,13 +495,21 @@ describe("bundle deduplication and review identity", () => {
     await put("4.第四届破晓/评议.xlsx", review);
 
     const result = await build("review-mapping");
-    const fallback = result.manifest.reviews?.find((item) =>
-      item.bodyMarkdown.includes("跨届回退"),
+    const crossEditionReview = result.manifest.reviews?.find((item) =>
+      item.bodyMarkdown.includes("跨届同名"),
     );
-    const target = result.manifest.works.find((work) => work.title === "全局回退");
-    expect(fallback?.eventId).toBe(target?.eventId);
-    expect(fallback?.submissionId).toBe(
-      result.manifest.submissions.find((item) => item.workId === target?.id)?.id,
+    expect(crossEditionReview?.submissionId).toBeNull();
+    expect(crossEditionReview?.eventId).not.toBe(
+      result.manifest.works.find((work) => work.title === "全局回退")?.eventId,
+    );
+    expect(result.manifest.unresolvedReviews).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          workTitle: "全局回退",
+          reason: "unmatched_title",
+          candidateCount: 1,
+        }),
+      ]),
     );
     expect(result.manifest.reviews?.filter((item) => item.bodyMarkdown === sameBody)).toHaveLength(
       2,
@@ -770,6 +787,66 @@ describe("bundle deduplication and review identity", () => {
         contentText: expect.stringContaining("原作者对改编作品的明确回复"),
       }),
     );
+  });
+
+  it("keeps an explicit author reply as a free-signature review when no primary review exists", async () => {
+    await put(
+      "7.第七届破晓/2024冬活改写后稿/改编甲.docx",
+      minimalDocxTitled(
+        "改编甲",
+        "这是改编作品的独立正文内容，用于验证无主评时的作者回复回退。".repeat(10),
+      ),
+    );
+    await put(
+      "7.第七届破晓/2024冬活改写后稿/2024写作组冬日活动表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["编号", "改写后文章", "原文章", "原作者回复"],
+          [
+            "1",
+            "《改编甲》",
+            "《原作甲》",
+            "这是原作者对改编作品的明确回复正文，但没有可锚定的主评。",
+          ],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("author-reply-without-primary");
+    expect(result.manifest.reviews).toHaveLength(1);
+    expect(result.manifest.reviews?.[0]).toEqual(
+      expect.objectContaining({
+        judgeId: null,
+        judgeDisplayName: "原作者回复",
+        submissionId: expect.not.stringMatching(/^$/u),
+      }),
+    );
+    expect(result.manifest.reviewPostscripts).toHaveLength(0);
+    expect(result.manifest.unresolvedReviews).toHaveLength(0);
+  });
+
+  it("preserves short reviews instead of dropping them by length", async () => {
+    await put(
+      "4.第四届破晓/短评作品.docx",
+      minimalDocxTitled("短评议", "这是短评议作品的独立正文内容。".repeat(20)),
+    );
+    await put(
+      "4.第四届破晓/短评议表.xlsx",
+      await buildXlsxFixture(
+        [
+          ["作品", "评议人1", "评议人2", "评议人3", "评议人4", "评议人5"],
+          ["《短评议》", "呃", "有没有官功能？", "很有意思", "看球不懂。", "同上。"],
+        ],
+        "评议",
+      ),
+    );
+
+    const result = await build("short-reviews");
+    expect(result.manifest.reviews?.map((review) => review.bodyMarkdown).sort()).toEqual(
+      ["呃", "有没有官功能？", "很有意思", "看球不懂。", "同上。"].sort(),
+    );
+    expect(result.manifest.unresolvedReviews).toHaveLength(0);
   });
 
   it("keeps only substantive unmatched reviews with an auditable body hash", async () => {

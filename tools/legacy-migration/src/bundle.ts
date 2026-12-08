@@ -1277,13 +1277,19 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   };
   const isSubstantiveReviewText = (text: string): boolean => {
     const trimmed = text.trim();
-    if (trimmed.length < 8) return false;
+    if (trimmed.length === 0) return false;
     if (
       /^(?:作品|题目|篇名)[\/／\s]*(?:评委|评议人|评论人)/u.test(trimmed) ||
       /^(?:说明|规则|备注|评分|投票|晋级|组别|分组|作品|题目|篇名|评委|评议人|评论人|编号|序号|名单|结果|总分|票数|名次|奖项|一等奖|二等奖|三等奖|优秀奖|原作|原稿|改写稿|改编作)(?:[:：]|$)/u.test(
         trimmed,
       ) ||
-      /^(?:\d+(?:\.\d+)?分?|通过|不通过|晋级|淘汰|弃权|[★☆]+)$/u.test(trimmed)
+      /^(?:\d+(?:\.\d+)?分?|通过|不通过|晋级|淘汰|弃权|[★☆]+)$/u.test(trimmed) ||
+      /^(?:[A-Z]\d+(?:\s+[A-Z]\d+)*\s*)?晋级/u.test(trimmed) ||
+      /^(?:胜者组|败者组|四强|半决赛|决赛|三进二|二进一).*(?:总票数|弃权|晋级)/u.test(trimmed) ||
+      /^(?:总票数|票数|弃权|晋级|淘汰)(?:[:：]|$)/u.test(trimmed) ||
+      /^(?:大众评审得分|评审得分|总分|评分规则|选择规则|系数评定|说明|备注)(?:[:：]|$)/u.test(
+        trimmed,
+      )
     ) {
       return false;
     }
@@ -1342,9 +1348,6 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       });
       return byHint.length === 1 ? (byHint[0] ?? null) : null;
     }
-    const globalExact = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? []));
-    if (globalExact.length === 1) return globalExact[0] ?? null;
-    if (globalExact.length > 1) return null;
     if (keys.some((key) => key.length < 4)) return null;
     let candidates = works.filter((work) => work.eventId === eventId);
     if (trackHint !== undefined && trackHint !== null) {
@@ -1381,10 +1384,6 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       }
     }
     return best.length === 1 ? (best[0] ?? null) : null;
-  };
-  const findUniqueWorkByTitle = (title: string): BundleWork | null => {
-    const matches = uniqueWorks(reviewTitleKeys(title).map((key) => worksByTitle.get(key) ?? []));
-    return matches.length === 1 ? (matches[0] ?? null) : null;
   };
   const titleCandidateAudit = (
     title: string,
@@ -1468,9 +1467,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
               ? "友谊赛"
               : null;
       const sheetHint = /外场/u.test(entry.sheetName) ? "外场" : (sheetTrackHint ?? raw.trackHint);
-      const work =
-        findWorkByTitle(entry.workTitle, localEvent.id, sheetHint) ??
-        findUniqueWorkByTitle(entry.workTitle);
+      const work = findWorkByTitle(entry.workTitle, localEvent.id, sheetHint);
       if (work === null) {
         const audit = titleCandidateAudit(entry.workTitle, localEvent.id);
         const candidates = uniqueWorks([audit.exactEvent, audit.exactGlobal, audit.substring]);
@@ -1613,21 +1610,29 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     )[0];
     const publishedDateLabel = `${2016 + (pending.event.editionNumber ?? 0)}-01-01`;
     if (target === undefined) {
-      const normalizedBody = pending.entry.text.trim();
-      unresolvedReviews.push({
-        sourceId: pending.sourceId,
-        sheetName: pending.entry.sheetName,
-        cellKey: pending.entry.cellKey,
-        workTitle: pending.entry.workTitle,
-        reason: "no_target_review",
-        bodyExcerpt: normalizedBody.slice(0, 240),
-        bodyText: normalizedBody,
-        bodySha256: sha256Hex(normalizedBody),
+      const reviewId = deterministicId(
+        "review",
+        `${pending.sourceId}:${pending.entry.sheetName}:${pending.entry.cellKey}`,
+      );
+      const displayAlias = pending.entry.reviewerLabel.trim() || "原作者";
+      const body = pending.entry.text.trim();
+      reviewRows.push({
+        id: reviewId,
+        legacySourceId: `${pending.sourceId}::${pending.entry.sheetName}::${pending.entry.cellKey}`,
         eventId: pending.event.id,
-        trackHint: pending.track.slug,
-        candidateCount: 0,
-        candidateTitles: [pending.work.title],
-        detail: "matched_work_but_no_review",
+        trackId: pending.track.slug,
+        submissionId,
+        judgeId: null,
+        judgeDisplayName: displayAlias,
+        bodyMarkdown: body,
+        passVote: null,
+        isLongReview: countWords(body) >= 240 ? 1 : 0,
+        importDedupHash: sha256Hex(
+          `${pending.event.id}\u0000${pending.track.slug}\u0000${pending.work.id}\u0000free:${displayAlias}\u0000${body}`,
+        ),
+        reviewerUserId: null,
+        publishedDateLabel,
+        secondsCount: 0,
       });
       continue;
     }
