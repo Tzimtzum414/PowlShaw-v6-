@@ -55,7 +55,7 @@ const WORD_FREQUENCY_HEADERS = new Set([
   "verb",
 ]);
 
-const RULE_FILE_PATTERN = /规则|猜词|猜作者|地图|对决|接龙|世界观/u;
+const RULE_FILE_PATTERN = /规则|猜词|猜作者|地图|对决|接龙|世界观|条目表/u;
 const REVIEW_FILE_PATTERN = /评议|评论|打分|评分|评语|审稿/u;
 const REVIEW_SHEET_NAME_PATTERN = /评议|评论|评语|评审/u;
 const REVIEWER_HEADER_PATTERN =
@@ -378,10 +378,35 @@ function findTransposedReviewHeader(matrix: readonly (readonly string[])[]): Rev
   return null;
 }
 
+const SCORE_OR_ADVANCEMENT_HEADER_PATTERN =
+  /^(?:大众票数|评审团票数|现场投票|评审组.*投票|大众票数|总票数|总分|弃权|晋级|淘汰|名次|票数|分数|评分|篇目|分组|组别)(?:[（(].*[）)])?$/u;
+
+function looksLikeScoreOrAdvancementMatrix(
+  matrix: readonly (readonly string[])[],
+  fileName: string,
+): boolean {
+  const headerCells = matrix
+    .slice(0, 4)
+    .flatMap((row) => row.map((cell) => cell.replace(/[\s　]+/gu, "")))
+    .filter((cell) => cell.length > 0);
+  const scoreHeaders = new Set(
+    headerCells.filter(
+      (cell) => SCORE_OR_ADVANCEMENT_HEADER_PATTERN.test(cell) || /投票（/u.test(cell),
+    ),
+  );
+  if (scoreHeaders.size < 2) return false;
+  const hasReviewerHeader = headerCells.some(
+    (cell) => isReviewerHeaderCell(cell) && !SCORE_OR_ADVANCEMENT_HEADER_PATTERN.test(cell),
+  );
+  if (hasReviewerHeader) return false;
+  return scoreHeaders.size >= 3 || /总分|晋级名单|结果表|获奖|颁奖|排名/u.test(fileName);
+}
+
 export function looksLikeReviewMatrix(
   matrix: readonly (readonly string[])[],
   fileName: string,
 ): boolean {
+  if (looksLikeScoreOrAdvancementMatrix(matrix, fileName)) return false;
   if (findHorizontalReviewHeader(matrix) || findTransposedReviewHeader(matrix)) return true;
   if (!REVIEW_FILE_PATTERN.test(fileName)) return false;
   const header = matrix[0] ?? [];
@@ -394,6 +419,7 @@ function looksLikeReviewSheet(
   sheetName: string,
 ): boolean {
   if (NON_REVIEW_SHEET_NAME_PATTERN.test(sheetName)) return false;
+  if (looksLikeScoreOrAdvancementMatrix(matrix, fileName)) return false;
   const hasStructuredHeader =
     findHorizontalReviewHeader(matrix) !== null || findTransposedReviewHeader(matrix) !== null;
   const header = matrix[0] ?? [];

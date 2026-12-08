@@ -490,6 +490,28 @@ describe("xlsx multi-sheet review detection", () => {
         ["3", "《丙》", "77", "否"],
       ],
     },
+    {
+      fileName: "危机合约二期条目表.xlsx",
+      rows: [
+        ["条目名称", "说明", "赋分值", "类型", "限制"],
+        ["危机合约", longRuleDescription, "20", "主线", "一次"],
+        ["交换写作", longRuleDescription, "10", "支线", "两次"],
+      ],
+    },
+    {
+      fileName: "奇幻组第一轮总分及晋级名单汇总.xlsx",
+      rows: [
+        ["奇幻组第一轮", "大众票数", "评审团票数", "弃权", "总分"],
+        ["第一组", "5", "10", "1", "14"],
+      ],
+    },
+    {
+      fileName: "科幻组决赛结果表.xlsx",
+      rows: [
+        ["", "篇目", "现场投票（40%）", "评审组+作家投票（50%）", "大众票数（10%）", "总票数"],
+        ["科幻组", "红楼梦", "8", "6", "12", "9.4"],
+      ],
+    },
   ])("does not import $fileName as a review matrix", async ({ fileName, rows }) => {
     const buffer = await buildMultiSheetFixture({ Sheet1: rows });
 
@@ -564,12 +586,12 @@ describeRealFixtures("real legacy XLSX review sheets", () => {
     },
     {
       relativePath: "7.第七届破晓/2024冬活改写后稿/2024写作组冬日活动表.xlsx",
-      expectedCount: 188,
+      expectedCount: 202,
       expectedSheet: "评议表",
     },
     {
       relativePath: "9.第九届破晓/2026夏活/2026夏日活动表.xlsx",
-      expectedCount: 32,
+      expectedCount: 40,
       expectedSheet: "评议表",
     },
   ])("$relativePath", async ({ relativePath, expectedCount, expectedSheet }) => {
