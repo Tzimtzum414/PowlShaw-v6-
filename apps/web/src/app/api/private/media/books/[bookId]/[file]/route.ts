@@ -2,7 +2,8 @@ import type { NextRequest } from "next/server";
 import { getDatabase } from "../../../../../../../server/db";
 import { resolveActor } from "../../../../../../../server/auth/session";
 import { resolveBookMedia } from "../../../../../../../server/media/access";
-import { mediaDenied, mediaRedirect } from "../../../../../../../server/media/respond";
+import { privateJson } from "../../../../../../../server/http/private-response";
+import { mediaRedirect } from "../../../../../../../server/media/respond";
 
 export async function GET(
   request: NextRequest,
@@ -12,9 +13,11 @@ export async function GET(
   const handle = await getDatabase();
   const actor = await resolveActor(handle.client, request);
   const decision = await resolveBookMedia(handle.client, {
-    bookId: decodeURIComponent(bookId),
-    fileName: decodeURIComponent(file),
+    bookId,
+    fileName: file,
     actor,
   });
-  return decision.allow ? mediaRedirect(decision, request) : mediaDenied(decision);
+  return decision.allow
+    ? mediaRedirect(decision, request)
+    : privateJson({ error: decision.reason }, decision.status);
 }

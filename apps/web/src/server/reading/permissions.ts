@@ -1,0 +1,359 @@
+/**
+ * P5 — 07 §4 R3: one spoiler gate shared by every co-reading entry point.
+ *
+ * The exact predicate is frozen by the spec:
+ *   book NOT taken_down AND (
+ *     (enrollment IS NULL AND access_mode = 'concluded_members_readonly')
+ *     OR (enrollment IS NOT NULL AND (spoiler_lock_enabled = 0 OR chapter <= last_chapter))
+ *   )
+ * The first branch only widens read-only access for un-enrolled members; it
+ * must never short-circuit an enrolled slow reader who still has the lock on.
+ *
+ * `taken_down` is checked first everywhere: once a book is withdrawn, chapters,
+ * bubbles, illustrations, essays and search rows all stop resolving in the same
+ * request (`07 §4 R2`).
+ */
+import type { ReadingBookRow, ReadingChapterRow, ReadingEnrollmentRow } from "@powlshaw/contracts";
+
+import type { LibsqlClient } from "../db/index.ts";
+
+type Reader = Pick<LibsqlClient, "execute">;
+
+/** Callers bind the viewer separately and supply only static SQL expressions. */
+export function readingGateSql(chapterIndexSql = "ch.chapter_index"): string {
+  return `(
+    b.status <> 'taken_down'
+    AND (
+      (enr.id IS NULL AND b.access_mode = 'concluded_members_readonly')
+      OR (
+        enr.id IS NOT NULL
+        AND (enr.spoiler_lock_enabled = 0 OR ${chapterIndexSql} <= enr.last_chapter_index)
+      )
+    )
+  )`;
+}
+
+export const READING_GATE_SQL = readingGateSql();
+
+export type ReadingDenial =
+  "not_found" | "taken_down" | "login_required" | "not_enrolled" | "spoiler_locked" | "forbidden";
+
+export type ReadingLookup<T> = ({ ok: true } & T) | { ok: false; reason: ReadingDenial };
+
+function s(value: unknown): string {
+  return typeof value === "string" ? value : String(value ?? "");
+}
+
+function n(value: unknown): number {
+  return typeof value === "number" ? value : Number(value ?? 0);
+}
+
+function quantity(value: unknown): 0 | 1 {
+  return n(value) === 1 ? 1 : 0;
+}
+
+export function parseCompletedIndices(json: string): number[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<number>();
+  for (const entry of value) {
+    if (typeof entry === "number" && Number.isInteger(entry) && entry >= 1) seen.add(entry);
+  }
+  return [...seen].sort((left, right) => left - right);
+}
+
+export function serializeCompletedIndices(values: Iterable<number>): string {
+  const seen = new Set<number>();
+  for (const value of values) {
+    if (Number.isInteger(value) && value >= 1) seen.add(value);
+  }
+  return JSON.stringify([...seen].sort((left, right) => left - right));
+}
+
+/** Union merge, capped to the book's chapter count so a bad client payload cannot grow the row. */
+export function mergeCompletedIndices(
+  existing: readonly number[],
+  incoming: readonly number[],
+  totalChapters: number,
+): number[] {
+  const merged = new Set<number>();
+  for (const value of existing) {
+    if (Number.isInteger(value) && value >= 1 && (totalChapters <= 0 || value <= totalChapters)) {
+      merged.add(value);
+    }
+  }
+  for (const value of incoming) {
+    if (Number.isInteger(value) && value >= 1 && (totalChapters <= 0 || value <= totalChapters)) {
+      merged.add(value);
+    }
+  }
+  return [...merged].sort((left, right) => left - right);
+}
+
+function bookFromRow(row: Record<string, unknown>): ReadingBookRow {
+  return {
+    id: s(row["id"]),
+    slug: s(row["slug"]),
+    title: s(row["title"]),
+    book_author: s(row["book_author"]),
+    intro_markdown: s(row["intro_markdown"]),
+    schedule_weeks_json: s(row["schedule_weeks_json"]),
+    status: s(row["status"]) as ReadingBookRow["status"],
+    access_mode: s(row["access_mode"]) as ReadingBookRow["access_mode"],
+    copyright_basis: s(row["copyright_basis"]) as ReadingBookRow["copyright_basis"],
+    copyright_note: s(row["copyright_note"]),
+    taken_down_at: row["taken_down_at"] === null ? null : s(row["taken_down_at"]),
+    total_chapters: n(row["total_chapters"]),
+    uploaded_by_id: s(row["uploaded_by_id"]),
+    created_at: s(row["created_at"]),
+  };
+}
+
+export function enrollmentFromRow(row: Record<string, unknown>): ReadingEnrollmentRow {
+  return {
+    id: s(row["id"]),
+    book_id: s(row["book_id"]),
+    user_id: s(row["user_id"]),
+    author_id: row["author_id"] === null ? null : s(row["author_id"]),
+    last_chapter_index: n(row["last_chapter_index"]),
+    last_scroll_paragraph: n(row["last_scroll_paragraph"]),
+    completed_chapters_json: s(row["completed_chapters_json"]),
+    spoiler_lock_enabled: quantity(row["spoiler_lock_enabled"]),
+    enrolled_at: s(row["enrolled_at"]),
+    updated_at: s(row["updated_at"]),
+  };
+}
+
+export function chapterFromRow(row: Record<string, unknown>): ReadingChapterRow {
+  return {
+    id: s(row["id"]),
+    book_id: s(row["book_id"]),
+    chapter_index: n(row["chapter_index"]),
+    title: s(row["title"]),
+    sanitized_html: s(row["sanitized_html"]),
+    word_count: n(row["word_count"]),
+  };
+}
+
+export async function findReadingBookBySlug(
+  client: Reader,
+  slug: string,
+): Promise<ReadingBookRow | null> {
+  const result = await client.execute({
+    sql: "SELECT * FROM reading_books WHERE slug = ? LIMIT 1",
+    args: [slug],
+  });
+  const row = result.rows[0];
+  return row ? bookFromRow(row) : null;
+}
+
+export async function findReadingBookById(
+  client: Reader,
+  bookId: string,
+): Promise<ReadingBookRow | null> {
+  const result = await client.execute({
+    sql: "SELECT * FROM reading_books WHERE id = ? LIMIT 1",
+    args: [bookId],
+  });
+  const row = result.rows[0];
+  return row ? bookFromRow(row) : null;
+}
+
+export async function findEnrollment(
+  client: Reader,
+  bookId: string,
+  userId: string,
+): Promise<ReadingEnrollmentRow | null> {
+  const result = await client.execute({
+    sql: "SELECT * FROM reading_enrollments WHERE book_id = ? AND user_id = ? LIMIT 1",
+    args: [bookId, userId],
+  });
+  const row = result.rows[0];
+  return row ? enrollmentFromRow(row) : null;
+}
+
+export interface ReadingAccess {
+  readonly book: ReadingBookRow;
+  readonly enrollment: ReadingEnrollmentRow | null;
+  readonly isEnrolled: boolean;
+  readonly spoilerLockEnabled: boolean;
+  readonly lastChapterIndex: number;
+  readonly completedChapterIndices: readonly number[];
+  /** Only enrolled members may write bubbles; concluded read-only viewers read. */
+  readonly canWriteBubbles: boolean;
+}
+
+export function accessFor(
+  book: ReadingBookRow,
+  enrollment: ReadingEnrollmentRow | null,
+): ReadingAccess {
+  return {
+    book,
+    enrollment,
+    isEnrolled: enrollment !== null,
+    spoilerLockEnabled: enrollment !== null && enrollment.spoiler_lock_enabled === 1,
+    lastChapterIndex: enrollment?.last_chapter_index ?? 0,
+    completedChapterIndices: enrollment
+      ? parseCompletedIndices(enrollment.completed_chapters_json)
+      : [],
+    canWriteBubbles: enrollment !== null && book.status !== "taken_down",
+  };
+}
+
+/**
+ * 07 §4 R3 — the single in-memory evaluator. Mirrors `READING_GATE_SQL` so a
+ * chapter page, a bubble write and a signed illustration can never disagree.
+ */
+export function isChapterUnlocked(access: ReadingAccess, chapterIndex: number): boolean {
+  if (access.book.status === "taken_down") return false;
+  if (!Number.isInteger(chapterIndex) || chapterIndex < 1) return false;
+  if (access.enrollment === null) {
+    return access.book.access_mode === "concluded_members_readonly";
+  }
+  if (access.enrollment.spoiler_lock_enabled === 0) return true;
+  return chapterIndex <= access.enrollment.last_chapter_index;
+}
+
+export interface ReadingAccessView extends ReadingAccess {
+  readonly chapter: ReadingChapterRow | null;
+}
+
+export async function loadReadingAccess(
+  client: Reader,
+  bookId: string,
+  userId: string | null,
+): Promise<ReadingAccess | null> {
+  const book = await findReadingBookById(client, bookId);
+  if (!book) return null;
+  const enrollment = userId === null ? null : await findEnrollment(client, bookId, userId);
+  return accessFor(book, enrollment);
+}
+
+/** Loads book + enrollment + one chapter and applies the shared gate in one place. */
+export async function loadChapterAccess(
+  client: Reader,
+  bookId: string,
+  userId: string | null,
+  chapterIndex: number,
+): Promise<ReadingLookup<{ access: ReadingAccess; chapter: ReadingChapterRow }>> {
+  const access = await loadReadingAccess(client, bookId, userId);
+  if (!access) return { ok: false, reason: "not_found" };
+  if (access.book.status === "taken_down") return { ok: false, reason: "taken_down" };
+  if (userId === null) return { ok: false, reason: "login_required" };
+  if (!isChapterUnlocked(access, chapterIndex)) {
+    return {
+      ok: false,
+      reason:
+        access.enrollment === null && access.book.access_mode !== "concluded_members_readonly"
+          ? "not_enrolled"
+          : "spoiler_locked",
+    };
+  }
+  const result = await client.execute({
+    sql: `SELECT ch.* FROM reading_chapters ch
+            JOIN reading_books b ON b.id = ch.book_id
+            LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?
+           WHERE b.id = ? AND ch.chapter_index = ? AND ${READING_GATE_SQL}
+           LIMIT 1`,
+    args: [userId, bookId, chapterIndex],
+  });
+  const row = result.rows[0];
+  if (!row) return { ok: false, reason: "not_found" };
+  return { ok: true, access, chapter: chapterFromRow(row) };
+}
+
+export interface BubbleTarget {
+  readonly targetType: "work" | "work_chapter" | "book_chapter";
+  readonly targetId: string;
+  /** Present for `book_chapter` only; the reading room resolves a chapter by id. */
+  readonly book?: { readonly id: string; readonly slug: string; readonly status: string };
+  readonly chapter?: {
+    readonly id: string;
+    readonly bookId: string;
+    readonly chapterIndex: number;
+    readonly isEnrolled: boolean;
+    readonly enrollmentAuthorId: string | null;
+  };
+}
+
+/**
+ * Resolves a public-facing bubble target ref into the polymorphic `target_id`.
+ * `work` -> works.id, `work_chapter` -> work_chapters.id, `book_chapter` ->
+ * reading_chapters.id. 07 §4 R2/R3 denies taken_down books and locked chapters.
+ */
+export async function resolveBubbleTarget(
+  client: Reader,
+  actorId: string,
+  targetType: BubbleTarget["targetType"],
+  targetRef: string,
+): Promise<ReadingLookup<{ target: BubbleTarget }>> {
+  if (targetType === "work") {
+    const result = await client.execute({
+      sql: "SELECT id, visibility FROM works WHERE id = ? LIMIT 1",
+      args: [targetRef],
+    });
+    const row = result.rows[0];
+    if (!row) return { ok: false, reason: "not_found" };
+    const visibility = s(row["visibility"]);
+    if (visibility !== "published" && visibility !== "members_only") {
+      return { ok: false, reason: "forbidden" };
+    }
+    return { ok: true, target: { targetType, targetId: s(row["id"]) } };
+  }
+
+  if (targetType === "work_chapter") {
+    const result = await client.execute({
+      sql: `SELECT c.id AS id, c.visibility AS chapter_visibility,
+                   w.id AS work_id, w.visibility AS work_visibility
+              FROM work_chapters c JOIN works w ON w.id = c.work_id
+             WHERE c.id = ? LIMIT 1`,
+      args: [targetRef],
+    });
+    const row = result.rows[0];
+    if (!row) return { ok: false, reason: "not_found" };
+    const workVisibility = s(row["work_visibility"]);
+    if (workVisibility !== "published" && workVisibility !== "members_only") {
+      return { ok: false, reason: "forbidden" };
+    }
+    const chapterVisibility = s(row["chapter_visibility"]);
+    if (chapterVisibility !== "published" && chapterVisibility !== "members_only") {
+      return { ok: false, reason: "forbidden" };
+    }
+    return { ok: true, target: { targetType, targetId: s(row["id"]) } };
+  }
+
+  const result = await client.execute({
+    sql: `SELECT c.id AS id, c.book_id AS book_id, c.chapter_index AS chapter_index,
+                 b.id AS book_id_ref, b.slug AS book_slug, b.status AS book_status
+            FROM reading_chapters c JOIN reading_books b ON b.id = c.book_id
+           WHERE c.id = ? LIMIT 1`,
+    args: [targetRef],
+  });
+  const row = result.rows[0];
+  if (!row) return { ok: false, reason: "not_found" };
+  if (s(row["book_status"]) === "taken_down") return { ok: false, reason: "taken_down" };
+  const bookId = s(row["book_id_ref"]);
+  const chapterIndex = n(row["chapter_index"]);
+  const lookup = await loadChapterAccess(client, bookId, actorId, chapterIndex);
+  if (!lookup.ok) return lookup;
+  return {
+    ok: true,
+    target: {
+      targetType,
+      targetId: s(row["id"]),
+      book: { id: bookId, slug: s(row["book_slug"]), status: s(row["book_status"]) },
+      chapter: {
+        id: s(row["id"]),
+        bookId,
+        chapterIndex,
+        isEnrolled: lookup.access.isEnrolled,
+        enrollmentAuthorId: lookup.access.enrollment?.author_id ?? null,
+      },
+    },
+  };
+}

@@ -32,6 +32,7 @@ import {
   sentenceBigramTokens,
   splitSentences,
 } from "../../lib/server/search-segmenter.ts";
+import { readingGateSql } from "../reading/permissions.ts";
 import { ALL_WORK_CREDITS_REVEALED_SQL } from "../works/credits.ts";
 
 export const SEARCH_HITS_PER_GROUP = 8;
@@ -616,21 +617,8 @@ async function searchSalonGroup(
   );
 }
 
-/**
- * 07 R3 / I-08 two-branch spoiler gate, reused verbatim for `/search`:
- *
- *   book.status <> 'taken_down'
- *   AND ((enrollment IS NULL AND book.access_mode = 'concluded_members_readonly')
- *        OR (enrollment IS NOT NULL AND (lock = 0 OR chapter_index <= last_chapter_index)))
- *
- * The unenrolled branch is additionally limited to signed-in readers (guests
- * cannot enter the reading room at all), which is how `07 R1` describes
- * `concluded_members_readonly`: read-only access for logged-in non-enrollees.
- */
-const BOOK_CHAPTER_GATE = `(
-  (enr.user_id IS NOT NULL AND (enr.spoiler_lock_enabled = 0 OR c.chapter_index <= enr.last_chapter_index))
-  OR (enr.user_id IS NULL AND b.access_mode = 'concluded_members_readonly')
-)`;
+// Both FTS and the literal fallback join the same I-08 predicate.
+const BOOK_CHAPTER_GATE = readingGateSql("c.chapter_index");
 
 async function searchBookChaptersGroup(
   client: LibsqlClient,
@@ -638,11 +626,7 @@ async function searchBookChaptersGroup(
   raw: string,
   limit: number,
 ): Promise<SearchHitDto[]> {
-  const actorId = actor?.id ?? "";
-  const gate =
-    actor === null
-      ? "enr.user_id IS NOT NULL AND (enr.spoiler_lock_enabled = 0 OR c.chapter_index <= enr.last_chapter_index)"
-      : BOOK_CHAPTER_GATE;
+  if (actor === null) return [];
   const rows = await runDocumentGroup(client, raw, ["c.title", "b.title"], limit, (match) => ({
     sql: `SELECT sd.entity_id, sd.plain_excerpt_text,
                  c.chapter_index, c.title AS chapter_title,
@@ -653,13 +637,13 @@ async function searchBookChaptersGroup(
             LEFT JOIN reading_enrollments enr
               ON enr.book_id = b.id AND enr.user_id = ?
            WHERE sd.doc_type = 'book_chapter'
-             AND b.status <> 'taken_down'
-             AND (${gate})
+              AND (b.total_chapters <= 0 OR c.chapter_index <= b.total_chapters)
+             AND ${BOOK_CHAPTER_GATE}
              AND ${documentVisibilityClause(actor)}
              AND ${match.sql}
            ORDER BY b.created_at DESC, b.id ASC, c.chapter_index ASC
            LIMIT ?`,
-    args: [actorId, ...match.args, limit],
+    args: [actor.id, ...match.args, limit],
   }));
 
   return finalizeHits(
@@ -741,7 +725,7 @@ export async function searchMyBubbles(
                  wc.slug AS chapter_slug, wc.title AS chapter_title,
                  w2.slug AS chapter_work_slug, w2.title AS chapter_work_title,
                  c.chapter_index, c.title AS book_chapter_title,
-                 b.slug AS book_slug, b.title AS book_title
+                 b.slug AS book_slug, b.title AS book_title, b.total_chapters
             FROM margin_bubbles mb
             LEFT JOIN works w
               ON mb.target_type = 'work' AND w.id = mb.target_id
@@ -799,7 +783,7 @@ export async function searchMyBubbles(
         return {
           group: "my_bubbles",
           title,
-          href: `/works/${readString(row, "chapter_work_slug")}#bubble-${bubbleId}`,
+          href: `/works/${readString(row, "chapter_work_slug")}/${readString(row, "chapter_slug")}#bubble-${bubbleId}`,
           subtitleMeta: `我的气泡 · ${chapterTitle}`,
           trackVariant: null,
           isSpoilerZone: false,
@@ -807,11 +791,18 @@ export async function searchMyBubbles(
         };
       }
       const bookTitle = readString(row, "book_title");
+      const chapterIndex = readNumber(row, "chapter_index");
+      const totalChapters = readNumber(row, "total_chapters");
+      const bookPath = `/reading/${readString(row, "book_slug")}`;
+      const path =
+        totalChapters > 0 && chapterIndex > totalChapters
+          ? `${bookPath}/${chapterIndex}`
+          : bookPath;
       return {
         group: "my_bubbles",
         title: bookTitle,
-        href: `/reading/${readString(row, "book_slug")}#bubble-${bubbleId}`,
-        subtitleMeta: `我的气泡 · 第 ${readNumber(row, "chapter_index")} 章`,
+        href: `${path}#bubble-${bubbleId}`,
+        subtitleMeta: `我的气泡 · 第 ${chapterIndex} 章`,
         trackVariant: null,
         isSpoilerZone: false,
         excerptSegments: toExcerptSegments(note.length > 0 ? note : quote, query, bookTitle),

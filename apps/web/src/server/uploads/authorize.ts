@@ -50,11 +50,15 @@ export async function authorizeUploadTarget(
     }
     case "reading_book": {
       const result = await client.execute({
-        sql: "SELECT uploaded_by_id FROM reading_books WHERE id = ? LIMIT 1",
+        sql: "SELECT uploaded_by_id, status FROM reading_books WHERE id = ? LIMIT 1",
         args: [targetEntityId],
       });
       const row = result.rows[0];
-      if (!row) return { ok: false, reason: "target_not_found" };
+      // D75 — a taken-down book is indistinguishable from a missing target:
+      // presign, process and resolve must all block at second zero.
+      if (!row || String(row["status"]) === "taken_down") {
+        return { ok: false, reason: "target_not_found" };
+      }
       // 07 §4 R2 — only an admin may upload a reading book, regardless of who
       // registered the book row.
       return admin ? { ok: true } : { ok: false, reason: "forbidden" };

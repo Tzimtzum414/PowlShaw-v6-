@@ -1,0 +1,255 @@
+/**
+ * P5.2 — 07 §4 R3 co-reading enrollment and monotonic progress sync.
+ *
+ * Enrollment is idempotent (`UNIQUE(book_id, user_id)`): re-enrolling refreshes
+ * the optional pen name and the spoiler switch without resetting progress.
+ * Progress is merge-only — `last_chapter_index` never moves backwards and the
+ * completed set is a union — because the reading room flushes with
+ * `navigator.sendBeacon` and those requests can arrive out of order.
+ */
+import { randomUUID } from "node:crypto";
+
+import {
+  cacheTag,
+  CHAPTER_NOTE_PARAGRAPH_INDEX,
+  type EnrollReadingBookInput,
+  type SyncReadingProgressInput,
+} from "@powlshaw/contracts";
+
+import { withWriteTransaction } from "../auth/identity.ts";
+import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
+import type { LibsqlClient } from "../db/index.ts";
+import { findEnrollment, findReadingBookBySlug, parseCompletedIndices } from "./permissions.ts";
+
+type Reader = Pick<LibsqlClient, "execute">;
+
+export type ReadingWriteErrorCode =
+  "unauthorized" | "invalid_input" | "not_found" | "not_enrolled" | "author_invalid";
+
+export interface ReadingWriteFailure {
+  readonly ok: false;
+  readonly code: ReadingWriteErrorCode;
+  readonly status: number;
+}
+
+export interface EnrollmentSuccess {
+  readonly ok: true;
+  readonly bookSlug: string;
+  readonly enrollmentRef: string;
+  readonly alreadyEnrolled: boolean;
+  readonly spoilerLockEnabled: boolean;
+}
+
+export interface ProgressSuccess {
+  readonly ok: true;
+  readonly lastChapterIndex: number;
+  readonly lastScrollParagraph: number;
+  readonly completedChapterIndices: readonly number[];
+  readonly spoilerLockEnabled: boolean;
+  readonly updatedAt: string;
+}
+
+function failure(code: ReadingWriteErrorCode, status: number): ReadingWriteFailure {
+  return { ok: false, code, status };
+}
+
+function s(value: unknown): string {
+  return typeof value === "string" ? value : String(value ?? "");
+}
+
+function n(value: unknown): number {
+  return typeof value === "number" ? value : Number(value ?? 0);
+}
+
+interface ActorRow {
+  readonly id: string;
+  readonly username: string;
+  readonly status: string;
+  readonly is_active: number;
+}
+
+export async function loadActiveActor(
+  client: Pick<LibsqlClient, "execute">,
+  actorId: string,
+): Promise<ActorRow | null> {
+  const result = await client.execute({
+    sql: "SELECT id, username, status, is_active FROM users WHERE id = ? LIMIT 1",
+    args: [actorId],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+  if (s(row["status"]) !== "active" || n(row["is_active"]) !== 1) return null;
+  return {
+    id: s(row["id"]),
+    username: s(row["username"]),
+    status: s(row["status"]),
+    is_active: n(row["is_active"]),
+  };
+}
+
+async function resolveClaimedAuthorId(
+  tx: Reader,
+  actorId: string,
+  authorSlug: string | null | undefined,
+): Promise<{ ok: true; authorId: string | null } | ReadingWriteFailure> {
+  if (!authorSlug) return { ok: true, authorId: null };
+  const result = await tx.execute({
+    sql: "SELECT id, claimed_by_user_id FROM authors WHERE slug = ? LIMIT 1",
+    args: [authorSlug],
+  });
+  const row = result.rows[0];
+  if (!row) return failure("author_invalid", 403);
+  if (s(row["claimed_by_user_id"]) !== actorId) return failure("author_invalid", 403);
+  return { ok: true, authorId: s(row["id"]) };
+}
+
+export async function enrollReadingBook(
+  client: LibsqlClient,
+  actorId: string,
+  input: EnrollReadingBookInput,
+  now: Date = new Date(),
+): Promise<EnrollmentSuccess | ReadingWriteFailure> {
+  const actor = await loadActiveActor(client, actorId);
+  if (!actor) return failure("unauthorized", 401);
+
+  const book = await findReadingBookBySlug(client, input.bookSlug);
+  // A withdrawn book answers exactly like a book that never existed (`07 §4 R2`).
+  if (!book || book.status === "taken_down") return failure("not_found", 404);
+
+  const author = await resolveClaimedAuthorId(client, actorId, input.authorSlug);
+  if (!author.ok) return author;
+
+  const timestamp = now.toISOString();
+  return withWriteTransaction(client, async (tx) => {
+    const existing = await findEnrollment(tx, book.id, actorId);
+    if (existing) {
+      await tx.execute({
+        sql: "UPDATE reading_enrollments SET author_id = ?, spoiler_lock_enabled = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+        args: [
+          author.authorId ?? existing.author_id,
+          (input.spoilerLockEnabled ?? true) ? 1 : 0,
+          timestamp,
+          existing.id,
+          actorId,
+        ],
+      });
+      await mergePendingTagsInTransaction(tx, [cacheTag.reading(book.slug)], now);
+      return {
+        ok: true,
+        bookSlug: book.slug,
+        enrollmentRef: existing.id,
+        alreadyEnrolled: true,
+        spoilerLockEnabled: input.spoilerLockEnabled ?? true,
+      };
+    }
+
+    const enrollmentId = randomUUID();
+    await tx.execute({
+      sql: `INSERT INTO reading_enrollments
+              (id, book_id, user_id, author_id, last_chapter_index, last_scroll_paragraph,
+               completed_chapters_json, spoiler_lock_enabled, enrolled_at, updated_at)
+            VALUES (?, ?, ?, ?, 1, 0, '[]', ?, ?, ?)`,
+      args: [
+        enrollmentId,
+        book.id,
+        actorId,
+        author.authorId,
+        (input.spoilerLockEnabled ?? true) ? 1 : 0,
+        timestamp,
+        timestamp,
+      ],
+    });
+    await mergePendingTagsInTransaction(tx, [cacheTag.reading(book.slug)], now);
+    return {
+      ok: true,
+      bookSlug: book.slug,
+      enrollmentRef: enrollmentId,
+      alreadyEnrolled: false,
+      spoilerLockEnabled: input.spoilerLockEnabled ?? true,
+    };
+  });
+}
+
+export async function syncReadingProgress(
+  client: LibsqlClient,
+  actorId: string,
+  input: SyncReadingProgressInput,
+  now: Date = new Date(),
+): Promise<ProgressSuccess | ReadingWriteFailure> {
+  const actor = await loadActiveActor(client, actorId);
+  if (!actor) return failure("unauthorized", 401);
+
+  const recordedAt = Date.parse(input.clientRecordedAt ?? "");
+  const timestamp = Number.isFinite(recordedAt)
+    ? new Date(Math.min(recordedAt, now.getTime())).toISOString()
+    : now.toISOString();
+  // Merge at the write point instead of holding a connection across awaits.
+  // A newer cursor may scroll up. Earlier chapters add completions without
+  // advancing the cursor clock unless the message carries a lock preference.
+  const result = await client.execute({
+    sql: `WITH incoming(chapter, paragraph, completed, spoiler_lock, recorded_at) AS (VALUES (?, ?, ?, ?, ?))
+          UPDATE reading_enrollments AS enr
+             SET last_chapter_index = MAX(enr.last_chapter_index, incoming.chapter),
+                 last_scroll_paragraph = CASE WHEN incoming.chapter > enr.last_chapter_index
+                   OR (incoming.chapter = enr.last_chapter_index AND incoming.recorded_at >= enr.updated_at)
+                   THEN incoming.paragraph ELSE enr.last_scroll_paragraph END,
+                 completed_chapters_json = (
+                   SELECT json_group_array(chapter) FROM (
+                     SELECT value AS chapter FROM json_each(
+                       CASE WHEN json_valid(enr.completed_chapters_json) THEN
+                         CASE WHEN json_type(enr.completed_chapters_json) = 'array'
+                           THEN enr.completed_chapters_json ELSE '[]' END
+                       ELSE '[]' END
+                     ) WHERE type = 'integer'
+                     UNION
+                     SELECT value AS chapter FROM json_each(incoming.completed) WHERE type = 'integer'
+                     ORDER BY chapter
+                   ) WHERE chapter >= 1 AND (b.total_chapters <= 0 OR chapter <= b.total_chapters)
+                 ),
+                 spoiler_lock_enabled = CASE WHEN incoming.recorded_at >= enr.updated_at
+                   THEN COALESCE(incoming.spoiler_lock, enr.spoiler_lock_enabled)
+                   ELSE enr.spoiler_lock_enabled END,
+                 updated_at = CASE WHEN incoming.chapter >= enr.last_chapter_index
+                   OR incoming.spoiler_lock IS NOT NULL THEN MAX(enr.updated_at, incoming.recorded_at)
+                   ELSE enr.updated_at END
+            FROM reading_books b, incoming
+           WHERE enr.book_id = b.id AND b.slug = ? AND b.status <> 'taken_down' AND enr.user_id = ?
+             AND (b.total_chapters <= 0 OR incoming.chapter <= b.total_chapters)
+          RETURNING last_chapter_index, last_scroll_paragraph, completed_chapters_json,
+                    spoiler_lock_enabled, updated_at`,
+    args: [
+      input.lastChapterIndex,
+      Math.max(0, input.lastScrollParagraph),
+      JSON.stringify(input.completedChapterIndices),
+      input.spoilerLockEnabled === undefined ? null : Number(input.spoilerLockEnabled),
+      timestamp,
+      input.bookSlug,
+      actorId,
+    ],
+  });
+  const row = result.rows[0];
+  if (!row) {
+    const book = await findReadingBookBySlug(client, input.bookSlug);
+    if (!book || book.status === "taken_down") return failure("not_found", 404);
+    if (book.total_chapters > 0 && input.lastChapterIndex > book.total_chapters) {
+      return failure("invalid_input", 400);
+    }
+    return failure("not_enrolled", 403);
+  }
+  return {
+    ok: true,
+    lastChapterIndex: n(row["last_chapter_index"]),
+    lastScrollParagraph: n(row["last_scroll_paragraph"]),
+    completedChapterIndices: parseCompletedIndices(s(row["completed_chapters_json"])),
+    spoilerLockEnabled: n(row["spoiler_lock_enabled"]) === 1,
+    updatedAt: s(row["updated_at"]),
+  };
+}
+
+/**
+ * Chapter-note toggle keeps the sentinel (`paragraph_index = -1`) out of normal
+ * anchor validation; the route reuses this to decide chapter-note mode.
+ */
+export function isChapterNoteParagraph(paragraphIndex: number): boolean {
+  return paragraphIndex === CHAPTER_NOTE_PARAGRAPH_INDEX;
+}

@@ -1,6 +1,7 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { hashSessionToken } from "../auth/session";
 import { isAdminEngagedWithWork, isWorkAuthor } from "../media/access";
+import { readingGateSql } from "../reading/permissions.ts";
 import { FORBIDDEN_TARGET, LOGIN_FALLBACK } from "./internal-signature";
 
 export interface ProxyActor {
@@ -247,35 +248,28 @@ async function gateReading(
   }
   if (!actor) return forbidden("reading_guest");
 
-  const books = await client.execute({
-    sql: "SELECT id, status, access_mode FROM reading_books WHERE slug = ? LIMIT 1",
-    args: [slug],
-  });
-  const book = books.rows[0];
-  if (!book) return pass(actor, "reading_book_not_found_passthrough");
-  if (book["status"] === "taken_down") return forbidden("reading_book_taken_down");
-  const bookId = String(book["id"]);
-
-  const enrollments = await client.execute({
-    sql: `SELECT last_chapter_index, spoiler_lock_enabled FROM reading_enrollments
-           WHERE book_id = ? AND user_id = ? LIMIT 1`,
-    args: [bookId, actor.id],
-  });
-  const enrollment = enrollments.rows[0];
-  if (!enrollment) {
-    if (book["access_mode"] === "concluded_members_readonly")
-      return pass(actor, "reading_concluded_readonly");
-    return forbidden("reading_not_enrolled");
+  const chapterSegment = segments[2];
+  const chapterIndex =
+    chapterSegment && /^\d+$/.test(chapterSegment) ? Number(chapterSegment) : null;
+  if (chapterIndex !== null && !Number.isSafeInteger(chapterIndex)) {
+    return forbidden("reading_spoiler_lock");
   }
-  if (Number(enrollment["spoiler_lock_enabled"]) === 1) {
-    const chapterSegment = segments[2];
-    const chapterIndex =
-      chapterSegment && /^\d+$/.test(chapterSegment) ? Number(chapterSegment) : null;
-    if (chapterIndex !== null && chapterIndex > Number(enrollment["last_chapter_index"])) {
-      return forbidden("reading_spoiler_lock");
-    }
+  const result = await client.execute({
+    sql: `SELECT b.status, enr.id AS enrollment_id,
+                 ${readingGateSql("COALESCE(?, enr.last_chapter_index)")} AS can_read
+            FROM reading_books b
+            LEFT JOIN reading_enrollments enr ON enr.book_id = b.id AND enr.user_id = ?
+           WHERE b.slug = ? LIMIT 1`,
+    args: [chapterIndex, actor.id, slug],
+  });
+  const row = result.rows[0];
+  if (!row) return pass(actor, "reading_book_not_found_passthrough");
+  if (row["status"] === "taken_down") return forbidden("reading_book_taken_down");
+  const enrolled = row["enrollment_id"] !== null;
+  if (Number(row["can_read"]) !== 1) {
+    return forbidden(enrolled ? "reading_spoiler_lock" : "reading_not_enrolled");
   }
-  return pass(actor, "reading_enrolled");
+  return pass(actor, enrolled ? "reading_enrolled" : "reading_concluded_readonly");
 }
 
 /**

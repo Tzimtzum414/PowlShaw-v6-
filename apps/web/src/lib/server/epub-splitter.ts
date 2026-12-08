@@ -1,4 +1,4 @@
-import { unzipSync } from "fflate";
+import { Unzip, UnzipInflate } from "fflate";
 
 /**
  * 07 §4 R2 — the original EPUB package must never become a reader-visible
@@ -195,9 +195,12 @@ export function sanitizeEpubHtml(input: string): string {
 }
 
 function attrValue(tag: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "iu").exec(tag);
-  if (!match) return null;
-  return decodeHtmlEntities(match[1] ?? match[2] ?? "");
+  for (const [, attr, doubleQuoted, singleQuoted] of tag.matchAll(
+    /\s([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu,
+  )) {
+    if (attr?.toLowerCase() === name) return decodeHtmlEntities(doubleQuoted ?? singleQuoted ?? "");
+  }
+  return null;
 }
 
 function normalizePath(path: string): string {
@@ -222,7 +225,7 @@ function decodePercent(value: string): string {
 function splitHref(href: string): { path: string; fragment: string | null } {
   const hash = href.indexOf("#");
   if (hash < 0) return { path: href, fragment: null };
-  return { path: href.slice(0, hash), fragment: href.slice(hash + 1) };
+  return { path: href.slice(0, hash), fragment: decodePercent(href.slice(hash + 1)) };
 }
 
 function resolveHref(baseDir: string, href: string): string {
@@ -302,13 +305,13 @@ function groupToc(entries: TocEntry[]): Map<string, TocEntry[]> {
 function tocByPath(input: {
   opf: string;
   manifest: Map<string, ManifestItem>;
-  entries: Record<string, Uint8Array>;
+  entries: ReadonlyMap<string, Uint8Array>;
 }): Map<string, TocEntry[]> {
   const navItem = [...input.manifest.values()].find((item) =>
     item.properties.split(/\s+/u).includes("nav"),
   );
   if (navItem) {
-    const bytes = input.entries[navItem.href];
+    const bytes = input.entries.get(navItem.href);
     if (bytes) {
       const entries = parseNavToc(new TextDecoder("utf-8").decode(bytes), dirOf(navItem.href));
       if (entries.length > 0) return groupToc(entries);
@@ -318,7 +321,7 @@ function tocByPath(input: {
   const ncxId = attrValue(spineTag, "toc");
   const ncxItem = ncxId ? input.manifest.get(ncxId) : undefined;
   if (ncxItem) {
-    const bytes = input.entries[ncxItem.href];
+    const bytes = input.entries.get(ncxItem.href);
     if (bytes) {
       const entries = parseNcxToc(new TextDecoder("utf-8").decode(bytes), dirOf(ncxItem.href));
       if (entries.length > 0) return groupToc(entries);
@@ -327,28 +330,27 @@ function tocByPath(input: {
   return new Map();
 }
 
-function findFragmentIndex(html: string, fragment: string): number {
-  const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const pattern = new RegExp(
-    `<[a-zA-Z][\\w:-]*\\b[^>]*\\bid\\s*=\\s*(?:"${escaped}"|'${escaped}')[^>]*>`,
-    "iu",
-  );
-  const match = pattern.exec(html);
-  return match?.index ?? -1;
-}
-
 interface SplitSegment {
   title: string;
   html: string;
 }
 
 function splitAtFragments(html: string, toc: TocEntry[]): SplitSegment[] {
-  const anchors: Array<{ fragment: string; index: number; title: string }> = [];
-  for (const entry of toc) {
-    const index = findFragmentIndex(html, entry.fragment);
-    if (index >= 0) anchors.push({ fragment: entry.fragment, index, title: entry.title });
+  if (toc.length < 2) return [{ title: toc[0]?.title ?? "", html }];
+  const fragments = new Map(toc.map(({ fragment, title }) => [fragment, title]));
+  const anchors: Array<{ index: number; title: string }> = [];
+  for (const match of html.matchAll(
+    /<!--[\s\S]*?-->|<[a-zA-Z][\w:-]*(?=[\s/>])(?:[^<>'"]|"[^"]*"|'[^']*')*>/gu,
+  )) {
+    if (match[0].startsWith("<!--")) continue;
+    const id = attrValue(match[0], "id");
+    if (id === null) continue;
+    const title = fragments.get(id);
+    if (title === undefined) continue;
+    anchors.push({ index: match.index, title });
+    fragments.delete(id);
+    if (fragments.size === 0) break;
   }
-  anchors.sort((left, right) => left.index - right.index);
   if (anchors.length < 2) return [{ title: toc[0]?.title ?? "", html }];
   const segments: SplitSegment[] = [];
   for (let index = 0; index < anchors.length; index += 1) {
@@ -366,45 +368,138 @@ function collectImages(input: {
   html: string;
   itemHref: string;
   manifest: Map<string, ManifestItem>;
-  entries: Record<string, Uint8Array>;
+  entries: ReadonlyMap<string, Uint8Array>;
 }): EpubImage[] {
   const images: EpubImage[] = [];
   const seen = new Set<string>();
   for (const img of input.html.matchAll(/<img\b[^>]*>/giu)) {
     const src = attrValue(img[0], "src");
-    if (!src) continue;
+    if (!src || seen.has(src)) continue;
     const resolved = resolveHref(dirOf(input.itemHref), src);
-    if (seen.has(resolved)) continue;
     const imageItem = [...input.manifest.values()].find(
       (candidate) => candidate.href === resolved && candidate.mediaType.startsWith("image/"),
     );
-    const imageBytes = input.entries[resolved];
+    const imageBytes = input.entries.get(resolved);
     if (!imageItem || !imageBytes) continue;
-    seen.add(resolved);
+    seen.add(src);
     images.push({ href: resolved, src, bytes: imageBytes, mimeType: imageItem.mediaType });
   }
   return images;
 }
 
-export function splitEpub(bytes: Uint8Array): EpubChapter[] {
-  let entries: Record<string, Uint8Array>;
+/** 07 §4 R2 — the archive is streamed, never inflated as one whole buffer. */
+const READ_SLICE_BYTES = 64 * 1024;
+/** Mirrors `uploads/validation.ts` ZIP_MAX_ENTRIES without importing that layer. */
+const EPUB_MAX_ENTRIES = 2_000;
+/** Mirrors `uploads/validation.ts` ZIP_MAX_UNCOMPRESSED_BYTES. */
+const EPUB_MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024;
+/** Yield to the event loop roughly once per MiB of pushed archive. */
+const SLICES_PER_YIELD = 16;
+
+const NOT_A_ZIP_MESSAGE = "EPUB is not a readable ZIP archive";
+const TOO_MANY_ENTRIES_MESSAGE = `EPUB has more than ${EPUB_MAX_ENTRIES} entries`;
+const TOO_MUCH_DATA_MESSAGE = "EPUB archive expands beyond the size cap";
+const DRM_MESSAGE = "EPUB is DRM-protected or font-obfuscated (META-INF/encryption.xml)";
+
+function hasZipSignature(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false;
+  return (bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06);
+}
+
+function concatChunks(chunks: readonly Uint8Array[], byteLength: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!;
+  const merged = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+/**
+ * Streams the archive through fflate's `Unzip` decoder in 64 KiB slices and
+ * resolves with every finished entry. `Unzip` has no end callback in fflate
+ * 0.8.3, so the equivalent of `onend` is the final `push(..., true)` returning
+ * after every entry delivered its terminal `ondata(final = true)` callback.
+ */
+async function readArchiveEntries(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+  if (!hasZipSignature(bytes)) throw new Error(NOT_A_ZIP_MESSAGE);
+  const entries = new Map<string, Uint8Array>();
+  const archive = new Unzip();
+  archive.register(UnzipInflate);
+
+  let failure: Error | null = null;
+  let entryCount = 0;
+  let expandedBytes = 0;
+
+  archive.onfile = (file) => {
+    entryCount += 1;
+    if (entryCount > EPUB_MAX_ENTRIES) {
+      failure = new Error(TOO_MANY_ENTRIES_MESSAGE);
+      throw failure;
+    }
+    if (normalizePath(file.name).toLowerCase() === "meta-inf/encryption.xml") {
+      failure = new Error(DRM_MESSAGE);
+      throw failure;
+    }
+    if ((file.originalSize ?? 0) > EPUB_MAX_UNCOMPRESSED_BYTES - expandedBytes) {
+      failure = new Error(TOO_MUCH_DATA_MESSAGE);
+      throw failure;
+    }
+    const directory = file.name.endsWith("/");
+    const chunks: Uint8Array[] = [];
+    let byteLength = 0;
+    file.ondata = (error, chunk, final) => {
+      if (error) {
+        failure = new Error(NOT_A_ZIP_MESSAGE);
+        throw failure;
+      }
+      expandedBytes += chunk.byteLength;
+      if (expandedBytes > EPUB_MAX_UNCOMPRESSED_BYTES) {
+        failure = new Error(TOO_MUCH_DATA_MESSAGE);
+        throw failure;
+      }
+      if (directory) return;
+      if (chunk.byteLength > 0) {
+        chunks.push(chunk);
+        byteLength += chunk.byteLength;
+      }
+      if (final) entries.set(file.name, concatChunks(chunks, byteLength));
+    };
+    file.start();
+  };
+
   try {
-    entries = unzipSync(bytes);
+    for (let offset = 0; offset < bytes.byteLength; offset += READ_SLICE_BYTES) {
+      const end = Math.min(offset + READ_SLICE_BYTES, bytes.byteLength);
+      archive.push(bytes.subarray(offset, end), end === bytes.byteLength);
+      if (failure) break;
+      if ((offset / READ_SLICE_BYTES) % SLICES_PER_YIELD === SLICES_PER_YIELD - 1) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+      }
+    }
   } catch {
-    throw new Error("EPUB is not a readable ZIP archive");
+    throw failure ?? new Error(NOT_A_ZIP_MESSAGE);
   }
-  // 07 §4 R2 — DRM/obfuscation must fail before any content is trusted.
-  if (entries["META-INF/encryption.xml"]) {
-    throw new Error("EPUB is DRM-protected or font-obfuscated (META-INF/encryption.xml)");
-  }
-  const container = entries["META-INF/container.xml"];
+  if (failure) throw failure;
+  if (entries.size === 0) throw new Error(NOT_A_ZIP_MESSAGE);
+  return entries;
+}
+
+export async function splitEpub(bytes: Uint8Array): Promise<EpubChapter[]> {
+  const entries = await readArchiveEntries(bytes);
+  const container = entries.get("META-INF/container.xml");
   if (!container) throw new Error("EPUB is missing META-INF/container.xml");
   const containerXml = new TextDecoder("utf-8").decode(container);
   const rootfile = /<rootfile\b[^>]*>/iu.exec(containerXml)?.[0] ?? "";
   const opfPath = attrValue(rootfile, "full-path");
   if (!opfPath) throw new Error("EPUB container has no rootfile");
 
-  const opfBytes = entries[opfPath];
+  const opfBytes = entries.get(opfPath);
   if (!opfBytes) throw new Error(`EPUB rootfile not found: ${opfPath}`);
   const opf = new TextDecoder("utf-8").decode(opfBytes);
   const opfDir = dirOf(opfPath);
@@ -435,7 +530,7 @@ export function splitEpub(bytes: Uint8Array): EpubChapter[] {
   for (const idref of order) {
     const item = manifest.get(idref);
     if (!item || !/xhtml|html/iu.test(item.mediaType)) continue;
-    const chapterBytes = entries[item.href];
+    const chapterBytes = entries.get(item.href);
     if (!chapterBytes) continue;
     const raw = new TextDecoder("utf-8").decode(chapterBytes);
     const body = /<body\b[^>]*>([\s\S]*?)<\/body>/iu.exec(raw)?.[1] ?? raw;
@@ -446,11 +541,12 @@ export function splitEpub(bytes: Uint8Array): EpubChapter[] {
         /<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/iu.exec(segment.html) ??
         /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(raw);
       const title = segment.title || textOf(titleMatch?.[1] ?? "") || `第${chapters.length + 1}章`;
+      const html = sanitizeEpubHtml(segment.html);
       chapters.push({
         index: chapters.length + 1,
         title,
-        html: sanitizeEpubHtml(segment.html),
-        images: collectImages({ html: segment.html, itemHref: item.href, manifest, entries }),
+        html,
+        images: collectImages({ html, itemHref: item.href, manifest, entries }),
       });
     }
   }
