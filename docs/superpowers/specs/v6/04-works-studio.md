@@ -41,7 +41,7 @@
     2. **诗笺手稿** → 对应 `quiet_poetry`（窄诗栏/竖排稿纸/注音）、`red_hash_manuscript`（朱砂 `#` 手稿）、`typewriter_mono`（打字机原稿）；
     3. **卷宗剧场** → 对应 `dossier_archive`（现代馆藏卷宗）、`stage_script`（剧本台词）、`parallel_columns`（双栏锁步对照）；
     4. **多模态与自由装帧** → 对应 `pdf_spread`（历史/定制 PDF 沙盒双页）、`long_gallery`（长图流）及 `[自由 CSS 源码编辑器]`（底部附显式勾选开关 `shareCustomCssSource`〔默认关闭，零改表存于 `typography_config_json`〕：「公开装帧源码与首段 `/* 装帧手记 */`（仅在作品公开且已揭面后展示，隔离马甲慎开）」，`D75`）。
-  - 其余标签：`[排印参数]`（5 款自托管 WebFont、`indentMode` 互斥分段律、三款内联 SVG 尾花 `❧ / ⁂ / 〇〇〇`）、`[旁注与附件]`、`[历史快照]`（按 `(work_id, chapter_id)` 提供**朱砂 `<del>` 删除线 + 青瓷 `<ins>` 底划线形色双编码**词级差异高亮 Diff〔遵守 `refactoring-ui` 法则 12 色盲无障碍〕与一键回滚，`D75`）。
+  - 其余标签：`[排印参数]`（5 款自托管 WebFont、`indentMode` 互斥分段律、5 款定稿内联 SVG 尾花 `cjk_rings` `[〇〇〇]` / `feather` `[破晓白鸟孤羽]` / `twig` `[东亚折枝新芽]` / `eclipse_phases` `[日蚀三阶微相]` / `arch_portal` `[微雕石拱门印]`，并向后兼容旧键 `ivy` / `asterism` / `triple_zero` 映射）、`[旁注与附件]`、`[历史快照]`（按 `(work_id, chapter_id)` 提供**朱砂 `<del>` 删除线 + 青瓷 `<ins>` 底划线形色双编码**词级差异高亮 Diff〔遵守 `refactoring-ui` 法则 12 色盲无障碍〕与一键回滚，`D75`）。
 
 ### 3.2 单篇作品空间（`/works/[slug]` 与 `/works/[slug]/[chapterSlug]`）
 

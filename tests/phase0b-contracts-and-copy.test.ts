@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  ACTIVE_FLEURON_STYLES,
   ALL_WORK_LAYOUTS,
   BINDERY_IMAGE_FETCH_CONCURRENCY,
   cacheLifeForTag,
@@ -16,11 +17,14 @@ import {
   DEFAULT_EPIGRAPH_MAX_CHARS,
   DEFAULT_EPIGRAPH_MIN_CHARS,
   eventCapabilitiesConfigSchema,
+  FLEURON_STYLES,
   FOUNDED_YEAR,
   isCopyOverrideKey,
   LAB_CATALOG_IDS,
+  LEGACY_FLEURON_STYLES,
   maskSpoilerChapterDensity,
   MAX_COPY_OVERRIDE_LENGTH,
+  normalizeFleuronStyle,
   normalizeSafeNextPath,
   PAPER_THEMES,
   PROLOGUE_EPIGRAPH_INIT_SCRIPT,
@@ -137,7 +141,43 @@ describe("Phase 0c · V6.0 site-copy.ts, CopyOverrideKey & Prologue 12-epigraph 
     expect([...groupedLayouts].sort()).toEqual([...ALL_WORK_LAYOUTS].sort());
     expect(SILK_LAYER_RESIZE_DEBOUNCE_MS).toBe(120);
     expect(BINDERY_IMAGE_FETCH_CONCURRENCY).toBe(3);
-    expect(workTypographyConfigSchema.parse({}).shareCustomCssSource).toBe(false);
+
+    expect(ACTIVE_FLEURON_STYLES).toEqual([
+      "cjk_rings",
+      "feather",
+      "twig",
+      "eclipse_phases",
+      "arch_portal",
+    ]);
+    expect(LEGACY_FLEURON_STYLES).toEqual(["ivy", "asterism", "triple_zero"]);
+    expect(FLEURON_STYLES).toEqual([...ACTIVE_FLEURON_STYLES, ...LEGACY_FLEURON_STYLES]);
+
+    const defaultTypography = workTypographyConfigSchema.parse({});
+    expect(defaultTypography.shareCustomCssSource).toBe(false);
+    expect(defaultTypography.fleuronStyle).toBe("cjk_rings");
+
+    for (const style of FLEURON_STYLES) {
+      expect(workTypographyConfigSchema.parse({ fleuronStyle: style }).fleuronStyle).toBe(style);
+    }
+    expect(workTypographyConfigSchema.safeParse({ fleuronStyle: "unknown" }).success).toBe(false);
+
+    expect(normalizeFleuronStyle(undefined)).toBe("cjk_rings");
+    expect(normalizeFleuronStyle(null)).toBe("cjk_rings");
+    expect(normalizeFleuronStyle("triple_zero")).toBe("cjk_rings");
+    expect(normalizeFleuronStyle("cjk-rings")).toBe("cjk_rings");
+    expect(normalizeFleuronStyle("ivy")).toBe("twig");
+    expect(normalizeFleuronStyle("floral")).toBe("twig");
+    expect(normalizeFleuronStyle("asterism")).toBe("eclipse_phases");
+    expect(normalizeFleuronStyle("eclipse-phases")).toBe("eclipse_phases");
+    expect(normalizeFleuronStyle("arch-portal")).toBe("arch_portal");
+    expect(normalizeFleuronStyle("feather")).toBe("feather");
+
+    expect(SITE_COPY.desk.editor.fleuronLabel).toBe("章节尾花");
+    expect(SITE_COPY.desk.editor.fleuronCjkRings).toBe("东亚古典三连零（〇〇〇）");
+    expect(SITE_COPY.desk.editor.fleuronFeather).toBe("破晓白鸟孤羽");
+    expect(SITE_COPY.desk.editor.fleuronTwig).toBe("东亚折枝新芽");
+    expect(SITE_COPY.desk.editor.fleuronEclipsePhases).toBe("日蚀三阶微相");
+    expect(SITE_COPY.desk.editor.fleuronArchPortal).toBe("微雕石拱门印");
   });
 });
 

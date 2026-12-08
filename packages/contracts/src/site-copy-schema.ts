@@ -532,6 +532,12 @@ export interface SiteCopyCatalog {
       readonly colorCustomOnly: string;
       readonly indentCjk: string;
       readonly indentModern: string;
+      readonly fleuronLabel: string;
+      readonly fleuronCjkRings: string;
+      readonly fleuronFeather: string;
+      readonly fleuronTwig: string;
+      readonly fleuronEclipsePhases: string;
+      readonly fleuronArchPortal: string;
       readonly saveDraftAction: string;
       readonly publishAction: string;
       readonly publishUpdateAction: string;
@@ -1185,6 +1191,12 @@ const SITE_COPY_KEY_SHAPE = {
       colorCustomOnly: true,
       indentCjk: true,
       indentModern: true,
+      fleuronLabel: true,
+      fleuronCjkRings: true,
+      fleuronFeather: true,
+      fleuronTwig: true,
+      fleuronEclipsePhases: true,
+      fleuronArchPortal: true,
       saveDraftAction: true,
       publishAction: true,
       publishUpdateAction: true,

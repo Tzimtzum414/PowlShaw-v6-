@@ -416,15 +416,64 @@ export type SelfHostedFontKey = (typeof SELF_HOSTED_FONTS)[number];
 export const INDENT_MODES = ["cjk_indent", "modern_block"] as const;
 export type IndentMode = (typeof INDENT_MODES)[number];
 
-export const FLEURON_STYLES = ["ivy", "asterism", "triple_zero"] as const;
+/**
+ * Five Round-2 locked V6 inline SVG fleuron styles (`04 §3.1`, `AST-22`, `D60`).
+ * Studio pickers render `ACTIVE_FLEURON_STYLES` exclusively; `FLEURON_STYLES`
+ * preserves legacy keys so persisted DB JSON and locked P2 tests remain valid.
+ */
+export const ACTIVE_FLEURON_STYLES = [
+  "cjk_rings",
+  "feather",
+  "twig",
+  "eclipse_phases",
+  "arch_portal",
+] as const;
+export type ActiveFleuronStyle = (typeof ACTIVE_FLEURON_STYLES)[number];
+
+export const LEGACY_FLEURON_STYLES = ["ivy", "asterism", "triple_zero"] as const;
+export type LegacyFleuronStyle = (typeof LEGACY_FLEURON_STYLES)[number];
+
+export const FLEURON_STYLES = [...ACTIVE_FLEURON_STYLES, ...LEGACY_FLEURON_STYLES] as const;
 export type FleuronStyle = (typeof FLEURON_STYLES)[number];
+
+export type FleuronStyleCompatInput =
+  FleuronStyle | "floral" | "cjk-rings" | "eclipse-phases" | "arch-portal";
+
+const FLEURON_STYLE_COMPAT_MAP: Readonly<Record<FleuronStyleCompatInput, ActiveFleuronStyle>> =
+  Object.freeze({
+    cjk_rings: "cjk_rings",
+    "cjk-rings": "cjk_rings",
+    triple_zero: "cjk_rings",
+    feather: "feather",
+    twig: "twig",
+    ivy: "twig",
+    floral: "twig",
+    eclipse_phases: "eclipse_phases",
+    "eclipse-phases": "eclipse_phases",
+    asterism: "eclipse_phases",
+    arch_portal: "arch_portal",
+    "arch-portal": "arch_portal",
+  });
+
+/**
+ * Normalizes canonical, legacy (`ivy` / `asterism` / `triple_zero` / `floral`),
+ * and kebab-case UI variant keys into one of the 5 active V6 fleuron keys.
+ */
+export function normalizeFleuronStyle(
+  style: FleuronStyleCompatInput | null | undefined,
+): ActiveFleuronStyle {
+  if (!style) return "cjk_rings";
+  return Object.hasOwn(FLEURON_STYLE_COMPAT_MAP, style)
+    ? FLEURON_STYLE_COMPAT_MAP[style]
+    : "cjk_rings";
+}
 
 export const workTypographyConfigSchema = z.object({
   displayFont: z.enum(SELF_HOSTED_FONTS).default("genryumin"),
   bodyFont: z.enum(SELF_HOSTED_FONTS).default("source_han_serif"),
   measureWidth: z.enum(["narrow_32", "standard_40", "wide_44"]).default("standard_40"),
   indentMode: z.enum(INDENT_MODES).default("cjk_indent"),
-  fleuronStyle: z.enum(FLEURON_STYLES).default("ivy"),
+  fleuronStyle: z.enum(FLEURON_STYLES).default("cjk_rings"),
   /** Explicit author opt-in to expose read-only `raw_custom_css` & leading `/* ... *\/` note after reveal (`04 §3.2`, `D75`). */
   shareCustomCssSource: z.boolean().default(false),
 });
