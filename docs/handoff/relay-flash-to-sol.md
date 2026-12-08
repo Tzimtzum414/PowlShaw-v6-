@@ -103,6 +103,8 @@ pnpm build
 4. **未做**（不在 P6 后端范围）：`archive` 快照导出路由、`/salon` 页面的 server actions/Route Handlers 接线、页面级 no-store 验证。合订本只提供 `SalonThreadAnthologyBundle`（`works` + `skippedSlugs`），四入口（章节页/插图/气泡/全站检索）的 UI 复用仍需 UI 棒落地。
 5. **既有 flake**：`tests/p1-v6-rework.test.ts:69` 在并行满载下偶发 5s 超时（单跑 9/9 稳定），与 P6 无关。
 6. **外部联调顺手修（非 P6，已单独提交）**：`apps/web/src/server/search/documents.ts` 的 `rebuildReviewSearchDocument` 原 `LEFT JOIN submissions` 指向 V5 表名，V6 50 表只有 `event_submissions`（`reviews.submission_id` 即引用它），真实重建会抛 `no such table: submissions`。已改为 `LEFT JOIN event_submissions` 并新增 `tests/search-review-document.test.ts`（2 例：published 生成 review 文档 + FTS、draft 删除文档），聚焦 14 例全绿。该修复的正文依赖 `apps/web/src/lib/server/search-text.ts` 原先未跟踪，已随 `7723451` 入库（干净检出的 `tsc` 才不会 TS2307）。该问题由并发迁移会话发现，不属于 P6 规格范围。
+8. **P5 检索车道托管（2026-12-09 04:15）**：`b2a4f68` 已把 eb4155c4 冻结的 8 个检索/FTS 文件整体入库（`apps/web/scripts/import-bundle.ts`、`apps/web/scripts/verify-migration.ts`、`apps/web/src/server/search/documents.ts`、`apps/web/src/server/queries/search{,-directory}.ts`、`apps/web/src/lib/server/search-segmenter.ts`、两个测试文件）。其中 `apps/web/scripts/import-bundle.ts` 与 `verify-migration.ts` 自 `b2a4f68` 起由**迁移会话 t19 托管**（`eb4155c4` 无 pending turn、运行时不可唤醒、03:29 后零写入）。t19 编辑前若 `git status --short --` 这两文件非空，说明存在第三方写入，先停手核对，不要覆盖。
+
 7. **灾备观察**：`apps/web/src/server/backup/bundle.ts` 的 `dumpDatabase` 会遍历 `TABLE_NAMES`（含 8 张休眠表）做全库快照读取；静态审计判 PASS（非业务入口），relay 建议措辞保持“静态零入口；休眠表仅存在于 contracts 注册表与灾备全表快照”。
 
 ---
