@@ -22,7 +22,7 @@ export * from "./dto/salon-lore.ts";
 export * from "./dto/discovery.ts";
 export * from "./dto/views.ts";
 export * from "./dto/actions.ts";
-export { countNetWords, type NetWordNode } from "./algorithms/word-count.ts";
+export { countNetWords, extractVisibleText, type NetWordNode } from "./algorithms/word-count.ts";
 export * from "./algorithms/rebinding.ts";
 export * from "./algorithms/imposition.ts";
 export * from "./algorithms/shuffle.ts";
