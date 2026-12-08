@@ -1,55 +1,103 @@
-# Relay: ds4.1flash → GPT-6.2 Sol
+# Relay：`ds4.1flash` → `GPT-6.2 Sol`（P6 · 讨论室后端 / 静态 `/lab`）
 
-- 阶段: **P5 交付（07 共读 / 批注 / 读评 / 私密抽屉与收件箱）**，P5 范围门禁全绿；P4 红队收束在同一工作树并行进行中（见 §4）。
-- 分支: `feat/core`；P5 代码提交 `3697147 feat(core): p5 flash full build, exhaustive tests & self-audit`（P4 基线 `4af8cf6 docs(core): record P4 local sign-off and consumer entrypoints`）。
-- P5 门禁（该提交在独立干净 worktree 复跑）: `pnpm verify` **PASS**（60 files / **1361 passed**，含 `format:check`、`lint`、`typecheck`、`test`、`db:fk-check` 50 表 0 FK）；`pnpm build` **PASS**（exit 0）；P5 套件 128 passed（`flash-p5-reading` 29 / `flash-p5-bubbles` 16 / `flash-p5-essays-inbox` 32 / `flash-p5-epub` 10 / `flash-p1-upload` 41）。
-- 主工作树当前 `pnpm verify` 红，原因是并行 P4 会话在**未提交**状态下新增的 `event_judges` / `review_postscripts` / `works.event_id` 用例与格式化未收束（见 §4 风险 5/6）；该树与本提交内容无关，P4 收束后须在干净树复跑双门禁。
+> 交接时间：2026-12-09 03:06 ｜ 分支 `feat/core` ｜ 本轮提交 **`b4be17d`**
+> 上一棒基线：`ca61809 fix(migration): preserve short reviews and filter vote noise`（外部并发会话提交）
+> 规格真相源：`docs/superpowers/specs/v6/08-salon-lore.md`、`09-home-archive-discovery.md`、`docs/handoff/DS41FLASH-EXECUTION-SPEC.md` §P6、`docs/handoff/tasks-flash-p6.md`
 
-## 1 P5 高危索引
+---
 
-- `apps/web/src/server/reading/permissions.ts:278-339` `resolveBubbleTarget`：三 target_type 族（`work` / `work_chapter` / `book_chapter`）统一 `taken_down`→404、剧透→403；work visibility 允许 `published` / `members_only`；`:221-256` `loadReadingAccess` / `loadChapterAccess`（`concluded_members_readonly` 不短路已报名慢读成员）；`:186-220` `isChapterUnlocked`。
-- `apps/web/src/server/reading/enroll.ts:112-178` 报名（幂等、`spoiler_lock_enabled` 重置约定）；`:179-247` `syncReadingProgress`——滚动前沿单调不回退（`sendBeacon` 乱序 20 次仍前进）；`:250-252` `isChapterNoteParagraph`（`-1` 哨兵）。
-- `apps/web/src/server/reading/bubbles.ts:252-365` 创建（整章总批空引文/零偏移、非总批必须引文、书章引用经服务端解析 id）；`:366-447` 撤回占位 `[批注已撤回]`；`:448-551` 回帖 20 并发；`:552-615` 反应 toggle；`:515` `bubble_replied` 通知内联写入（跳过自回复）。
-- `apps/web/src/server/reading/essays.ts:55-154` 引用词数服务端复核（`<blockquote>` 口径 + 客户端值取 max）、`max_spoiler_chapter_index` 折叠、`taken_down` 阻断、`reading:<slug>` 缓存标签；`:155-173` 公开读评列表。
-- `apps/web/src/server/reading/bubble-queries.ts:119-278` 列表聚合（反应/附言计数、`isMine`），`user_id` 止步于本模块；`:150` 整章总批 `paragraph_index = -1` 同路径。
-- `apps/web/src/server/notifications/inbox.ts:32-141` 摘要/分页/已读（recipient 作用域、分页上限）；`:142-190` RSS token 轮换；`apps/web/src/server/notifications/rss.ts:21-43` SHA-256 存 hash、`:44-163` RSS 输出过滤（禁言/撤回/删除/held/members_only/未揭面作者，XML 转义）。
-- `apps/web/src/server/reading/drawer.ts:48-124` 私密抽屉（草稿仅 `members_only`、`taken_down` 书 slug 置空、问笺 pending 计数）。
-- `apps/web/src/server/uploads/authorize.ts:50-65` `reading_book` 授权：`taken_down` 走 `target_not_found`；`uploads/pipeline.ts:360-420` 重上传前拒 `taken_down`/`copyright_basis` 非法，`await splitEpub`（流式）后复用旧 `reading_chapters.id`。
-- `apps/web/src/lib/server/epub-splitter.ts:389-484` 64 KiB 分片 `Unzip` 流式解包（2000 entry / 500 MiB 上限、非 ZIP 快速失败），`:487-553` `splitEpub`。
+## 0. TL;DR
 
-## 2 P5 变更
+- MT-P6-01…09 的后端/服务端读模型全部落地并提交；**17 个 P6 测试文件、417 条用例全绿**（要求 ≥80）。
+- **双门禁全绿**：`pnpm verify` exit 0（87 文件 / 1936 passed / 23 skipped；`db:fk-check` 50 表、FTS5 ok、0 FK 违规），`pnpm build` exit 0（`cacheComponents` 静态壳预渲染、CSP 哈希白名单通过）。
+- 唯一**不可在 core worktree 修**的缺口是页面层（t8 终审 F1）：`/salon`、`/salon/notes`、`/salon/threads`、`/salon/threads/[id]`、`/lab` 在 core 与 `powlshaw-ui` HEAD `5df29b1` 均不存在。服务端壳已就绪，等 UI worktree 接线后重开终审。
+- t8 另外 3 条 findings（F2 byline 署名口径、F3 30 篇读路径上限、F4 cache key 归一化）**已修复并补测试**。
 
-新增：`server/reading/{permissions,enroll,queries,workbench,bubbles,bubble-queries,essays,drawer}.ts`、`server/notifications/{inbox,rss}.ts`、15 个 Route Handler（`api/reading/**` 9、`api/private/{drawer,inbox,read,rss-token,summary}`、`api/inbox/rss/[token]`）、4 个 P5 测试 + `flash-p1-upload` 流式 EPUB 用例。
-修改：`lib/server/epub-splitter.ts`（流式 + 章节 identity 由 pipeline 复用 id）、`server/uploads/{authorize,pipeline}.ts`（D07/D75 0 秒拒绝与版权前置校验）、`docs/handoff/tasks-flash-p5.md`、`tests/flash-p1-upload.test.ts`。
+---
 
-## 3 P5 与规格偏差（Sol 须裁决）
+## 1. 本轮交付（提交 `b4be17d`，28 files / +16937）
 
-1. **未建 `server/notifications/emit.ts`**：冻结 `NotificationRow.type` 枚举（`packages/contracts/src/entities/identity.ts:67-76`）无「报名/读评发布」类型，契约冻结窗口外不得改；现仅 `bubble_replied` 在 `bubbles.ts:515` 内联写入。报名/读评通知需契约窗口补枚举后实现。
-2. **未建 `server/reading/personal.ts`**：个人主页读记/读评聚合已由 P3 `server/auth/author-profile.ts:459-540` 提供（公开读评 + 书未下架），避免双份投影。
-3. **通知清理**未新增逻辑：`server/backup/cleanup.ts:228-253` 已按 180d/1000 条/365d unread 规则清理，`cleanup-expired` 已覆盖。
-4. **图片固有宽高**沿用 P3 `uploads/pipeline.ts:225-247 rewriteImageSources`（`<img width height>`），`media_assets` 仅有 `is_bright`（无宽高列），故未新增列。
-5. 写路由统一 `authenticateRequest` 验库 + `privateJson`（`Cache-Control: private, no-store`）；读路由复用 `resolveBubbleTarget` / `loadChapterAccess`，不读 `x-ps-internal-user`。
+| 路径 | 职责与关键语义 |
+| --- | --- |
+| `apps/web/src/server/salon/references.ts` | 三种引用语法：`/works/<slug>`、`@slug`、`[[标题]]`（标题冲突取 `initial_published_at` 最新、并列按 `id` 升序）；围栏/行内代码内片段忽略；首现保序；**resolve 后按 workId 去重截断 30**（`SALON_REFERENCE_MAX`）；`draft/pending_review/submitted_sealed` 丢弃，`members_only` 仅 `allowMembersOnly`；单条参数化 `IN (...)`，不拼正文 |
+| `apps/web/src/server/salon/microcards.ts` | 引用卡：只计 `work_marks.is_public = 1` 的 done/wish/非空 memo；任一 credit 未揭面 → 整卡署名「匿名」；`normalizeMicroCardWorkIds` 去重保序 |
+| `apps/web/src/server/salon/quotes.ts` | 摘句 `source_work_id` + `source_ref_json` 冻结：public 帖只允许 `published` + 全 credit 揭面 + 章节 `published`，否则 403 `blind_work_public_quote_blocked`（不泄露是否存在）；members_only 帖可盲引但 `source` 恒 `null`、快照仍写、署名降级 `stage_alias_code` → `匿名`；`book_chapter` 公共一律 403 + 共读门禁（报名/未下架/防剧透）；`taken_down` 一律 404；章节按非草稿 `sort_order ASC, slug ASC, id ASC` 的 1-based 序号 |
+| `apps/web/src/server/salon/write.ts` | `SALON_EDIT_WINDOW_MS = 30 * 60 * 1000`；`SALON_REPLY_MAX_LENGTH = 4000`；发帖/编辑/删帖/回复；物理单层 `salon_replies`（回楼 + `replies_count` + 楼主 `salon_replied` 通知，自回复不通知）；软删占位（清空标题/正文/引文源/引用，`is_collapsed=1`, `collapsed_reason='deleted'`）；有回复软删、无回复硬删幂等；**byline 口径**：`authorSlug` 必须 actor 认领 **且被本帖引用作品或摘句源署名**，否则 403 `author_not_owned`（`requireReferencedOwnedAuthor`）；quote 署名降级优先于笔名 |
+| `apps/web/src/server/salon/anthology.ts` | 合订本触发：`SALON_ANTHOLOGY_MIN_WORKS = 3`；复用 `loadAnthologyBundle`；draft/members_only/taken_down 落 `skippedSlugs`；去重保序；读路径复用 30 上限 |
+| `apps/web/src/server/salon/notify.ts` | 回复通知写入（摘录上限 100），通知类型/去重受 `packages/contracts` 白名单约束 |
+| `apps/web/src/server/salon/index.ts` | **页面唯一消费入口**：references / microcards / quotes / notify / write / 读模型 / anthology / lab 桶导出 |
+| `apps/web/src/server/queries/salon.ts` | `loadSalonPortalView`（5+7 门廊）、`loadSalonNotesView`（`YYYY-MM` 月度刻度聚合 + 分页 + 成员口径）、`loadSalonThreadsView`（`single/anthology/free/all` × `latest/active` 智能筛选排序）、`loadSalonThreadDetailView`（楼层锚号 / 首层引用 `#01` / 只看楼主）；`'use cache'` 外壳 `getSalon*View` + `cacheTag`；viewer 私有分支走 `withPrivateNoStore`；非法 `?month=` 归一化为 `null` 后才进缓存键 |
+| `apps/web/src/server/queries/lab.ts` | `/lab` 纯静态总厅：只读 `SITE_COPY.pages.lab` + `LAB_CATALOG_IDS`/`LAB_CATALOG_STATUS`，**零 DB**；`getLabHallViewCached` 用 `'use cache'` + `cacheTag('lab')` |
+| `apps/web/src/server/auth/rate-limit.ts` | `ACTION_POLICIES` 新增 `salon_post`(10/10m)、`salon_post_update`(30/10m)、`salon_reply`(30/10m)、`salon_delete`(20/10m)（注：spec 写的 `lib/rate-limit.ts` 已迁移到 `server/auth/rate-limit.ts`） |
+| `tests/flash-p6-*.test.ts` ×17 | 见 §3 |
 
-## 4 P4 验收结论与已知风险
+共享冻结契约零改动：`packages/contracts/**`、`packages/db/**`、`next.config.ts`、CSP 脚本、`package.json`、`pnpm-lock.yaml` 均未触碰；无 `as any` / `@ts-ignore` / `lucide-react` 裸引用 / `md:` 前缀 / `/lab/*` 子路由 / `/api/media/lore` / 8 张休眠表读写。
 
-- 提交链：`25ad5d9` flash 全量构建（clean tree 55 files / 1256 passed）→ `6ce7fbe` 先锁红队用例 → `6419791` Sol 破防收敛 → `4af8cf6` 本地签收；`4af8cf6` 干净树 `pnpm verify` PASS（57 files / 1322 passed / 8 skipped）、`pnpm build` PASS。
-- 迁移结论：bundle-v4 685 作品 / 24 媒体 / **5,133 唯一评议**；两轮重复导入 5133→0；`reviewer_user_id`、`judge_id` 导入后全 NULL；733 篇长评；规格 4,697 与实现差异源于合并单元格去重后的唯一化，已在 P4 relay 记录。
-- **已知风险（Sol 红队重点）**：
-  1. `lib/server/xlsx-bridge.ts:66-120` 公式 `'` 转义与 `_ps_meta` 注入面；导入侧前导空白/公式反序列化。
-  2. 截止前经矩阵/摘录/互引反推投稿顺序或未交稿评议正文（`reviews/queries.ts:279-345` 折叠必须覆盖全部入口）。
-  3. `held` 答复经 RSS / 主页 / 收件箱绕过影子禁言或未揭面泄漏（P5 RSS 已过滤，仍需跨入口一致性测试）。
-  4. 匿名 staff 门闩在 `submitted_sealed` 截稿边界与 cron 解封竞态（`events/state.ts:266-395`）。
-  5. **schema/迁移漂移**：`packages/db/src/schema/works.ts:159 works.eventId` 在 `migrations/0000` + `0003` 中无对应列；并行会话新增的 `verify-migration.ts checkWorkContentQuality` 会 `no such column: event_id`。收束前必须补 migration delta（或回退该检查），否则双门禁不可能绿。
-  6. `event_judges` / `review_postscripts` 导入（types/import/verify 未提交改动）须与 bundle 版本、幂等键、PII 零外泄规则一起复核。
+---
 
-## 5 铁律（P5）
+## 2. 双门禁证据（2026-12-09 03:03–03:05）
 
-[x] I-01 无 `export const dynamic/runtime`；[x] I-02 P5 无 cron，未新增内部写路由；[x] I-03 所有写路径 `authenticateRequest` 验库；[x] I-04 无 `Math.random()`/总数统计；[x] I-05 章节 id 重分割保持、媒体 UUID 名；[x] I-06 影子禁言在 RSS/抽屉/读评过滤；[x] I-07 匿名赛道剧透四入口同一 gate；[x] I-08 剧透锁复用 07 双分支，不短路已报名慢读成员；[x] I-09 D73 8 表零读写；[x] I-10 `user_id` 不进 DTO/RSS（仅 `isMine`）；[x] I-11 未触 UI/契约；[x] I-12 `after()` 缓存排水 + 内容带 `s-maxage` 标签。
+- `pnpm verify` → **exit 0**
+  - `prettier --check .`：clean
+  - `eslint .`：clean
+  - `tsc --noEmit`：clean
+  - Vitest：`Test Files 87 passed (87)` / `Tests 1936 passed | 23 skipped (1959)`
+  - `db:fk-check`：`50 tables, FTS5 ok, 0 FK violation(s), integrity ok`
+- `pnpm build` → **exit 0**（Turbopack + `cacheComponents: true`；`ƒ Proxy (Middleware)`，静态/Partial Prerender 清单正常输出）
 
-## 6 红队靶点（P5）
+复现：
 
-1. 锁定章节经章节页 / 插图签名 / 气泡列表 / 全站检索任一路径泄漏（四入口必须同时 403/404/零条）。
-2. `navigator.sendBeacon` 乱序把小号进度回滚（前沿必须单调）。
-3. 整章总批（`-1`）被模糊匹配到具体段落，反绕过剧透锁或把附言挂错章。
-4. 20 并发回帖丢失 / 计数错乱 / 事务死锁。
-5. `taken_down` 后签名 URL、阅读缓存或 RSS 条目仍可读。
+```bash
+pnpm exec vitest run tests/flash-p6-        # 17 files / 417 cases
+pnpm verify
+pnpm build
+```
+
+---
+
+## 3. 堆量测试网（要求 ≥80，实际 417）
+
+17 文件：`write` 52、`redteam` 44、`contract-conformance` 40、`salon-queries` 39、`crosscheck-write` 36、`crosscheck-quotes` 33、`salon-quotes` 32、`d73-static-audit` 19+10（spawn/清单双组）、`crosscheck-queries` 28、`references` 21、`integration` 19、`crosscheck-write-fixes` 14、`notify` 11、`anthology-filter` 10、`lab` 9、`microcards` 9、`takedown` 7。
+
+覆盖矩阵（摘）：
+- **08 §1.1–1.6 写路径**：三种引用语法/代码块遮蔽/去重保序/30 上限/标题冲突/可见性过滤；`referenced_work_ids_json` 与单篇 `source_work_id`；编辑按首现序重写、可清空；30:00 可编辑 / 30:00.001 `edit_window_expired`；非本人 403；`authorSlug` 认领但未被引用署名 → 403 且不落库。
+- **§3.1–3.4 读模型**：5+7 门廊游客/成员同组条目；notes 月度刻度（2026-12 计数 6）、分页、成员可见性；threads 四筛选 × 两排序；楼层锚号 / 引用 `#01` / 只看楼主；朱砂微匣只计 `is_public=1`；合订本 ≥3 触发与 `skippedSlugs`。
+- **安全与降级**：`D48/D53/D75` 盲引 public 三连 403、members_only 快照不泄源、署名匿名/阶段代称；`D22` `takeDownWork` 游客全表面消失/成员降级壳/微匣降级；软删/硬删/幂等；通知 `salon_replied` 与自回复不通知；限流四键配额与 429 `retryAfterSeconds`。
+- **`D73` 硬边界**：静态总厅 7 项零 DB；全流程后 8 张休眠表 0 行；路由/代理边界（`/lab/*` 与 `/api/media/lore` 404、`/lore*` 308 → `/lab`）；`lore.mode` 未注册；`events.capabilities_config_json` 仅 3 活跃键 + 5 哨兵键。
+- **契约对拍**：读模型 DTO 与 `@powlshaw/contracts` 逐字段一致；`cacheTag` 对齐注册表；`pnpm db:fk-check` 复用。
+
+---
+
+## 4. 已知缺口 / 风险（交给 Sol 与 UI 棒）
+
+1. **F1（blocker，core 不可修）**：五个页面不存在。UI 接线契约：
+   - 只从 `apps/web/src/server/salon/index.ts` 取读模型/写入函数，禁止直连 `queries/salon.ts` 以外的私有层；
+   - 动态 viewer 分支必须 `withPrivateNoStore(...)`，静态壳才能留在 `'use cache'`；
+   - `/lab` 单页 no-store，7 项不可点击（BP 对决 `待上线` / `pawlkmon go` `策划中`）。
+2. **提交树 ≠ 门禁工作树**：门禁跑在含外部并发脏文件的工作树上；`b4be17d` 按白名单未纳入：
+   - `apps/web/src/app/(editorial)/home/page.tsx`、`(editorial)/wander/page.tsx`、`(prologue)/page.tsx` 的 `export const instant = false;`
+   - `apps/web/src/server/seo/feed.ts` + `tests/flash-p3-feed.test.ts` 的 notes 锚点修复（`/salon/notes#note-<id>`）。
+
+   这些属于其他会话（同 cwd `session-cdd4df4e`）或 UI 棒；Sol 在干净检出上跑门禁若出现差异，先确认这两组文件归属，**不得用 `git checkout <rev> -- <他人路径>` 强行回退**（本轮已因此撞过车）。
+3. **F2 语义已按 spec 收紧**：byline 需要“被本帖引用/摘句作品署名”。若 UI 提供笔名下拉，请按此口径过滤候选，避免 403 体验。若产品判断应放宽为“仅认领”，需先改 spec 再改测试，勿单边改码。
+4. **未做**（不在 P6 后端范围）：`archive` 快照导出路由、`/salon` 页面的 server actions/Route Handlers 接线、页面级 no-store 验证。合订本只提供 `SalonThreadAnthologyBundle`（`works` + `skippedSlugs`），四入口（章节页/插图/气泡/全站检索）的 UI 复用仍需 UI 棒落地。
+5. **既有 flake**：`tests/p1-v6-rework.test.ts:69` 在并行满载下偶发 5s 超时（单跑 9/9 稳定），与 P6 无关。
+6. **灾备观察**：`apps/web/src/server/backup/bundle.ts` 的 `dumpDatabase` 会遍历 `TABLE_NAMES`（含 8 张休眠表）做全库快照读取；静态审计判 PASS（非业务入口），relay 建议措辞保持“静态零入口；休眠表仅存在于 contracts 注册表与灾备全表快照”。
+
+---
+
+## 5. Sol 下一棒建议顺序
+
+1. 先锁红队：把 `tests/flash-p6-salon-redteam.test.ts` 视为不可篡改基线，新增破防用例（越权编辑/删帖、通知伪造、缓存串号、`taken_down` 竞态、`?month=` 注入、30 篇边界、8 表零写入）。
+2. 复核 F2/F3/F4 修复点：`write.ts` `requireReferencedOwnedAuthor`、`anthology.ts` 30 cap、`queries/salon.ts` month 归一化。
+3. UI 棒落地五页面后，在**含 UI 的合并树**上重跑 `pnpm verify` + `pnpm build`，再重开 t8 终审（`kind=review`, `reviewedTaskId` 指向本棒实现任务）。
+4. 更新 `docs/handoff/state-core.md` 与 `relay-flash-to-sol.md`（本轮已覆写）。
+
+---
+
+## 6. 协同日志
+
+- `92468b2 Merge branch 'main' into feat/core`（外部会话）：P5 消费者桥接 13 文件合入。
+- `ca61809 fix(migration): preserve short reviews and filter vote noise`（外部会话）：只含 4 个迁移文件，46 passed / 3 skipped。
+- `b4be17d feat(core): P6 discussion salon backend, static /lab hall and stacked test net`（本棒）。
+- 外部会话已确认停止改写 4 个 legacy 迁移文件；本棒提交不触碰 `tools/legacy-migration/**`。
