@@ -79,10 +79,20 @@ pnpm build
 
 ## 4. 已知缺口 / 风险（交给 Sol 与 UI 棒）
 
-1. **F1（blocker，core 不可修）**：五个页面不存在。UI 接线契约：
-   - 只从 `apps/web/src/server/salon/index.ts` 取读模型/写入函数，禁止直连 `queries/salon.ts` 以外的私有层；
-   - 动态 viewer 分支必须 `withPrivateNoStore(...)`，静态壳才能留在 `'use cache'`；
-   - `/lab` 单页 no-store，7 项不可点击（BP 对决 `待上线` / `pawlkmon go` `策划中`）。
+1. **F1（blocker，core 不可修）**：五个页面不存在。UI 接线契约（只从 `apps/web/src/server/salon/index.ts` 取公共 API，禁止跨目录直连 `queries/salon.ts` 之外的私有层）：
+
+| 路由 | 数据入口 | 缓存 / 动态契约 | 页面必须落地 |
+| --- | --- | --- | --- |
+| `/salon` | `getSalonPortalView(viewer)`：`viewer === null` 走 `'use cache'`（`cacheTag('salon','salon:notes','salon:threads')`）；已登录 viewer 直读 DB | 页面先经 `cookies()` / `getSessionActor()` 解出 viewer，天然动态；guest 分支保留缓存 | 5 条 notes + 7 条 threads 门廊、月度刻度入口、筛选/排序、朱砂微匣、合订本按钮 |
+| `/salon/notes` | `getSalonNotesView(month)`：`month` 仅接受 `YYYY-MM`，非法值归 `null` 后进缓存键 | `'use cache'`；`searchParams.month` 使页面动态 | 月度刻度、按日/月分组、`#note-<id>` 锚号 |
+| `/salon/threads` | `getSalonThreadsView(smartFilter, sort)`：`all / single_work / anthology / free` × `activity / created` | `'use cache'`；`searchParams` 使页面动态 | 智能筛选条、置顶/活跃排序、1 篇 vs ≥3 篇徽标 |
+| `/salon/threads/[id]` | `loadSalonThreadDetailView(handle.client, id, viewer, { cursor, limit }, now)`（viewer 决定未揭面/共读可见性） | 不进 `'use cache'`；页面按 viewer 直读 | 楼层 `#post-<id>` 锚号、引用微匣、合订本按钮、回复/编辑/删除入口 |
+| `/lab` | `getLabHallViewCached()`：只读 `SITE_COPY.pages.lab` + `LAB_CATALOG_IDS/STATUS`，零 DB | `'use cache'` + `cacheTag('lab')`，**不要**加 no-store | 7 项不可点击编目（BP 对决 `待上线` / `pawlkmon go` `策划中`） |
+
+   补充口径：
+   - 页面动态化用 `cookies()` / `getSessionActor()` 或 `await connection()`（参照 `apps/web/src/app/(editorial)/desk/_data.ts:39`、`apps/web/src/app/(book)/works/_loader.ts:41`）；`withPrivateNoStore()` 是 **Route Handler 的 Headers helper**（`apps/web/src/server/http/private-response.ts:12`），RSC 页面不可用。
+   - `/lab` 的缓存是正向收益（`apps/web/src/server/queries/lab.ts:80-84`），不要为了"no-store"把它动态化；`/salon` 的 guest 分支同理。
+   - 写入口（`createSalonPost` / `updateSalonPost` / `deleteSalonPost` / `createSalonReply` / `deleteSalonReply`）只能经 Server Actions 或写 Route Handler 调用，且必须先 `getSession()` 验库（`AGENTS.md §3.1`），不要复用页面 viewer。
 2. **提交树与门禁树的外部差异（已用干净树复核，仍有 3 个前置）**：`b4be17d` 之后为闭合干净检出又补了两个**依赖提交**：`7723451`（`apps/web/src/lib/server/search-text.ts`，`documents.ts:16` 的必需依赖，原先未跟踪）与 `8eca086`（`apps/web/src/server/http/origin.ts`，已提交的 r2 测试 `tests/flash-r2-auth-hardening.test.ts:18` 的必需依赖，原先未跟踪）。干净树复跑（§2.1）仍发现以下**外部前置**，Sol 合并前必须确认归属：
    - UI 三页 `apps/web/src/app/(editorial)/home/page.tsx`、`(editorial)/wander/page.tsx`、`(prologue)/page.tsx` 需要 `export const instant = false;` 才能冷构建（属 UI 棒，core worktree 按 `AGENTS.md §2.3` 不写 UI 路由）。
    - `apps/web/src/server/seo/feed.ts` + `tests/flash-p3-feed.test.ts` 的 notes 锚点修复（`/salon/notes#note-<id>`）仍只在工作树未提交。
