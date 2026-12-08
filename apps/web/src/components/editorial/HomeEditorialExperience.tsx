@@ -222,7 +222,7 @@ export function HomeEditorialExperience({
                 <EmptyState message={emptyCopy.homeRecentWorks} />
               </div>
             ) : (
-              <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-sheet)]">
+              <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-panel)]">
                 {recentWorks.map((work, idx) => (
                   <div
                     key={work.slug}
@@ -291,7 +291,7 @@ export function HomeEditorialExperience({
             </Link>
           </div>
 
-          <div className="mt-4 overflow-x-auto border-y border-[var(--border-panel)] bg-[var(--bg-sheet)]">
+          <div className="mt-4 overflow-x-auto border-y border-[var(--border-panel)] bg-[var(--bg-panel)]">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b border-[var(--border-hair)] bg-[var(--bg-whisper)]">
@@ -393,7 +393,7 @@ export function HomeEditorialExperience({
               <EmptyState message={emptyCopy.homeBulletins} />
             </div>
           ) : (
-            <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-sheet)] px-4 py-1">
+            <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-panel)] px-4 py-1">
               {bulletins.map((item, bIdx) => {
                 const dateLabel = item.publishedAt.slice(0, 10);
                 const itemKey = `${item.publishedAt}-${bIdx}`;

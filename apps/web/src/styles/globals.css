@@ -993,7 +993,7 @@ dialog.ps-paper-drawer[open] {
   display: none;
 }
 .ps-bulletin-summary:hover {
-  background-color: var(--bg-whisper);
+  background-color: var(--bg-panel-hover);
 }
 .ps-bulletin-summary::before {
   content: "";
