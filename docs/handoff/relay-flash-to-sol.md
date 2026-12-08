@@ -95,7 +95,7 @@ pnpm build
    - 写入口（`createSalonPost` / `updateSalonPost` / `deleteSalonPost` / `createSalonReply` / `deleteSalonReply`）只能经 Server Actions 或写 Route Handler 调用，且必须先 `getSession()` 验库（`AGENTS.md §3.1`），不要复用页面 viewer。
 2. **提交树与门禁树的外部差异（已用干净树复核，仍有 3 个前置）**：`b4be17d` 之后为闭合干净检出又补了两个**依赖提交**：`7723451`（`apps/web/src/lib/server/search-text.ts`，`documents.ts:16` 的必需依赖，原先未跟踪）与 `8eca086`（`apps/web/src/server/http/origin.ts`，已提交的 r2 测试 `tests/flash-r2-auth-hardening.test.ts:18` 的必需依赖，原先未跟踪）。干净树复跑（§2.1）仍发现以下**外部前置**，Sol 合并前必须确认归属：
    - UI 三页 `apps/web/src/app/(editorial)/home/page.tsx`、`(editorial)/wander/page.tsx`、`(prologue)/page.tsx` 需要 `export const instant = false;` 才能冷构建（属 UI 棒，core worktree 按 `AGENTS.md §2.3` 不写 UI 路由）。
-   - `apps/web/src/server/seo/feed.ts` + `tests/flash-p3-feed.test.ts` 的 notes 锚点修复（`/salon/notes#note-<id>`）仍只在工作树未提交。
+   - ~~`apps/web/src/server/seo/feed.ts` + `tests/flash-p3-feed.test.ts` 的 notes 锚点修复~~ 已由 P6 作者提交为 `19c43d9`（notes 项落 `/salon/notes#note-<id>`，threads 保留 `/salon/threads/<id>`；feed 19/19 绿）。
    - `tests/flash-r2-auth-hardening.test.ts`（提交 `b445d0d`）在**干净检出上仍有 2 例失败**：它期望的 `apps/web/src/proxy.ts` + `apps/web/src/server/auth/session-store.ts` 改动仍在共享工作树未提交；其中 `proxy.ts` 的未提交差异会**删除 `INTERNAL_USER_HEADER` / `signInternalUser` 签名注入**，属安全面变更，captain 未替其作者提交，需鉴权车道复核后自行落盘。
 
    Sol 在干净检出上跑门禁若出现差异，先确认上述文件归属，**不得用 `git checkout <rev> -- <他人路径>` 强行回退**（本轮已因此撞过车）。
