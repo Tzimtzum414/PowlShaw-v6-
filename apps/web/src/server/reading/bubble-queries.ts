@@ -134,35 +134,67 @@ export async function listMarginBubbles(
     return failure(GATE_DENIAL[reason], 403);
   }
 
-  const gateArgs = [actorId, lookup.chapter.id, actorId];
+  return loadTargetBubbles(client, actorId, "book_chapter", lookup.chapter.id);
+}
+
+export async function listWorkMarginBubbles(
+  client: Reader,
+  actorId: string,
+  targetType: "work" | "work_chapter",
+  targetId: string,
+): Promise<MarginBubbleViewDto[]> {
+  const result = await loadTargetBubbles(client, actorId, targetType, targetId);
+  return result.ok ? [...result.bubbles] : [];
+}
+
+async function loadTargetBubbles(
+  client: Reader,
+  actorId: string | null,
+  targetType: "work" | "work_chapter" | "book_chapter",
+  targetId: string,
+): Promise<BubbleListSuccess> {
+  const bookChapter = targetType === "book_chapter";
+  const readableBubbles = bookChapter
+    ? READABLE_BUBBLES
+    : `LEFT JOIN work_chapters c ON m.target_type = 'work_chapter' AND c.id = m.target_id
+       JOIN works w ON w.id = COALESCE(c.work_id, m.target_id)`;
+  const visibility = bookChapter
+    ? BUBBLE_VISIBILITY
+    : `m.target_type = ? AND m.target_id = ?
+       AND w.visibility IN ('published', 'members_only')
+       AND (m.target_type = 'work' OR c.visibility IN ('published', 'members_only'))
+       AND (m.visibility = 'co_reading_shared' OR m.user_id = ?)`;
+  const gateArgs = bookChapter ? [actorId, targetId, actorId] : [targetType, targetId, actorId];
+  const order = bookChapter
+    ? `(CASE WHEN ch.id = ? THEN 0 ELSE 1 END), m.paragraph_index ASC`
+    : "m.paragraph_index ASC";
   const [rows, reactionResult, replyResult] = await client.batch(
     [
       {
         sql: `SELECT m.id, m.display_name, m.user_id, m.visibility, m.paragraph_index,
                    m.char_offset_start, m.char_offset_end, m.quote_exact, m.quote_prefix,
                    m.quote_suffix, m.note_text, m.created_at, m.updated_at, a.slug AS author_slug
-              FROM margin_bubbles m ${READABLE_BUBBLES}
+              FROM margin_bubbles m ${readableBubbles}
               LEFT JOIN authors a ON a.id = m.author_id
-             WHERE ${BUBBLE_VISIBILITY}
-             ORDER BY (CASE WHEN m.paragraph_index = ? THEN 0 ELSE 1 END),
-                      m.paragraph_index ASC, m.created_at ASC, m.id ASC`,
-        args: [...gateArgs, CHAPTER_NOTE_PARAGRAPH_INDEX],
+             WHERE ${visibility}
+             ORDER BY ${order}, m.created_at ASC, m.id ASC`,
+        args: bookChapter ? [...gateArgs, CHAPTER_NOTE_PARAGRAPH_INDEX] : gateArgs,
       },
       {
         sql: `SELECT r.bubble_id, r.user_id, r.display_name, r.kind
-              FROM margin_bubbles m ${READABLE_BUBBLES}
+              FROM margin_bubbles m ${readableBubbles}
               JOIN margin_bubble_reactions r ON r.bubble_id = m.id
-             WHERE ${BUBBLE_VISIBILITY}
+             WHERE ${visibility}
              ORDER BY r.created_at ASC, r.id ASC`,
         args: gateArgs,
       },
       {
         sql: `SELECT r.id, r.bubble_id, r.user_id, r.display_name, r.content_text, r.created_at,
                    a.slug AS author_slug
-              FROM margin_bubbles m ${READABLE_BUBBLES}
+              FROM margin_bubbles m ${readableBubbles}
               JOIN margin_bubble_replies r ON r.bubble_id = m.id
               LEFT JOIN authors a ON a.id = r.author_id
-             WHERE ${BUBBLE_VISIBILITY}
+             WHERE ${visibility}
              ORDER BY r.created_at ASC, r.id ASC`,
         args: gateArgs,
       },

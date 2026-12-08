@@ -294,8 +294,8 @@ export async function resolveBubbleTarget(
 ): Promise<ReadingLookup<{ target: BubbleTarget }>> {
   if (targetType === "work") {
     const result = await client.execute({
-      sql: "SELECT id, visibility FROM works WHERE id = ? LIMIT 1",
-      args: [targetRef],
+      sql: "SELECT id, visibility FROM works WHERE id = ? OR slug = ? LIMIT 1",
+      args: [targetRef, targetRef],
     });
     const row = result.rows[0];
     if (!row) return { ok: false, reason: "not_found" };
@@ -307,12 +307,17 @@ export async function resolveBubbleTarget(
   }
 
   if (targetType === "work_chapter") {
+    const separator = targetRef.indexOf(":");
+    const slugPair =
+      separator > 0 && separator < targetRef.length - 1
+        ? { workSlug: targetRef.slice(0, separator), chapterSlug: targetRef.slice(separator + 1) }
+        : null;
     const result = await client.execute({
       sql: `SELECT c.id AS id, c.visibility AS chapter_visibility,
                    w.id AS work_id, w.visibility AS work_visibility
               FROM work_chapters c JOIN works w ON w.id = c.work_id
-             WHERE c.id = ? LIMIT 1`,
-      args: [targetRef],
+             WHERE c.id = ? OR (w.slug = ? AND c.slug = ?) LIMIT 1`,
+      args: [targetRef, slugPair?.workSlug ?? "", slugPair?.chapterSlug ?? ""],
     });
     const row = result.rows[0];
     if (!row) return { ok: false, reason: "not_found" };

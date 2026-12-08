@@ -22,6 +22,7 @@ import { loadWorkCredits, type WorkCredit } from "./credits.ts";
 import { readNumber, readString } from "./drafts.ts";
 import { isPublicWorkSlug, isUlidLike } from "./ids.ts";
 import { canSelfWithdrawWork } from "./withdraw.ts";
+import { listWorkMarginBubbles } from "../reading/bubble-queries.ts";
 
 export interface WorkViewer {
   readonly id: string;
@@ -33,6 +34,7 @@ export interface ViewerStateParams {
   readonly slug: string;
   readonly viewer: WorkViewer;
   readonly now?: Date;
+  readonly chapterSlug?: string | null;
 }
 
 function visibleTo(viewer: WorkViewer, work: { visibility: string }, isAuthor: boolean): boolean {
@@ -134,6 +136,26 @@ export async function loadPrivateWorkViewerState(
       : Promise.resolve(false),
   ]);
 
+  let bubbles: MarginBubbleViewDto[] = [];
+  if (work.visibility === "published" || work.visibility === "members_only") {
+    let chapterId = work.id;
+    let targetType: "work" | "work_chapter" = "work";
+    if (params.chapterSlug) {
+      const chapter = await client.execute({
+        sql: `SELECT id FROM work_chapters
+               WHERE work_id = ? AND slug = ? AND visibility IN ('published', 'members_only')
+               LIMIT 1`,
+        args: [work.id, params.chapterSlug],
+      });
+      chapterId = chapter.rows[0]?.["id"] === undefined ? "" : String(chapter.rows[0]["id"]);
+      targetType = "work_chapter";
+    }
+    bubbles =
+      chapterId === ""
+        ? []
+        : await listWorkMarginBubbles(client, params.viewer.id, targetType, chapterId);
+  }
+
   return {
     workSlug: work.slug,
     isWorkAuthor,
@@ -141,6 +163,6 @@ export async function loadPrivateWorkViewerState(
     blindStageAliasCode: isWorkAuthor ? blindAlias(credits, params.viewer.id) : null,
     ownAuthors: mine,
     myMark: mark,
-    bubbles: [] satisfies readonly MarginBubbleViewDto[],
+    bubbles,
   };
 }
