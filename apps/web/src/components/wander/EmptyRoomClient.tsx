@@ -567,9 +567,9 @@ export function EmptyRoomClient({
       const newId = makeShortBlockId(existingIds);
       const idx = blocks.length;
       const col = idx % 3;
-      const row = Math.floor(idx / 3) % 4;
-      const x = clamp(210 + col * 280 + ((idx * 37) % 60) - 30, 110, 890);
-      const y = clamp(150 + row * 155 + ((idx * 29) % 40) - 20, 95, 655);
+      const row = Math.floor(idx / 3) % 3;
+      const x = clamp(240 + col * 260 + ((idx * 37) % 44) - 22, 180, 820);
+      const y = clamp(230 + row * 145 + ((idx * 29) % 32) - 16, 200, 560);
 
       const nextBlock: RoomCanvasBlock = {
         id: newId,
@@ -1192,7 +1192,14 @@ export function EmptyRoomClient({
           <button
             type="button"
             aria-pressed={block.orientation === "vertical"}
-            onClick={() => patchPrimaryBlock((b) => ({ ...b, orientation: "vertical" }))}
+            onClick={() =>
+              patchPrimaryBlock((b) => ({
+                ...b,
+                orientation: "vertical",
+                x: clamp(b.x, 150, 850),
+                y: clamp(b.y, 260, 500),
+              }))
+            }
             className={`min-h-[34px] cursor-pointer border px-2.5 transition-colors max-sm:min-h-[44px] ${
               block.orientation === "vertical"
                 ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
@@ -1289,6 +1296,14 @@ export function EmptyRoomClient({
             {wanderCopy.drawAction}
           </ArictiaButton>
 
+          <ArictiaButton tone="secondary" onClick={handleArrangeRoom}>
+            {wanderCopy.arrangeRoomAction}
+          </ArictiaButton>
+
+          <ArictiaButton tone="ink" onClick={handleShuffleRoom}>
+            {wanderCopy.shuffleRoomAction}
+          </ArictiaButton>
+
           {/* Lightweight Pool Filter (`全站随机 / 作品摘句 / 评议金句`) */}
           <div
             role="group"
@@ -1314,14 +1329,6 @@ export function EmptyRoomClient({
               );
             })}
           </div>
-
-          <ArictiaButton tone="secondary" onClick={handleArrangeRoom}>
-            {wanderCopy.arrangeRoomAction}
-          </ArictiaButton>
-
-          <ArictiaButton tone="ink" onClick={handleShuffleRoom}>
-            {wanderCopy.shuffleRoomAction}
-          </ArictiaButton>
 
           {/* Icon-only Handwritten Note & Grid/Crop Marks Toggle (per user Q7) */}
           <div className="inline-flex items-center gap-1 border-l border-[var(--border-hair)] pl-2.5">
@@ -1527,7 +1534,8 @@ export function EmptyRoomClient({
                 top: `${(block.y / LOGICAL_H) * 100}%`,
                 transform: `translate(-50%, -50%) rotate(${block.rotation}deg)`,
                 writingMode: block.orientation === "vertical" ? "vertical-rl" : "horizontal-tb",
-                maxHeight: block.orientation === "vertical" ? "78%" : undefined,
+                maxHeight: block.orientation === "vertical" ? "64%" : undefined,
+                overflowY: block.orientation === "vertical" ? "auto" : undefined,
               }}
             >
               {/* Vermilion Pin Dot when `固定` is active */}

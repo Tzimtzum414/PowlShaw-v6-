@@ -40,6 +40,14 @@ function normalizePoolForPrePaintScript(lines: readonly string[]): readonly stri
   });
 }
 
+function isSamePool(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /*
  * Prologue vertical-spine composition (`09 §2.1`, `02 §5.1.1`, `refactoring-ui §2.1 / §3.6`):
  * - Zero subtitle text per user alignment; icon-only 4-paper switcher + day/night toggle in top-right.
@@ -54,11 +62,12 @@ export default async function ProloguePage() {
   const liveData = await getPrologueCachedData().catch(() => null);
   const copy = liveData?.copy ?? SITE_COPY.prologue;
 
-  // Use admin-configured DB pool when customized; otherwise default to user's curated 12 lines (`抽取库.txt`)
+  // Use admin-configured DB pool when customized (value-compared since `'use cache'` clones arrays);
+  // otherwise default to user's curated 12 lines (`抽取库.txt`)
   const isCustomDbPool =
     liveData !== null &&
-    liveData.epigraphPool !== DEFAULT_EPIGRAPH_POOL &&
-    liveData.epigraphPool.length > 0;
+    liveData.epigraphPool.length > 0 &&
+    !isSamePool(liveData.epigraphPool, DEFAULT_EPIGRAPH_POOL);
   const rawPool = isCustomDbPool ? liveData.epigraphPool : PROLOGUE_CURATED_EPIGRAPH_POOL;
   const epigraphPool = normalizePoolForPrePaintScript(rawPool);
   const initialEpigraph = epigraphPool[0] ?? PROLOGUE_CURATED_EPIGRAPH_POOL[0];

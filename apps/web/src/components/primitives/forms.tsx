@@ -86,14 +86,16 @@ export function PaperButton({
       <button
         type={type}
         disabled={isDisabled}
-        className={`inline-flex min-h-[44px] items-center justify-center bg-transparent px-2 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em] underline-offset-[0.2em] transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
+        className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 bg-transparent px-2 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em] underline-offset-[0.2em] transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
           isDisabled
             ? "cursor-not-allowed border-b border-dashed border-[var(--border-control)] text-[var(--ink-muted)]"
             : "cursor-pointer text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
         } ${className}`.trim()}
         {...rest}
       >
-        [ {busy ? busyLabel : children} ]
+        <span aria-hidden="true">[</span>
+        <span className="inline-flex items-center gap-1.5">{busy ? busyLabel : children}</span>
+        <span aria-hidden="true">]</span>
       </button>
     );
   }
@@ -102,7 +104,7 @@ export function PaperButton({
     <button
       type={type}
       disabled={isDisabled}
-      className={`inline-flex min-h-[44px] items-center justify-center px-5 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em] transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
+      className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 px-5 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em] transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
         isDisabled
           ? "cursor-not-allowed border border-dashed border-[var(--border-control)] bg-transparent text-[var(--ink-muted)]"
           : "cursor-pointer border border-[var(--ink-primary)] bg-transparent text-[var(--ink-primary)] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-editorial)]"
