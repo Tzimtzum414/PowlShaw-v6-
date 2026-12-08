@@ -27,8 +27,9 @@ import sanitizeHtml from "sanitize-html";
 import { getDatabase, type LibsqlClient } from "../../../packages/db/src/client.ts";
 import { getStorageProvider, type StorageProvider } from "../src/server/storage/index.ts";
 import { sanitizeWorkHtml } from "../src/lib/server/workskin-sandbox.ts";
-import { plainText } from "../src/server/works/adjacent.ts";
+import { buildSearchExcerpt, searchBodyText } from "../src/lib/server/search-text.ts";
 import { SENTENCE_SENTINEL, buildSegmentedColumns } from "../src/lib/server/search-segmenter.ts";
+import { rebuildReviewSearchDocument } from "../src/server/search/documents.ts";
 import { renderReviewBodyHtml } from "../src/lib/server/review-body-html.ts";
 import type {
   BundleManifest,
@@ -418,13 +419,17 @@ function buildImportedWorkSearchPayload(
   contentHtml: string,
   bundledPlainText: string,
 ): ImportedWorkSearchPayload | null {
-  const body = plainText(bundledPlainText.length > 0 ? bundledPlainText : contentHtml);
+  // Canonical visible text (`extractVisibleText` "count") is derived from the stored
+  // HTML first; the bundle's precomputed `plainText` is only the PDF/scan fallback.
+  // Import, cron and the reveal drain therefore write byte-identical body columns.
+  const fromHtml = searchBodyText(contentHtml);
+  const body = fromHtml.length > 0 ? fromHtml : searchBodyText(bundledPlainText);
   if (body.length === 0 && title.length === 0) return null;
   const titleColumns = buildSegmentedColumns(title);
   const titleWithHookColumns = buildSegmentedColumns(`${title} ${subtitleHook}`.trim());
   const bodyColumns = buildSegmentedColumns(body);
   return {
-    excerpt: body.slice(0, 200),
+    excerpt: buildSearchExcerpt(body),
     titleSegTokens: titleColumns.segTokens,
     titleBigramTokens: titleColumns.bigramTokens,
     titleWithHookSegTokens: titleWithHookColumns.segTokens,
@@ -535,7 +540,7 @@ async function ensureImportedWorkSearchIndex(
   if (payload === null) return;
 
   const existing = await deps.client.execute({
-    sql: "SELECT rowid, visibility_scope FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
+    sql: "SELECT rowid, visibility_scope, plain_excerpt_text FROM search_documents WHERE doc_type = 'work' AND entity_id = ? LIMIT 1",
     args: [input.workId],
   });
   let rowid = Number(existing.rows[0]?.["rowid"] ?? 0);
@@ -592,7 +597,19 @@ async function ensureImportedWorkSearchIndex(
         bigramTokens: payload.titleWithHookBigramTokens,
       },
     );
-  if (hasTokens && titleCurrent && !documentInserted) return;
+  // The excerpt is part of the same projection as the FTS tokens: an operator rename or
+  // a content edit can change it while the tokens still look current, so converge it too.
+  const excerptStale =
+    !documentInserted && String(existing.rows[0]?.["plain_excerpt_text"] ?? "") !== payload.excerpt;
+  if (excerptStale) {
+    await deps.client.execute({
+      sql: `UPDATE search_documents
+               SET plain_excerpt_text = ?, updated_at = ?
+             WHERE rowid = ?`,
+      args: [payload.excerpt, deps.nowIso, rowid],
+    });
+  }
+  if (hasTokens && titleCurrent && !excerptStale && !documentInserted) return;
   // Missing, tokenless or stale-title rows are rebuilt; a healthy row was returned above.
   await deps.client.execute({
     sql: `INSERT OR REPLACE INTO search_documents_fts
@@ -883,6 +900,12 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
 
   const reviewRows = await deps.client.execute("SELECT id FROM reviews");
   const reviewIds = new Set(reviewRows.rows.map((row) => String(row.id)));
+  // R7: every imported review owns a `review` search document. The producer converges
+  // both a fresh row and a row left unindexed by an older import, so a re-run (or a
+  // resumed half-finished import) is idempotent.
+  for (const reviewId of reviewIds) {
+    await rebuildReviewSearchDocument(deps.client, reviewId, deps.nowIso);
+  }
   for (const postscript of manifest.reviewPostscripts ?? []) {
     if (!reviewIds.has(postscript.reviewId)) {
       counters["review_postscripts"] ??= emptyCounter();

@@ -196,7 +196,7 @@ export function extractSearchTerms(raw: string): readonly string[] {
   for (const sentence of splitSentences(query)) {
     for (const word of segmentWords(sentence)) terms.add(word);
     for (const bigram of sentenceBigramTokens(sentence).split(" ")) {
-      if (bigram.length > 1) terms.add(bigram);
+      if (bigram.length > 1 && bigram !== SENTENCE_SENTINEL) terms.add(bigram);
     }
   }
   for (const word of segmentWords(query)) terms.add(word);
@@ -275,10 +275,20 @@ function buildMatchPredicate(
   }
   const pattern = likePattern(raw);
   if (pattern === "%%") return null;
+  // 01 §4 R7 / I-12 — the short-query and FTS-failure branch must still search the
+  // body, not only the 200-char excerpt. The FTS content table stores the same
+  // space-separated word tokens the segmenter wrote, so a code-point LIKE over
+  // `body_seg_tokens` is a real SQL path over the whole body (never a MATCH).
   const columns = ["sd.plain_excerpt_text", ...titleColumns];
+  const columnSql = columns.map((column) => `${column} LIKE ? ESCAPE '\\'`).join(" OR ");
+  const bodyTokensSql = `sd.rowid IN (
+      SELECT rowid FROM search_documents_fts
+       WHERE search_documents_fts.title_seg_tokens LIKE ? ESCAPE '\\'
+          OR search_documents_fts.body_seg_tokens LIKE ? ESCAPE '\\'
+    )`;
   return {
-    sql: `(${columns.map((column) => `${column} LIKE ? ESCAPE '\\'`).join(" OR ")})`,
-    args: columns.map(() => pattern),
+    sql: `(${columnSql} OR ${bodyTokensSql})`,
+    args: [...columns.map(() => pattern), pattern, pattern],
   };
 }
 
@@ -305,12 +315,22 @@ async function runDocumentGroup(
   build: (match: MatchPredicate, useFts: boolean) => GroupQuery,
 ): Promise<readonly Row[]> {
   if (selectSearchMatchStrategy(raw) === "fts") {
+    let ftsError: unknown = null;
     try {
       const match = buildMatchPredicate(raw, true, titleColumns);
       if (match !== null) return await executeGroup(client, build(match, true));
-    } catch {
-      // 09 §3 — a malformed MATCH expression must never fail the whole search.
+    } catch (error) {
+      ftsError = error;
     }
+    // 09 §3 — a malformed MATCH expression must never fail the whole search, but the
+    // failure must stay observable: a silent catch hid broken FTS rows behind LIKE.
+    // The LIKE branch is the documented fallback (I-12), not a mask; if it also
+    // fails, its error propagates to the caller.
+    console.warn("[search] FTS MATCH failed; falling back to LIKE", {
+      queryChars: Array.from(normalizeSearchQuery(raw)).length,
+      columns: titleColumns.join(","),
+      error: ftsError instanceof Error ? ftsError.message : String(ftsError),
+    });
   }
   const match = buildMatchPredicate(raw, false, titleColumns);
   if (match === null) return [];

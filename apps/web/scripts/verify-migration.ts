@@ -15,7 +15,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getDatabase, type LibsqlClient } from "../../../packages/db/src/client.ts";
 import { getStorageProvider, type StorageProvider } from "../src/server/storage/index.ts";
-import { plainText } from "../src/server/works/adjacent.ts";
+import { buildSearchExcerpt, searchBodyText } from "../src/lib/server/search-text.ts";
 import { buildSegmentedColumns } from "../src/lib/server/search-segmenter.ts";
 import { readBundleManifest, DEFAULT_BUNDLE_DIR } from "./import-bundle.ts";
 import type {
@@ -1043,6 +1043,42 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
          HAVING COUNT(sd.rowid) > 1
        )`,
   );
+  // R7: every imported review must own a `review` document linked to its submission's
+  // work. Reviews with no submission (historical free-standing sheets) stay public.
+  const indexableReviews = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM reviews r
+      WHERE r.deleted_at IS NULL
+        AND (r.submission_id IS NULL OR EXISTS (
+          SELECT 1 FROM event_submissions s JOIN works w ON w.id = s.work_id
+           WHERE s.id = r.submission_id AND w.visibility IN ('published', 'members_only')
+        ))`,
+  );
+  const alignedReviewDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM reviews r
+       JOIN search_documents sd ON sd.doc_type = 'review' AND sd.entity_id = r.id
+       JOIN search_documents_fts f ON f.rowid = sd.rowid
+      WHERE r.deleted_at IS NULL
+        AND length(f.body_seg_tokens) > 0
+        AND COALESCE(sd.related_work_id, '') = COALESCE(
+          (SELECT s.work_id FROM event_submissions s WHERE s.id = r.submission_id), '')
+        AND sd.visibility_scope IN ('public', 'members_only')`,
+  );
+  const residualReviewDocs = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count
+       FROM search_documents sd
+       JOIN reviews r ON r.id = sd.entity_id
+      WHERE sd.doc_type = 'review'
+        AND (r.deleted_at IS NOT NULL
+             OR (r.submission_id IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM event_submissions s JOIN works w ON w.id = s.work_id
+                WHERE s.id = r.submission_id AND w.visibility IN ('published', 'members_only'))))`,
+  );
+  const inactiveAtLeast = indexableReviews - Math.min(indexableReviews, alignedReviewDocs);
   const indexed = canonical + operatorRestricted;
   const ok =
     missingScope === 0 &&
@@ -1055,13 +1091,15 @@ async function checkSearchIndex(client: LibsqlClient, manifest: BundleManifest):
     fts >= indexed &&
     works >= manifest.works.length &&
     orphanWorkDocs === 0 &&
-    invalidScope === 0;
+    invalidScope === 0 &&
+    inactiveAtLeast === 0 &&
+    residualReviewDocs === 0;
   return {
     name: "search_index_complete",
     ok,
     detail: ok
       ? `${indexed}/${indexableWorks} indexable work documents (${canonical} public / ${operatorRestricted} operator-restricted) / ${alignedFts} aligned fts rows for ${works} works`
-      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} indexable_works=${indexableWorks} missing_scope=${missingScope} mis_scope=${misScope} residual_scope=${residualScope} duplicate=${duplicateIndexableDocs} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope}`,
+      : `documents=${documents} canonical=${canonical} operator_restricted=${operatorRestricted} aligned_fts=${alignedFts} fts=${fts} works=${works} indexable_works=${indexableWorks} missing_scope=${missingScope} mis_scope=${misScope} residual_scope=${residualScope} duplicate=${duplicateIndexableDocs} orphan_work_docs=${orphanWorkDocs} expected>=${manifest.works.length} invalid_scope=${invalidScope} indexable_reviews=${indexableReviews} aligned_review_docs=${alignedReviewDocs} missing_review_docs=${inactiveAtLeast} residual_review_docs=${residualReviewDocs}`,
   };
 }
 
@@ -1077,10 +1115,10 @@ async function checkSearchEncoding(client: LibsqlClient, manifest: BundleManifes
     const id = String(work.id);
     const title = String(work.title ?? "");
     const hook = String(work.subtitle_hook ?? "");
-    const storedBody = plainText(String(work.content_html ?? ""));
+    const storedBody = searchBodyText(String(work.content_html ?? ""));
     const bundled = manifestById.get(id)?.plainText ?? "";
     const bodyCandidates = new Set(
-      [storedBody, plainText(bundled)].filter((candidate) => candidate.length > 0),
+      [storedBody, searchBodyText(bundled)].filter((candidate) => candidate.length > 0),
     );
     if (bodyCandidates.size === 0) bodyCandidates.add("");
     const titleOnly = buildSegmentedColumns(title);
@@ -1132,6 +1170,179 @@ async function checkSearchEncoding(client: LibsqlClient, manifest: BundleManifes
       violations.length === 0
         ? `${works.rows.length} works use canonical title/body segmentation and sentence sentinels`
         : violations.slice(0, 16).join(", "),
+  };
+}
+
+interface ProjectionRow {
+  readonly rowid: number;
+  readonly entity_id: string;
+  readonly related_work_id: string | null;
+  readonly visibility_scope: string;
+  readonly is_spoiler_zone: number;
+  readonly plain_excerpt_text: string;
+  readonly body: string | null;
+  readonly title: string;
+  readonly title_alt: string | null;
+  readonly related_expected: string | null;
+  readonly visibility: string | null;
+  readonly has_spoiler_warning: number | null;
+  readonly deleted_at: string | null;
+  readonly book_status: string | null;
+}
+
+const PROJECTION_QUERIES: readonly string[] = [
+  `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
+          sd.plain_excerpt_text, w.content_html AS body,
+          (w.title || ' ' || COALESCE(w.subtitle_hook, '')) AS title,
+          w.title AS title_alt,
+          NULL AS related_expected, w.visibility, NULL AS has_spoiler_warning,
+          NULL AS deleted_at, NULL AS book_status
+     FROM search_documents sd JOIN works w ON w.id = sd.entity_id
+    WHERE sd.doc_type = 'work'`,
+  `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
+          sd.plain_excerpt_text, r.body_markdown AS body,
+          (COALESCE(w.title, '') || ' ' || COALESCE(r.judge_display_name, '')) AS title,
+          NULL AS title_alt,
+          w.id AS related_expected, w.visibility, NULL AS has_spoiler_warning,
+          r.deleted_at, NULL AS book_status
+     FROM search_documents sd
+     JOIN reviews r ON r.id = sd.entity_id
+     LEFT JOIN event_submissions s ON s.id = r.submission_id
+     LEFT JOIN works w ON w.id = s.work_id
+    WHERE sd.doc_type = 'review'`,
+  `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
+          sd.plain_excerpt_text, e.content_html AS body,
+          (COALESCE(b.title, '') || ' ' || COALESCE(e.title, '')) AS title,
+          NULL AS title_alt,
+          NULL AS related_expected, e.visibility, e.has_spoiler_warning,
+          NULL AS deleted_at, b.status AS book_status
+     FROM search_documents sd
+     JOIN reading_essays e ON e.id = sd.entity_id
+     LEFT JOIN reading_books b ON b.id = e.book_id
+    WHERE sd.doc_type = 'essay'`,
+  `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
+          sd.plain_excerpt_text, c.sanitized_html AS body,
+          (COALESCE(b.title, '') || ' ' || COALESCE(c.title, '')) AS title,
+          NULL AS title_alt,
+          NULL AS related_expected, 'members_only' AS visibility, NULL AS has_spoiler_warning,
+          NULL AS deleted_at, b.status AS book_status
+     FROM search_documents sd
+     JOIN reading_chapters c ON c.id = sd.entity_id
+     LEFT JOIN reading_books b ON b.id = c.book_id
+    WHERE sd.doc_type = 'book_chapter'`,
+  `SELECT sd.rowid, sd.entity_id, sd.related_work_id, sd.visibility_scope, sd.is_spoiler_zone,
+          sd.plain_excerpt_text, p.body_markdown AS body,
+          COALESCE(p.title, '') AS title, NULL AS title_alt, NULL AS related_expected, p.visibility,
+          NULL AS has_spoiler_warning, p.deleted_at, NULL AS book_status
+     FROM search_documents sd
+     JOIN salon_posts p ON p.id = sd.entity_id
+    WHERE sd.doc_type = 'salon'`,
+];
+
+/**
+ * R7 — the projection must be exactly the canonical shape for every doc type, not
+ * just works: same excerpt policy, same scope vocabulary, same `_s_`-segmented body.
+ * A type with no documents is not a failure here (the importer writes works and
+ * reviews; essays/chapters/salon arrive at runtime), but any document that does
+ * exist is verified, and residual documents for deleted/taken-down entities fail.
+ */
+async function checkSearchProjection(client: LibsqlClient): Promise<Check> {
+  const violations: string[] = [];
+  let docs = 0;
+  for (const sql of PROJECTION_QUERIES) {
+    const result = await client.execute(sql);
+    docs += result.rows.length;
+    for (const raw of result.rows) {
+      const row = raw as unknown as ProjectionRow;
+      const label = `${String(row.entity_id).slice(0, 12)}:${String(row.rowid)}`;
+      if ((row.deleted_at ?? null) !== null && row.deleted_at !== "") {
+        violations.push(`${label}:residual_deleted`);
+        continue;
+      }
+      if (row.book_status === "taken_down") {
+        violations.push(`${label}:residual_taken_down`);
+        continue;
+      }
+      if (row.visibility_scope !== "public" && row.visibility_scope !== "members_only") {
+        violations.push(`${label}:scope_${row.visibility_scope}`);
+      }
+      const expectedScope =
+        row.visibility === "published" || row.visibility === "public"
+          ? "public"
+          : row.visibility === "members_only"
+            ? "members_only"
+            : null;
+      if (expectedScope !== null && row.visibility_scope !== expectedScope) {
+        violations.push(`${label}:scope_mismatch`);
+      }
+      if (String(row.related_work_id ?? "") !== String(row.related_expected ?? "")) {
+        violations.push(`${label}:related_mismatch`);
+      }
+      const fts = await client.execute({
+        sql: `SELECT title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens
+                FROM search_documents_fts WHERE rowid = ?`,
+        args: [row.rowid],
+      });
+      const ftsRow = fts.rows[0];
+      if (ftsRow === undefined) {
+        violations.push(`${label}:missing_fts`);
+        continue;
+      }
+      // Legacy works may carry the title-only shape; the combined title + hook shape is
+      // the canonical one. Both are accepted, exactly like `search_encoding_canonical`.
+      const titleCandidates = [String(row.title ?? "").trim()];
+      if (row.title_alt !== null && row.title_alt !== undefined) {
+        titleCandidates.push(String(row.title_alt).trim());
+      }
+      const titleMatches = titleCandidates.some((candidate) => {
+        const columns = buildSegmentedColumns(candidate);
+        return (
+          String(ftsRow["title_seg_tokens"]) === columns.segTokens &&
+          String(ftsRow["title_bigram_tokens"]) === columns.bigramTokens
+        );
+      });
+      if (!titleMatches) violations.push(`${label}:title_encoding`);
+      const expectedBody = searchBodyText(String(row.body ?? ""));
+      if (expectedBody.length > 0) {
+        const bodyColumns = buildSegmentedColumns(expectedBody);
+        if (
+          String(ftsRow["body_seg_tokens"]) !== bodyColumns.segTokens ||
+          String(ftsRow["body_bigram_tokens"]) !== bodyColumns.bigramTokens
+        ) {
+          violations.push(`${label}:body_encoding`);
+        }
+        const expectedExcerpt = buildSearchExcerpt(expectedBody);
+        if (String(row.plain_excerpt_text) !== expectedExcerpt) {
+          violations.push(`${label}:excerpt`);
+        }
+      }
+      const expectedSpoiler = row.has_spoiler_warning === 1 ? 1 : 0;
+      if (Number(row.is_spoiler_zone) !== expectedSpoiler) {
+        violations.push(`${label}:spoiler_zone`);
+      }
+    }
+  }
+  const ftsOrphans = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count FROM search_documents_fts f
+      LEFT JOIN search_documents sd ON sd.rowid = f.rowid WHERE sd.rowid IS NULL`,
+  );
+  const docsWithoutFts = await countWhere(
+    client,
+    `SELECT COUNT(*) AS count FROM search_documents sd
+      LEFT JOIN search_documents_fts f ON f.rowid = sd.rowid WHERE f.rowid IS NULL`,
+  );
+  const loreDocs = await countWhere(
+    client,
+    "SELECT COUNT(*) AS count FROM search_documents WHERE doc_type = 'lore'",
+  );
+  const ok = violations.length === 0 && ftsOrphans === 0 && docsWithoutFts === 0 && loreDocs === 0;
+  return {
+    name: "search_projection_canonical",
+    ok,
+    detail: ok
+      ? `${docs} documents across all doc types use the canonical excerpt/scope/segmentation; 0 fts orphans`
+      : `docs=${docs} violations=${violations.slice(0, 16).join(",")} fts_orphans=${ftsOrphans} docs_without_fts=${docsWithoutFts} lore_docs=${loreDocs}`,
   };
 }
 
@@ -1188,6 +1399,7 @@ export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrat
   checks.push(await checkSlugUniqueness(deps.client));
   checks.push(await checkSearchIndex(deps.client, manifest));
   checks.push(await checkSearchEncoding(deps.client, manifest));
+  checks.push(await checkSearchProjection(deps.client));
   checks.push(await checkDormantTables(deps.client));
   return { ok: checks.every((check) => check.ok), checks };
 }

@@ -6,7 +6,7 @@
  * directory or its facets. Full-text `/search` lives in `server/queries/search.ts`;
  * this module exclusively powers the AO3-style include/exclude directory.
  */
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 
 import {
   SEARCH_SORT_KEYS,
@@ -542,6 +542,7 @@ export async function getSearchDirectoryWorks(
   filter: SearchFilterQueryDto,
 ): Promise<SearchPageViewDto> {
   "use cache";
+  cacheLife("minutes");
   cacheTag("search-facets");
   const handle = await getDatabase();
   return searchDirectoryWorks(handle.client, filter);

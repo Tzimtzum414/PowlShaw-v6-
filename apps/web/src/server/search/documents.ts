@@ -256,6 +256,7 @@ interface EssayRow {
   readonly book_id: string | null;
   readonly book_title: string | null;
   readonly book_status: string | null;
+  readonly book_taken_down_at: string | null;
 }
 
 /** Rebuilds one reading-room `essay` document (gated to signed-in readers). */
@@ -266,7 +267,8 @@ export async function rebuildEssaySearchDocument(
 ): Promise<void> {
   const result = await writer.execute({
     sql: `SELECT e.id, e.title, e.content_html, e.visibility, e.has_spoiler_warning,
-                 b.id AS book_id, b.title AS book_title, b.status AS book_status
+                 b.id AS book_id, b.title AS book_title, b.status AS book_status,
+                 b.taken_down_at AS book_taken_down_at
             FROM reading_essays e
             LEFT JOIN reading_books b ON b.id = e.book_id
            WHERE e.id = ?
@@ -279,7 +281,7 @@ export async function rebuildEssaySearchDocument(
     return;
   }
   const essay = row as unknown as EssayRow;
-  if (essay.book_status === "taken_down") {
+  if (essay.book_status === "taken_down" || essay.book_taken_down_at !== null) {
     await deleteSearchDocument(writer, "essay", essayId);
     return;
   }
@@ -308,6 +310,7 @@ interface BookChapterRow {
   readonly book_id: string | null;
   readonly book_title: string | null;
   readonly book_status: string | null;
+  readonly book_taken_down_at: string | null;
 }
 
 /** Rebuilds one `book_chapter` document; taken-down books own none. */
@@ -318,7 +321,7 @@ export async function rebuildBookChapterSearchDocument(
 ): Promise<void> {
   const result = await writer.execute({
     sql: `SELECT c.id, c.title, c.sanitized_html, b.id AS book_id, b.title AS book_title,
-                 b.status AS book_status
+                 b.status AS book_status, b.taken_down_at AS book_taken_down_at
             FROM reading_chapters c
             LEFT JOIN reading_books b ON b.id = c.book_id
            WHERE c.id = ?
@@ -331,7 +334,11 @@ export async function rebuildBookChapterSearchDocument(
     return;
   }
   const chapter = row as unknown as BookChapterRow;
-  if (chapter.book_status === "taken_down" || chapter.book_id === null) {
+  if (
+    chapter.book_status === "taken_down" ||
+    chapter.book_taken_down_at !== null ||
+    chapter.book_id === null
+  ) {
     await deleteSearchDocument(writer, "book_chapter", chapterId);
     return;
   }
