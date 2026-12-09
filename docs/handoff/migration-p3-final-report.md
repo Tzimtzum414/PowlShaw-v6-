@@ -12,7 +12,7 @@
 | 跨活动同名作品 | 新增同届唯一标题回退，绑定 47 行（弦歌 30 / 星星的女孩，星星的梦 16 / 朝圣者 1 被数字格过滤） |
 | PII 高危 | 0（5144 个导入源全量审计；低危掩码 5） |
 | 两轮导入幂等 | 第二遍 works/reviews 两阶段 inserted 全 0、skipped 全量 |
-| `verify-migration` | 22/22 通过，exit 0（`final-v6/verify-report.json`） |
+| `verify-migration` | 22/22 通过，exit 0（`final-v7/verify-report.json`） |
 | `pnpm verify` | 105 文件 / 2086 passed、31 skipped，`db:fk-check` 50 表 0 违规 |
 | `pnpm build` | `Compiled successfully`（Turbopack + `cacheComponents`，CSP 脚本哈希收尾通过） |
 | 真实页面抽查 | 4 个被合并作品的规范页 200；第 4 届决赛页、第 5 届页、第 4 届冬活页均只渲染 1 张卡（3 处文本 = 标题/替代文本/aria）；评议卷渲染 5/7 条正文（另 2 条为短评换行差异）；HTML 无 `reviewer_user_id`/`judge_id`、无 `¶ñÄ§` 乱码 |
@@ -32,10 +32,10 @@
 
 ## 3. 最终产物（方案 A：单层届次事件）
 
-- DB：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v6/powlshaw-final.db`
-- 存储：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v6/storage/`（`media/legacy/` 77 个真实文件）
-- Bundle：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t36/`
-- 验证报告：`final-v6/verify-report.json`（22 项全绿）、`final-v6/verify-gate.log`、`final-v6/build-gate.log`
+- DB：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/powlshaw-final.db`
+- 存储：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/storage/`（`media/legacy/` 77 个真实文件）
+- Bundle：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t37/`
+- 验证报告：`final-v7/verify-report.json`（22 项全绿）、`final-v7/verify-gate.log`、`final-v7/build-gate.log`
 - 残留分类：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-quarantine-t27-*.{json,csv,md}`
 
 库内计数：events 36 / event_tracks 50 / authors 682 / works 682 / work_authors 682 /
@@ -65,8 +65,7 @@ UI 侧「届次闭包」改造（`docs/handoff/ui-round-aggregation-plan.md`）�
 
 1. **重复投稿折叠**：折叠后同一作品在同一届次只能有 1 条 `event_submissions`
    （`uniq_event_submission(event_id, work_id)`）。原实现只改 `eventId`，导致 52 条投稿被
-   `INSERT OR IGNORE` 静默丢弃、对应评议被 importer 拒收。现按 `eventId:workId` 保留
-   `sortOrder` 最小的一条，其余投稿的评议改挂保留稿并同步 `eventId`/`trackId`。
+   `INSERT OR IGNORE` 静默丢弃、对应评议被 importer 拒收。现按 `eventId:workId` 保留评议最多的一条（平局取 `sortOrder` 最小），其余投稿的评议改挂保留稿并同步 `eventId`/`trackId`。
 2. **长评四分位重算**：`is_long_review` 的口径是「正文 ≥240 字，或该 `event:track` 桶内字数前 25%」。
    折叠把多轮评议并入同一桶，若仍用折叠前的桶计算，`verify-migration` 的
    `reviews_free_alias_invariants` 会报 137 条 `is_long_review` 不一致。现在折叠后重算再落盘。
@@ -80,17 +79,17 @@ UI 侧「届次闭包」改造（`docs/handoff/ui-round-aggregation-plan.md`）�
 
 ```bash
 cd E:/Tzimtzum/powlshaw-core
-FIN="E:/Tzimtzum/powlshaw/.shared-local-data/final-v6"
+FIN="E:/Tzimtzum/powlshaw/.shared-local-data/final-v7"
 node --import ./scripts/ts-run.mjs tools/legacy-migration/src/cli.ts \
   --stage=all \
-  --out=E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t36
+  --out=E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t37
 
 export POWLSHAW_DB_URL="file:$FIN/powlshaw-final.db"
 export POWLSHAW_LOCAL_STORAGE_DIR="$FIN/storage"
 node --import ./scripts/ts-run.mjs apps/web/scripts/db-migrate.ts
-node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t36" --phase=works
-node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t36" --phase=reviews
-node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t36" --json
+node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t37" --phase=works
+node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t37" --phase=reviews
+node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t37" --json
 ```
 
 同届去重复核：
@@ -98,7 +97,7 @@ node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle
 ```bash
 python - <<'PY'
 import collections, hashlib, sqlite3
-db = sqlite3.connect("E:/Tzimtzum/powlshaw/.shared-local-data/final-v6/powlshaw-final.db")
+db = sqlite3.connect("E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/powlshaw-final.db")
 rows = db.execute("select e.edition_number,w.title,w.content_html from works w "
                   "join event_submissions s on s.work_id=w.id join events e on e.id=s.event_id")
 groups = collections.defaultdict(set)
@@ -114,8 +113,8 @@ PY
 ```bash
 cd apps/web
 INTERNAL_REWRITE_SECRET=p3-local-internal-rewrite-secret \
-POWLSHAW_DB_URL="file:.../final-v6/powlshaw-final.db" \
-POWLSHAW_LOCAL_STORAGE_DIR=".../final-v6/storage" \
+POWLSHAW_DB_URL="file:.../final-v7/powlshaw-final.db" \
+POWLSHAW_LOCAL_STORAGE_DIR=".../final-v7/storage" \
 node ./node_modules/.bin/next start -p 3427
 # /powlshaw/legacy-4-bef3b274、/powlshaw/legacy-5、/events/legacy-4-winter-2021、
 # /works/legacy-4-19226334、/reviews/legacy-4-bef3b274
