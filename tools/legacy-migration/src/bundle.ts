@@ -2161,30 +2161,41 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         }
       }
       // [option-a] 折叠后同一作品在同一届次只能有 1 条投稿（uniq_event_submission）。
-      // 保留 sortOrder 最小的一条，其余投稿的评议改挂保留稿并同步 event/track。
-      const keptSubmissionByEventWork = new Map<
-        string,
-        { id: string; eventId: string; trackId: string }
-      >();
-      const submissionRemap = new Map<string, { id: string; trackId: string }>();
-      const foldedSubmissions: typeof submissions = [];
-      for (const submission of submissions) {
-        const key = `${submission.eventId}:${submission.workId}`;
-        const kept = keptSubmissionByEventWork.get(key);
-        if (kept === undefined) {
-          keptSubmissionByEventWork.set(key, {
-            id: submission.id,
-            eventId: submission.eventId,
-            trackId: submission.trackId,
-          });
-          foldedSubmissions.push(submission);
-          continue;
+      // 优先保留评议最多的投稿，平局取较小的 sortOrder，其余投稿的评议改挂保留稿。
+      const reviewCountBySubmission = new Map<string, number>();
+      for (const { submissionId } of reviews) {
+        if (submissionId !== null) {
+          reviewCountBySubmission.set(
+            submissionId,
+            (reviewCountBySubmission.get(submissionId) ?? 0) + 1,
+          );
         }
-        submissionRemap.set(submission.id, { id: kept.id, trackId: kept.trackId });
+      }
+      const submissionKey = ({ eventId, workId }: BundleSubmission) => `${eventId}\u0000${workId}`;
+      const keptSubmissionByEventWork = new Map<string, BundleSubmission>();
+      for (const submission of submissions) {
+        const key = submissionKey(submission);
+        const kept = keptSubmissionByEventWork.get(key);
+        const reviewCount = reviewCountBySubmission.get(submission.id) ?? 0;
+        const keptCount = kept === undefined ? 0 : (reviewCountBySubmission.get(kept.id) ?? 0);
+        if (
+          kept === undefined ||
+          reviewCount > keptCount ||
+          (reviewCount === keptCount && submission.sortOrder < kept.sortOrder)
+        ) {
+          keptSubmissionByEventWork.set(key, submission);
+        }
+      }
+      const submissionRemap = new Map<string, BundleSubmission>();
+      const foldedSubmissions: BundleSubmission[] = [];
+      for (const submission of submissions) {
+        const kept = keptSubmissionByEventWork.get(submissionKey(submission))!;
+        if (kept.id === submission.id) foldedSubmissions.push(submission);
+        else submissionRemap.set(submission.id, kept);
       }
       if (submissionRemap.size > 0) {
         console.log(
-          `[option-a] folded ${submissionRemap.size} duplicate submissions into siblings`,
+          `[option-a] deduped ${submissionRemap.size} duplicate submissions (kept by review count)`,
         );
         submissions.splice(0, submissions.length, ...foldedSubmissions);
       }
@@ -2201,7 +2212,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         ) {
           reviews[index] = {
             ...review,
-            eventId: parentId ?? review.eventId,
+            eventId: remappedSubmission?.eventId ?? parentId ?? review.eventId,
             trackId: remappedSubmission?.trackId ?? trackId,
             submissionId: remappedSubmission?.id ?? review.submissionId,
           };
