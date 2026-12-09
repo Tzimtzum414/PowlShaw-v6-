@@ -8,14 +8,14 @@
 | 项 | 结果 |
 | --- | --- |
 | 真实源文件评议覆盖 | 源表 4357 个评议单元格 → 3538 条入库评议；残留 1075 行，**全部正文 hash 已存在于已导入评议中**，无正文丢失 |
-| 同届重复标题 | 695 works；同名不同内容按内容 hash 保留，真重复择一（t14，`17d11a6`） |
+| 同届重复标题 | 682 works；同名不同内容按内容 hash 保留，同届正文一致的副本择一（`dd286c1` 内容 hash pass + `overrides.yaml` 4 条 `canonicalSourceId`）；库内同届正文 hash 重复组 **0** |
 | 跨活动同名作品 | 新增同届唯一标题回退，绑定 47 行（弦歌 30 / 星星的女孩，星星的梦 16 / 朝圣者 1 被数字格过滤） |
-| PII 高危 | 0（5168 个导入源全量审计；低危掩码 5） |
+| PII 高危 | 0（5144 个导入源全量审计；低危掩码 5） |
 | 两轮导入幂等 | 第二遍 works/reviews 两阶段 inserted 全 0、skipped 全量 |
-| `verify-migration` | 22/22 通过，exit 0 |
-| `pnpm verify` | 2084 passed / 31 skipped，`db:fk-check` 50 表 0 违规 |
-| `pnpm build` | `Compiled successfully`（Turbopack + `cacheComponents`） |
-| 真实页面抽查 | 9 条路由 200；预赛页 419 张评议卡、《弦歌》行 15 张；决赛页《星星的女孩，星星的梦》行 16 张；PDF 媒体 307→200 且 sha256 与库内一致；HTML 无 `reviewer_user_id`/`judge_id` 泄露 |
+| `verify-migration` | 22/22 通过，exit 0（`final-v3/verify-report.json`） |
+| `pnpm verify` | 105 文件 / 2086 passed、31 skipped，`db:fk-check` 50 表 0 违规 |
+| `pnpm build` | `Compiled successfully`（Turbopack + `cacheComponents`，CSP 脚本哈希收尾通过） |
+| 真实页面抽查 | 4 个被合并作品的规范页 200；第 4 届决赛页、第 5 届页、第 4 届冬活页均只渲染 1 张卡（3 处文本 = 标题/替代文本/aria）；评议卷渲染 5/7 条正文（另 2 条为短评换行差异）；HTML 无 `reviewer_user_id`/`judge_id`、无 `¶ñÄ§` 乱码 |
 
 ## 2. 本轮修复（提交 `991dce7`）
 
@@ -32,42 +32,80 @@
 
 ## 3. 最终产物
 
-- DB：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v2/powlshaw-final.db`
-- 存储：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v2/storage/`（`media/legacy/` 78 个真实文件）
-- Bundle：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t27/`
-- 验证报告：`final-v2/verify-report.json`（22 项全绿）
+- DB：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v3/powlshaw-final.db`
+- 存储：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v3/storage/`（`media/legacy/` 77 个真实文件）
+- Bundle：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t33/`
+- 验证报告：`final-v3/verify-report.json`（22 项全绿）、`final-v3/verify-gate-t33.log`、`final-v3/build-gate-t33.log`
 - 残留分类：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-quarantine-t27-*.{json,csv,md}`
 
-库内计数：events 74 / event_tracks 139 / authors 695 / works 695 / work_authors 695 /
-event_submissions 746 / reviews 3538 / event_judges 166 / media_assets 78（全部与 manifest 对齐）。
+库内计数：events 74 / event_tracks 139 / authors 682 / works 682 / work_authors 682 /
+event_submissions 742 / reviews 3538 / event_judges 166 / media_assets 77（全部与 manifest 对齐）。
+
+## 3.1 同届重复作品合并（`dd286c1` + `overrides.yaml`）
+
+两条互补路径，均只保留 1 份正文、评议零丢失：
+
+1. **跨活动内容 hash 合并**（`tools/legacy-migration/src/bundle.ts`）：同 edition、正文
+   `contentHtml` 一致的副本合并为 1 个作品，submissions 改挂 canonical、media 转交、
+   同活动已有投稿时保守跳过。命中 6 对（神迹/卡西尼/注定坠落/海/志愿活动/牙），
+   另有 3 个归档副本被顺带合并（安娜朵莉亚的礼物外场副本、斩月(1)、白夜侠客行归档副本）。
+2. **源级 canonical**（`tools/legacy-migration/overrides.yaml`）：同活动内正文一致但标题
+   带变体后缀（`（2021冬活版）`、`（破晓"说明书"外场）`）或归档文件名乱码（`¶ñÄ§`）的副本，
+   用 `canonicalSourceId` 指向规范源。命中 4 条：下半场恶魔游戏（乱码 zip 成员，含
+   `第四届破晓.rar::…/奇幻组.zip::…` 两种嵌套形式）、白夜侠客行的外场副本、伞下的马基雅维利
+   的冬活 rar 成员、关于我给本文取了一个轻小说一样的长标题这件事的冬活 rar 成员。
+
+合并前逐一核对：被合并侧评议数均为 0（下半场共 7 条全在规范侧），因此 reviews 恒为 3538。
+最终 `682 + 3538` 与 manifest 完全一致，且库内不存在同届正文 hash 重复组（复核脚本见 §4）。
 
 ## 4. 复现
 
 ```bash
 cd E:/Tzimtzum/powlshaw-core
-FIN="E:/Tzimtzum/powlshaw/.shared-local-data/final-v2"
+FIN="E:/Tzimtzum/powlshaw/.shared-local-data/final-v3"
 node --import ./scripts/ts-run.mjs tools/legacy-migration/src/cli.ts \
-  --stage=export \
-  --out="E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t27" \
-  --clock="E:/Tzimtzum/powlshaw/.shared-local-data/literary-clock-t27.json"
+  --stage=all \
+  --out=E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t33
 
 export POWLSHAW_DB_URL="file:$FIN/powlshaw-final.db"
 export POWLSHAW_LOCAL_STORAGE_DIR="$FIN/storage"
 node --import ./scripts/ts-run.mjs apps/web/scripts/db-migrate.ts
-node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t27" --phase=works
-node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t27" --phase=reviews
-node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t27" --json
+node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t33" --phase=works
+node --import ./scripts/ts-run.mjs apps/web/scripts/import-bundle.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t33" --phase=reviews
+node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts --bundle "E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t33" --json
 ```
 
-页面复核（开发模式才能启用本地存储模拟器，`NODE_ENV=production` 会拒绝本地 provider）：
+同届去重复核：
+
+```bash
+python - <<'PY'
+import collections, hashlib, sqlite3
+db = sqlite3.connect("E:/Tzimtzum/powlshaw/.shared-local-data/final-v3/powlshaw-final.db")
+rows = db.execute("select e.edition_number,w.title,w.content_html from works w "
+                  "join event_submissions s on s.work_id=w.id join events e on e.id=s.event_id")
+groups = collections.defaultdict(set)
+for edition, title, html in rows:
+    if len(html or "") < 200: continue
+    groups[(edition, hashlib.sha256(html.encode()).hexdigest()[:16])].add(title)
+print({k: v for k, v in groups.items() if len(v) > 1})  # 期望 {}
+PY
+```
+
+页面复核（生产服务器需要 `INTERNAL_REWRITE_SECRET`，否则 proxy 对非 `/api/health` 一律 503）：
 
 ```bash
 cd apps/web
-INTERNAL_REWRITE_SECRET=dev-secret NODE_ENV=development \
-POWLSHAW_DB_URL="file:.../final-v2/powlshaw-final.db" \
-POWLSHAW_LOCAL_STORAGE_DIR=".../final-v2/storage" \
-node ./node_modules/next/dist/bin/next dev --port 3317
+INTERNAL_REWRITE_SECRET=p3-local-internal-rewrite-secret \
+POWLSHAW_DB_URL="file:.../final-v3/powlshaw-final.db" \
+POWLSHAW_LOCAL_STORAGE_DIR=".../final-v3/storage" \
+node ./node_modules/.bin/next start -p 3427
+# /powlshaw/legacy-4-bef3b274、/powlshaw/legacy-5、/events/legacy-4-winter-2021、
+# /works/legacy-4-19226334、/reviews/legacy-4-bef3b274
 ```
+
+> 构建注意：`next dev` 会生成 `.next/dev/`，其中保留未收尾的 CSP 占位符，会使
+> `pnpm build` 的 `phase0-csp.mjs` 断言失败。跑构建门禁前先停掉 dev 服务并删除
+> `apps/web/.next/dev`。
 
 ## 5. 残留 1075 行分类（可复现）
 
@@ -81,6 +119,16 @@ node ./node_modules/next/dist/bin/next dev --port 3317
 | duplicate_archival_review | 2 | 归档重复 |
 
 隔离清单：`migration-quarantine-t27-*`（逐行 CSV 含 sourceId/sheetName/cellKey/bodySha256）。
+
+> 该分类基于 `migration-bundle-t27`（695 works）。合并 13 个同届副本后作品数降为 682，
+> 隔离行本身仍以**评议单元格**为单位、不受作品去重影响；`true_missing_work` 的 24 个作品
+> 在只读源目录中确认无文件，需人工补源，禁止伪造占位作品。
+
+## 5.1 真实页面观察（非迁移缺陷）
+
+- 评议卷页（`/reviews/:slug`）没有 `id="work-<work-slug>"` 锚点，作品页「N 则当届评议 ↗」
+  的深链不会跳转到对应作品分组。属 `apps/web` UI worktree 的容器/锚点实现，迁移侧只确认
+  评议正文与计数正确（工作页显示 7 则、评议卷渲染其正文），未修改 UI 代码。
 
 ## 6. PDF 作品呈现说明
 
