@@ -105,7 +105,23 @@ node ./node_modules/.bin/next start -p 3427
 
 > 构建注意：`next dev` 会生成 `.next/dev/`，其中保留未收尾的 CSP 占位符，会使
 > `pnpm build` 的 `phase0-csp.mjs` 断言失败。跑构建门禁前先停掉 dev 服务并删除
-> `apps/web/.next/dev`。
+> `apps/web/.next/dev`。file DB 在 `next build` 多 worker 并行预渲染时偶发
+> `SQLITE_BUSY: database is locked`（`/home`），重试即可；如需彻底稳定，可先把 DB
+> 复制到独立路径再用 `TURSO_DATABASE_URL` 指向它。
+
+## 4.1 并发写冲突（收口时实际发生）
+
+同一工作树上有并行会话（backend-v6 audit）在 `git apply` / revert 自己的补丁。它两次把
+`tools/legacy-migration/src/{bundle,catalog,types}.ts` 回退到「无轮次层级」版本（18:13:40、
+18:15:59），造成 `ensureRoundSubmission is not defined` 与 bundle 失败。收口处置：
+
+- 备份被改写的工作树到 `E:/Tzimtzum/powlshaw-rescue-175516`、`E:/Tzimtzum/powlshaw-rescue-182124`；
+- `git checkout --` 从 HEAD 恢复迁移路径，外部会话的非迁移脏文件（`salon/write.ts`、
+  `ci.yml`、`state-core.md`、CSP/R3B 测试、`audit-v6/`）一律不碰；
+- 跑门禁时记录 `bundle.ts`/`catalog.ts` 的 mtime 前后一致，作为「闸门期间无并发写」的证据。
+
+结论：迁移路径的最终状态必须与 HEAD 一致；若再次出现 `parseRoundCode`/`resolveLongReviewRoundCode`
+缺失或 `ensureRoundSubmission is not defined`，先查是否被并行 revert，再恢复。
 
 ## 5. 残留 1075 行分类（可复现）
 
