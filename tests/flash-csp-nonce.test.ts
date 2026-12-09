@@ -785,29 +785,33 @@ const E2E_SECRET = "0123456789abcdef".repeat(4);
  * Handed off in the T6 report so `docs/handoff/state-core.md` can mirror it. A new
  * complete route that is not classified here fails the build-wiring test.
  */
-const PENDING_UI_HANDOFF_ROUTES = [
-  "/_specimen",
+const PENDING_UI_HANDOFF_ROUTES = [] as const;
+
+/**
+ * Routes rendered per request under a nonce. All `(editorial)` and `(prologue)` routes
+ * call `await connection()` (directly or via their data query) so `revalidateTag('site-copy')`
+ * or content updates never desynchronize Flight inline scripts from build-time hashes.
+ */
+const PER_REQUEST_NONCE_ROUTES = [
+  "/",
   "/about",
+  "/home",
+  "/lab",
   "/login",
   "/register",
   "/reset-password",
-  "/specimen",
-  ...Array.from({ length: 10 }, (_, index) => `/specimen/wheel/${index + 1}`),
+  "/salon",
+  "/salon/notes",
+  "/salon/threads",
+  "/search",
+  "/wander",
 ] as const;
-
-/**
- * Routes rendered per request under a nonce. `/home`, `/wander` and `/search` were
- * converted by Core; `/` joined them under ruling A (2026-12-08) because Next regenerates
- * its Flight payload with merged prefetch hints that no build-time hash can cover.
- */
-const PER_REQUEST_NONCE_ROUTES = ["/", "/home", "/wander", "/search"] as const;
 
 /** Prerendered HTML shells that never regenerate, so their hashes stay valid. */
 const HASH_ONLY_STATIC_ROUTES = [
   "/_forbidden",
   "/_global-error",
   "/_not-found",
-  "/specimen-book",
   "/robots.txt",
   "/sitemap.xml",
   ...PENDING_UI_HANDOFF_ROUTES,
@@ -1154,12 +1158,12 @@ e2e("production CSP on the real next start runtime", () => {
       expect(uncoveredInlineScripts(await response.text(), frozenHashes), pathname).toEqual([]);
     }
 
-    // The never-regenerating shells still use the ISR/build cache.
-    const first = await get("/about");
-    expect(first.headers.get("cache-control") ?? "").toMatch(/s-maxage=/);
-    const second = await get("/about");
-    expect(second.status).toBe(200);
-    expect(second.headers.get("x-nextjs-cache") ?? "").toMatch(/HIT|STALE/);
+    // All former handoff and P6 editorial routes now render per request under a fresh nonce.
+    for (const pathname of ["/about", "/login", "/register", "/reset-password", "/salon", "/lab"]) {
+      const response = await get(pathname);
+      expect(response.status, pathname).toBe(200);
+      await assertPerRequestCsp(response, pathname);
+    }
   });
   it("renders the gate per request with a fresh nonce and refreshes it on prologue tags", async () => {
     const first = await get("/");
