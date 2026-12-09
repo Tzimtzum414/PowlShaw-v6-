@@ -1,6 +1,6 @@
-# Core：CSP/ISR、检索回填与 P4 收敛收尾（2026-12-08）
+# Core：核验、迁移与交接账本
 
-> 状态：收尾通过。t16 `review-round-2` PASS 已关闭 t8 的 P1；当前工作树字节由 t9 的干净环境双门禁与 CSP E2E 复验。本文只更新状态，不代替主窗冻结/提交。**未 commit、未 push、未触发 GitHub Actions、未部署。**
+> **最新结论（2026-12-09）见第 14 节。** 第 1–13 节是各阶段历史快照；早期分支、补丁和待办状态不代表当前基线。Core 本地结算与方案 A 数据验收不等于远端 CI 或上线放行。
 
 ## 1. 本轮根因与最终裁定
 
@@ -239,3 +239,35 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
   v6 文件已标 superseded；`frozen-pre-a.md` 已按 v7 收口；`audit.patch` = v4 `b990a05b…`。
 - 未闭合 handoff 不变：16 条 UI `PENDING_UI_HANDOFF`、`/reading/nope` 与 `/events/*` 软 404、主窗 docs/env、
   P6 三项、Windows 139/SQLITE_BUSY 抖动。
+
+## 14. Core 本地结算与发布边界（2026-12-09）
+
+### 基线与已入账改动
+
+- 复验从 `feat/core@76ac2379b8def28246567e9979ce89216c5c867a` 的 Git 归档开始。并行会话已将 Core 纳入 `main@ab0e4d4ac4a26c0595b226babf7d01eb761e9ca2`（也是 `feat/ui` 与 `v6.0.0-p6` 的基线）；结算前两树之差仅是方案 A 的交接说明。结算不重做合并。原 `c7a2074` 的分支落后或未推送计数不再作当前事实。
+- 历史 [v7b 裁定](audit-v6/final-verdict-v7b.md) 仍只适用于 `af74fb7` / `68647cf` 加 v4 补丁。核对 [audit.patch](audit-v6/audit.patch) 的 SHA-256 `b990a05bf32ac5ccb76b521a57540c7d27f5aad7a94291e29ec4a380aec38974`、稳定 patch-id `98f07d21958f7f82572a745fb075dbd380834da0`：四文件已由 `d347a55` / `f72d608` 入账，`e12e7b9` 已接入 R3B CI，均不再重贴或重复提交。
+- 本轮修正两处门禁，不改应用业务、Schema、契约或迁移原件：[CI](../../.github/workflows/ci.yml) 为本地备份冒烟生成一次性 age 身份，实际从 `.tar.zst.age` 恢复并校验 CAS 入口，同时在 CI 限制 Next 构建工作进程；[CSP E2E](../../tests/flash-csp-nonce.test.ts) 显式锁定 `next start` 使用夹具库，即使父进程配置了数据库 URL，也与测试 SQL 写入同一临时库。原断言不变，测试用外部对照库哈希不变。
+
+### 验证回执
+
+- Windows Git Bash，Node `24.21.0` / pnpm `11.19.0`，冻结锁离线安装，独立源码归档、SQLite 与产物；无云数据库和对象存储连接。`VITEST_MAX_WORKERS=2 pnpm verify` 含格式、lint、类型、测试及 FK，105 文件通过 / 1 跳过，2086 测试通过 / 31 跳过；独立的 `CIRCLE_NODE_TOTAL=2 pnpm build` 和 Phase 0 finalizer 通过。首次旧快照无限并行出现 Vitest worker 退出，不能据此宣称 Windows 无抖动。
+- 基于生产构建单独运行 `R3B_HTTP_E2E=1 pnpm exec vitest run tests/r3b-http-forbidden.test.ts` **8/8**、`CSP_BUILD_CHECK=1 CSP_E2E=1 pnpm exec vitest run tests/flash-csp-nonce.test.ts` **31/31**；当前 `PENDING_UI_HANDOFF_ROUTES` 已空，§2 的 16 条仅是历史交接清单。CSP 夹具修正后也在两个覆盖变量均存在时通过 31/31。
+- 执行修订后 CI 的备份步骤本体：临时空库导出 `zstd` + age 密文并解密恢复，`ok=true`、50 表、FTS5 可用、0 FK 违规；临时私钥已删除。不用生产签名、未发布 R2，此结果不替代有媒体及生产凭据的冷备演练。
+
+### 方案 A：交付物与数据对账
+
+- 本轮只认 `E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/powlshaw-final.db`、同级 `storage/` 及 `E:/Tzimtzum/powlshaw/.shared-local-data/migration-bundle-t37/manifest.json`。DB SHA-256 `105665518dbb23829dd4e8504966ee58efc6c5c50faba6b496c6bbc6e7e53734`，manifest SHA-256 `2ff3d04446f91f61585ed905bb40c793c8e8674c96227a89ac8683083efaf912`。旧 `p3-migration-final.db` 实为 74 活动 / 744 投稿、仍有父子轮次，不是本次交付，未改名、覆盖或删除。
+- 原库副本与从干净库导入 works → reviews 的独立重放，两边 `verify-migration` 均 **22/22**（含媒体对象及其摘要）；原件复验前后哈希一致。第二轮两个阶段各表新增均为 **0**、跳过数等于首轮新增数；10 张关键表按行内容核对摘要不变。
+- 两边均为 5 迁移、50 表、0 FK 违规、FTS5 4220 行、`integrity_check=ok`；36 活动（`parent_event_id`、`round_code` 全空）、50 赛道、682 作品和作者、690 投稿、3538 评议（849 条无投稿关联但有活动关联）、166 评委、77 媒体。36 活动并非 10 届各一活动；作品数、投稿数与评议数不能互代。
+- 本地生产模式真库烟测：`/powlshaw/legacy-1` 与 `/powlshaw/1` 均 200、56 篇 / 54 评议；`/reviews/legacy-1` 200、首页 20 条，HTML 未出现私有 reviewer ID 字段名；`/lore` 308 至 `/lab`。`/events/legacy-1` 仍是 **200 + 404 壳、无重定向**，`/events/nonexistent` 及 `/reading/nonexistent` 同为软 404，未记作路由通过。
+
+### 未结项与责任
+
+| 责任 | 未结项 | 验收口径 |
+| --- | --- | --- |
+| UI / 主控（需要 Core 配合） | 方案 B 的届次聚合、旧正赛 URL 跳转及真 404 | 方案 A 已折叠自动子轮，不等于 B。第 2、4 届当前页面分别 52 篇 / 102 则、67 篇 / 667 则；全届去重作品 / 按活动聚合评议为 64 / 102、128 / 1043。先定主活动及计数口径，保留无投稿关联评议；分别验证有效旧 URL 与不存在 URL 的 HTTP 状态。 |
+| 内容编辑 | 缺源和跨活动同名歧义 | [迁移底账](migration-p3-final-report.md) 记录缺源 24 题名 / 111 评议格；[方案 A 交接](option-a-delivery-and-ui-report.md) 追踪同名归属。正文摘要重复不能证明绑定正确；不自动串联同名稿，不造占位作品。 |
+| Core / UI 的 P6 后续 | 公开流 `cacheLife("minutes")`、讨论帖写后 RSS 缓存失效、合订本徽标口径 | 本次静态复核未确认 Core 业务 P0/P1；主路径已有沙龙页失效，导出仍过滤非公开作品。以上是生命周期、跨入口失效和列表提示的一致性余项，不更改冻结契约。 |
+| 主控 / 运维 | GitHub Actions 与上线环境 | 已读到 [main CI](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48300913114) 缺备份 recipient，以及 [Core CI](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48300912734) 构建 `WorkerError`；修复后未推送，远端仍待复验。 [cache-drain](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48291676600) 与 [disaster-backup](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48224798012) 有环境配置缺项；不改预览/生产凭据或调度。上线另需 Preview 冻结、Turso PITR 锚点及恢复和 R2 清退实演。 |
+
+下一棒在发布前先用当前提交跑 GitHub CI；UI/Core 联调单独按[交接说明](option-a-delivery-and-ui-report.md)验收方案 B。工作树、旧迁移原件、远端分支与标签均保留。
