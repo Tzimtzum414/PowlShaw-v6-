@@ -2160,18 +2160,83 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
           submissions[index] = { ...submission, eventId: parentId ?? submission.eventId, trackId };
         }
       }
+      // [option-a] 折叠后同一作品在同一届次只能有 1 条投稿（uniq_event_submission）。
+      // 保留 sortOrder 最小的一条，其余投稿的评议改挂保留稿并同步 event/track。
+      const keptSubmissionByEventWork = new Map<
+        string,
+        { id: string; eventId: string; trackId: string }
+      >();
+      const submissionRemap = new Map<string, { id: string; trackId: string }>();
+      const foldedSubmissions: typeof submissions = [];
+      for (const submission of submissions) {
+        const key = `${submission.eventId}:${submission.workId}`;
+        const kept = keptSubmissionByEventWork.get(key);
+        if (kept === undefined) {
+          keptSubmissionByEventWork.set(key, {
+            id: submission.id,
+            eventId: submission.eventId,
+            trackId: submission.trackId,
+          });
+          foldedSubmissions.push(submission);
+          continue;
+        }
+        submissionRemap.set(submission.id, { id: kept.id, trackId: kept.trackId });
+      }
+      if (submissionRemap.size > 0) {
+        console.log(
+          `[option-a] folded ${submissionRemap.size} duplicate submissions into siblings`,
+        );
+        submissions.splice(0, submissions.length, ...foldedSubmissions);
+      }
       for (let index = 0; index < reviews.length; index += 1) {
         const review = reviews[index]!;
         const parentId = parentOfChild.get(review.eventId);
         const trackId = droppedTrackIds.get(review.trackId) ?? review.trackId;
-        if (parentId !== undefined || trackId !== review.trackId) {
-          reviews[index] = { ...review, eventId: parentId ?? review.eventId, trackId };
+        const remappedSubmission =
+          review.submissionId === null ? undefined : submissionRemap.get(review.submissionId);
+        if (
+          parentId !== undefined ||
+          trackId !== review.trackId ||
+          remappedSubmission !== undefined
+        ) {
+          reviews[index] = {
+            ...review,
+            eventId: parentId ?? review.eventId,
+            trackId: remappedSubmission?.trackId ?? trackId,
+            submissionId: remappedSubmission?.id ?? review.submissionId,
+          };
         }
       }
       for (let index = 0; index < eventJudges.length; index += 1) {
         const judgeRow = eventJudges[index]!;
         const parentId = parentOfChild.get(judgeRow.eventId);
         if (parentId !== undefined) eventJudges[index] = { ...judgeRow, eventId: parentId };
+      }
+      // [option-a] 折叠把多轮评议并入同一 `event:track` 桶，长评四分位必须按折叠后的桶重算，
+      // 否则 verify 的 is_long_review 不变量会与 manifest 不一致。
+      const foldedTopQuarter = new Set<string>();
+      const foldedBuckets = new Map<string, BundleReview[]>();
+      for (const review of reviews) {
+        const key = `${review.eventId}:${review.trackId}`;
+        const bucket = foldedBuckets.get(key) ?? [];
+        bucket.push(review);
+        foldedBuckets.set(key, bucket);
+      }
+      for (const bucket of foldedBuckets.values()) {
+        const ranked = [...bucket].sort(
+          (left, right) =>
+            countWords(right.bodyMarkdown) - countWords(left.bodyMarkdown) ||
+            left.id.localeCompare(right.id),
+        );
+        for (const review of ranked.slice(0, Math.ceil(bucket.length * 0.25))) {
+          foldedTopQuarter.add(review.id);
+        }
+      }
+      for (let index = 0; index < reviews.length; index += 1) {
+        const review = reviews[index]!;
+        const isLongReview =
+          countWords(review.bodyMarkdown) >= 240 || foldedTopQuarter.has(review.id) ? 1 : 0;
+        if (review.isLongReview !== isLongReview) reviews[index] = { ...review, isLongReview };
       }
       for (let index = events.length - 1; index >= 0; index -= 1) {
         if (parentOfChild.has(events[index]!.id)) events.splice(index, 1);
