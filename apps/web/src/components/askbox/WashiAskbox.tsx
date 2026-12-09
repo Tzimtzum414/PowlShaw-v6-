@@ -25,6 +25,8 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { formatSiteCopy, P2_UI_COPY, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage } from "@/lib/ui/rate-limit-notice";
+import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 
 export interface WashiAskboxWorkOption {
   readonly slug: string;
@@ -102,6 +104,7 @@ export function WashiAskbox({
   const [selectedWorkSlug, setSelectedWorkSlug] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ variant: "success" | "error"; text: string } | null>(null);
+  const { cooldownSeconds, startCooldown } = useRetryCooldown();
 
   useEffect(() => {
     if (!isLoggedIn) {
@@ -134,7 +137,7 @@ export function WashiAskbox({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || cooldownSeconds > 0) return;
     const trimmed = questionText.trim();
     if (trimmed.length === 0 || trimmed.length > ASKBOX_MAX_QUESTION_LENGTH) {
       setNotice({ variant: "error", text: SITE_COPY.pages.reviews.askboxQuestionPlaceholder });
@@ -157,7 +160,15 @@ export function WashiAskbox({
       });
 
       if (!res.ok) {
-        setNotice({ variant: "error", text: res.error.message });
+        if (res.error.code === "rate_limited") {
+          startCooldown(res.error.retryAfterSeconds ?? 60);
+          setNotice({
+            variant: "error",
+            text: formatRetryAfterMessage(res.error.retryAfterSeconds),
+          });
+        } else {
+          setNotice({ variant: "error", text: res.error.message });
+        }
         return;
       }
 
@@ -313,17 +324,25 @@ export function WashiAskbox({
                 hint={`${reviewCopy.askboxLimitHint} · ${formatSiteCopy(askCopy.charCountTemplate, { count: charCount })}`}
               />
 
-              {notice ? <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice> : null}
+              {cooldownSeconds > 0 ? (
+                <StatusNotice variant="error">
+                  {formatRetryAfterMessage(cooldownSeconds)}
+                </StatusNotice>
+              ) : notice ? (
+                <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice>
+              ) : null}
 
               <div className="flex items-center justify-end gap-3">
                 <ArictiaButton
                   type="submit"
-                  disabled={submitting || questionText.trim().length === 0}
+                  disabled={submitting || cooldownSeconds > 0 || questionText.trim().length === 0}
                   leadingGlyph="✥"
                 >
                   {submitting
                     ? SITE_COPY.chrome.status.loadingDelayed
-                    : reviewCopy.askboxSubmitAction}
+                    : cooldownSeconds > 0
+                      ? `${reviewCopy.askboxSubmitAction} (${cooldownSeconds}s)`
+                      : reviewCopy.askboxSubmitAction}
                 </ArictiaButton>
               </div>
             </form>

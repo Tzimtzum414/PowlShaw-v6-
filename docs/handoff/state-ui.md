@@ -10,7 +10,7 @@ Status: approved (2026-12-09)
 ## 1. 当前工作树与分支状态
 
 - **工作树**：`e:\Tzimtzum\powlshaw-ui`（分支 `feat/ui`）
-- **基线同步**：`feat/ui` 已对齐 `main` 最新合流提交 `2f1a7ea`（集成 P5 Core Sol 封板 `ca3c675` / `630e964` 及 P5 UI 消费桥 `2f1a7ea`：双轨共读、圆滴气泡、私密抽屉、站内信箱、单篇气泡读路径、管理员共读建书/下架与书评工作区接口），直连全部真实 `@/server/{reading,notifications,works}` 与 `/api/*` 开发，零 Mock。
+- **基线同步**：`feat/ui` 已对齐 `main` 最新合流提交 `c27d8bf`（含 Wave 1 洁净历史真库 `v6-clean.db`、Wave 2 安全加固与 P6 讨论室后端、每请求 CSP Nonce 且 `PENDING_UI_HANDOFF_ROUTES` 清零、以及 Wave 3/4 初建），本轮补齐全部 P6 讨论室交互、划线转入 `NOTES`、桌面锚点悬停预览与合订本全站四入口 / `Paged.js` / EPUB 3.0 / 骑马钉收口，直连全部真实 `@/server/*` 与 `/api/*`，零 Mock。
 - **前置已保留重资产与拍板项**：
   - 5 款开源字体分片与 `PS-CJK-Punct-*`、5 档红调完整倒悬东京塔预烘焙管线（`build-tower-plates.mjs` + `TowerPlate` 直接消费 `@powlshaw/contracts` `TowerToneKey`）与 `CREDITS.md`（原 16 枚公版铜版资产、`Etching.tsx` 与 `etching-process.mjs` 已彻底清除）；
   - `方案 F1+ · 朔望同圆`（全站昼夜默认常驻 `E3 R=370` 破月残月，悬停/聚焦蚀影转为 `F1+ R=286` 舒展日轮、离开回残月；天体采用「绛绯晚霞」昼 `#9E262B` / 夜 `#C4545A`；页脚奥付精简为墨鸟朱月 + 版权声明；`/home` 编目板块采用顺纸微沉 `--bg-panel` + 顺纸墨阶 `--bg-panel-hover` + 上下 `10%` 细线）；
@@ -249,3 +249,49 @@ Status: approved (2026-12-09)
 3. **生产实机终验（`next start` @ `http://127.0.0.1:3022`，隔离副本 `v6-clean.db` 694 作品 / 3,549 评议）**：
    - 核对 `BROWSER_HOST_FACTS` 与 9 份实机截屏：**全站 0 控制台报错、0 Pageerror、0 CSP 违规、0 水合错误**，11/11 核验项全绿；
    - `node apps/web/scripts/verify-tokens-contrast.mjs`：**520/520 对比度检查 0 违例**（358 源码文件 / 4 素纸 / 5 色区）；`pnpm build` 退出码 `0`。
+
+### 【P6 完整闭环精修：讨论室全功能表单、悬停预览、划线转入 `NOTES` 与合订本工坊全站联调】 — **DONE（2026-12-09）**
+
+1. **Tier-B（内置 `flash` 子代理分流并经主脑逐行审 diff）**：
+   - `apps/web/src/components/salon/SalonComposer.tsx` & `apps/web/src/app/(editorial)/salon/actions.ts`：
+     - 补齐 `loadEditableSalonPostDraftAction`（会话直验库 + `user_id === actor.id` + `30` 分钟修订窗验算）与 `createSalonPostAction` `quoteSource` 入参；
+     - 实装 `@作品名` 实时联想（防抖 200ms + `AbortController` 调 `GET /api/search?q=...`，支持键盘 `↑/↓/Enter/Esc` 与 `role="listbox"` / `role="option"`，自动插入 `[[作品名]]` 对齐服务端 `references.ts`）、`/heimu` 黑幕一键包裹与提交规范化（`/heimu{...}` → `%%...%%`）、`NOTES` `500` 字温和软引导、笔名与严格隔离马甲标注、`30` 分钟限时编辑原稿加载与剩余分钟提示、以及离线/错误草稿保全。
+2. **Tier-A（主脑精雕讨论室、桌面单例锚点预览与划线流转）**：
+   - `apps/web/src/components/editorial/WorkHoverPreview.tsx` & `apps/web/src/styles/globals.css`：激活 `@supports (position-area: block-end) and (anchor-name: --a)` CSS Anchor Positioning 渐进增强与固定坐标降级，保持桌面 `pointer: fine` 单例、`role="tooltip"` + `aria-describedby` 禁抢焦点、零递归链接；
+   - `apps/web/src/components/salon/{SalonPortalClient,SalonNotesClient,SalonThreadsClient,SalonThreadDetailClient,SalonHtmlProse,SalonLoadingFallback}.tsx` & `apps/web/src/app/(editorial)/salon/{page,notes/page,threads/page,threads/[id]/page}.tsx`：全区接入 `<WorkHoverPreviewScope>`、四页保留 `await connection()`（每请求 CSP Nonce）+ 等高 `<Suspense>` 零 CLS 流式壳、`NOTES` 补齐 `30` 分钟限时修订与微卡行内引用条、`THREADS` 详情页修复编辑 `initialBody=""` 缺陷并实装楼层/主帖选中文字浮出式「划词引用」浮条与 `.ps-block-heimu` 键鼠无障碍展开；
+   - `apps/web/src/app/(book)/works/{_loader,[slug]/page,[slug]/[chapterSlug]/page}.ts(x)`、`apps/web/src/components/reading/SelectionFloatBar.tsx`、`apps/web/src/components/book/WorkReadingClient.tsx`：仅在已公开且全员揭面原创作品上开放「转入讨论室 NOTES」一键划句弹窗（严格拦截未揭面、`members_only` 与 `07` 共读版权书）。
+3. **合订本工坊全站挂载、EPUB 3.0 严谨化、`Paged.js` A5 真分页与骑马钉**：
+   - 新建全站共享 `apps/web/src/components/bindery/BinderyDock.tsx` 挂载于 `EditorialZoneScope` 与 `BookShellFrame`（移出 `SearchDirectoryClient` 重复实现，空篮隐藏、支持一键收起胶囊、同步 `data-bindery-dock-open` 使 `.ps-selection-float-bar` 自动避让零叠压），正赛/活动/个人主页/讨论室书单/检索/单篇六处入口即点即亮；
+   - 加固 `apps/web/src/lib/ui/book-anthology-epub.ts`：OCF 3.0 首条目无压缩 `mimetype`、RFC 4122 `urn:uuid:...`、严格 XHTML5 实体转化与不可达远程图片剔除、并发拉图锁死 `BINDERY_IMAGE_FETCH_CONCURRENCY = 3` + 离屏 `createImageBitmap` `finally` 中显式 `bitmap.close()` 防移动 Safari OOM；
+   - 升级 `apps/web/src/lib/ui/saddle-stitch-pdf.ts` 导出单源 `computeSaddleStitchSheetOrder`；升级 `apps/web/src/components/bindery/BinderyPrintClient.tsx`、`apps/web/src/lib/ui/pagedjs.d.ts` 与 `apps/web/src/styles/print-a5.css` 接入真实 `Paged.js` `Previewer` A5 (`148mm × 210mm`) 分页（通过轻量 `initializeHandlers` 适配器绕过 Turbopack 下 `event-emitter/pipe.js` `es5-ext` 互操作异常）、横排归一化、直接导出 EPUB 3.0 与内嵌 `pdf-lib` A4 双面骑马钉落版工具。
+4. **实测与双门禁结论（`next start` @ `http://127.0.0.1:3026`，隔离副本 `v6-clean.db` + 合成讨论帖）**：
+   - **EPUB 3.0 与 8 页测试 PDF 实测**：OCF 3.0 字节级首条目无压缩 `mimetype`、OPF 3.0/XHTML5 严格校验、并发峰值 `3` 全部通过；8 页测试 PDF 经 `imposeSaddleStitchA4Pdf` 实测生成 4 面 `841.89×595.28pt` A4 横版且 PDF 对象级落版页序精确为 `(8,1),(2,7),(6,3),(4,5)`（5 页补白为 `(空,1),(2,空),(空,3),(4,5)`）；
+   - **`/lab` D73 核验**：`tests/flash-p6-d73-static-audit.test.ts` **18/18** 通过；实机核实 `/lab` 精确 7 项、`0` 条 `<a>` 链接，`/lore` 跳转 `/lab`，`/lab/lore` 返回 `404`；
+   - **内置 `browser` 子代理四视口实机验收（核对 `BROWSER_HOST_FACTS` 与 16 份真实截屏）**：`1440×900`（昼/夜/4 素纸 + 登录发帖联想 + 30m 修订原稿 + 单例悬停预览禁抢焦点 + `Paged.js` 真实 9 页 `559.37×793.70px` A5 书页与骑马钉页序同步）、`1024×768`（`58px` 单层顶栏零折行）、`1280×800`（`[A+]` 至 `21px` 零溢出 + 划词浮条与订书机间距 `23px` 零叠压 + `转入讨论室 NOTES`）、`390×844`（`/salon`、`/salon/notes`、`/lab`、`/bindery/print` 全量零横向溢出）；真实 Chromium 采集 `/salon`、`/salon/notes`、`/salon/threads`、`/lab` `CLS = 0`、`smallZh = 0`、`prefers-reduced-motion: reduce` 通过，全程 `0` 控制台报错、`0` CSP 违规；
+   - **全仓门禁**：`node apps/web/scripts/verify-tokens-contrast.mjs` **520/520 0 违例**（362 源码文件）；`pnpm verify` **Exit 0**（104 套 / 2,075 用例全绿，`db:fk-check` 50 表 / FTS5 / 0 FK 违规）；`CIRCLE_NODE_TOTAL=2 pnpm build` **Exit 0**；`CSP_BUILD_CHECK=1 CSP_E2E=1 pnpm exec vitest run tests/flash-csp-nonce.test.ts` **31/31 全绿（0 跳过）**。
+
+### 【对齐 `powlshaw-core` 后端审计提交的 UI 侧问题收口】 — **DONE（2026-12-09）**
+
+对照 `powlshaw-core` 审计报告（`powlshaw-audit-{api,salon,final-adjudication,final-report,final-verdict,fix-r3b3,fix-r6}.md`）排查并闭环 UI 写域全部待办：
+
+1. **`/reading/[slug]` 流式边界与 PPR 软 404 口径对齐**：
+   - 将 [reading/[slug]/page.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/reading/[slug]/page.tsx) 中 `loadReadingBookOverviewSafe(slug)` 与 `notFound()` 前移至 `<Suspense>` 之外（私有 `<ReadingBookPrivateStream>` 仍严格隔离于 `<Suspense>` 内），避免未知或 `taken_down` 书目刷出「正在取卷……」占位壳并避免触发私有鉴权查询；
+   - 核验 Next 16 `cacheComponents` + `partialPrefetching` 构建产物：动态 `[slug]`/`[edition]`/`[eventSlug]`/`[id]` 路由外层挂在静态布局 `(editorial)/layout.tsx`（`◐` PPR），未命中路径均带 `<meta name="robots" content="noindex">` 与 `private, no-cache, no-store`（零数据泄漏），与 Core `t32`/`r3b3`（`powlshaw-audit-fix-r3b3.md`、`powlshaw-audit-final-verdict.md` §3/§9）双口径完全兼容。
+2. **`cacheTag` fail-closed 防无标签缓存与防 500（`API-P2-06`）**：
+   - 在 [works/_loader.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(book)/works/_loader.ts)、[reading/_data.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/reading/_data.ts)、[authors/[slug]/page.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/authors/[slug]/page.tsx) 与 [reviews/[eventSlug]/page.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/reviews/[eventSlug]/page.tsx) 进入 `'use cache'` 前先用 `isCacheTag(...)` 预校验，且 `catch` 分支直接 `return null`（不再降级查库或写入无失效标签的缓存条目）。
+3. **`/salon/notes` `#note-<postRef>` 深链锚点（`r6 §4.1` / `M3`）**：
+   - 为 [SalonNotesClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/salon/SalonNotesClient.tsx) 每一条笔记 `<li>` 补齐 `id={\`note-${item.postRef}\`}` 与 `scroll-mt-[calc(var(--shell-total-h)+1.5rem)]`，对齐 `/salon/feed.xml`、`/search` 与作品页讨论回声链接。
+4. **全站 `429 retryAfterSeconds` 消费与倒计时禁用（`M7` / `R6`）**：
+   - 新增共享工具 [rate-limit-notice.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/lib/ui/rate-limit-notice.ts)（`normalizeRetryAfterSeconds` / `parseRetryAfterSeconds` / `formatRetryAfterMessage`）与 [use-retry-cooldown.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/lib/ui/use-retry-cooldown.ts)（消除 `AuthForms` / `WorkCommentsSection` 重复实现）；
+   - 补齐 [reviews/[eventSlug]/actions.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/reviews/[eventSlug]/actions.ts)（`submitReviewAction`、`toggleReviewSecondAction`、`createReviewPostscriptAction`）与 [_actions/askbox.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/_actions/askbox.ts)（`submitAskboxQuestionAction`）对 `rate_limited` 与 `retryAfterSeconds` 的显式透传；
+   - 在 [ReviewComposerPanel.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/reviews/ReviewComposerPanel.tsx)、[ReviewBookReader.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/reviews/ReviewBookReader.tsx)、[WashiAskbox.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/askbox/WashiAskbox.tsx)、[SalonComposer.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/salon/SalonComposer.tsx)、[ReadingEssayEditorClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/reading/ReadingEssayEditorClient.tsx)、[BubbleNotesDrawer.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/reading/BubbleNotesDrawer.tsx)、[ReadingRoomClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/reading/ReadingRoomClient.tsx)、[WorkReadingClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/book/WorkReadingClient.tsx)、[WorkBacklinksBar.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/book/WorkBacklinksBar.tsx)、[AuthorProfileClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/editorial/AuthorProfileClient.tsx)、[WorkStudioEditor.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/studio/WorkStudioEditor.tsx)、[AdminReadingClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/desk/AdminReadingClient.tsx) 与 [InboxClient.tsx](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/components/inbox/InboxClient.tsx) 统一展示精确等待秒数并在评议/附议/后记/提问/讨论/书评/气泡表单上执行冷却期禁用倒计时。
+5. **Server Actions 输入校验补全（`API-P1-03`）**：
+   - 为 [desk/curator/actions.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/desk/curator/actions.ts)（`cloneCuratorEventAction` / `advanceCuratorEventAction` / `confirmSubmissionAdvancementAction`）与 [search/actions.ts](file:///E:/Tzimtzum/powlshaw-ui/apps/web/src/app/(editorial)/search/actions.ts)（`fetchAnthologyBundleAction`）补齐零依赖运行时输入校验；确认其余 `reviews` / `askbox` / `salon` / `desk` Actions 均直调 `getSessionActor()` 验库。
+6. **跨工作树边界备忘（非 UI 写域）**：
+   - `R4`/`M5`/`M6`（`AGENTS.md` / `01-platform.md` / `.env.example` / `ci.yml` / `package.json`）、`server/salon/write.ts` 接入 `rebuildSalonPostSearchDocument`、`server/reviews/queries.ts` `mySecondedReviewRefs` 与 `tools/legacy-migration/**` 均属主控或 Core Worktree 领地，本工作树未越界修改。
+
+---
+
+## 6. 下一阶段入口（P7）
+
+- **P7 施工范围**：按 `CARBON-EXECUTION-SPEC.md【P7】` 对全站 16 组路由执行四视口 × 四案素纸 × 昼夜 × `prefers-reduced-motion: reduce` 视觉终审与 Lighthouse Accessibility `>= 95` 收口封板。

@@ -32,6 +32,8 @@ import {
 } from "@/components/primitives";
 import { ReviewCrossMatrix } from "@/components/reviews/ReviewCrossMatrix";
 import { formatSiteCopy, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage } from "@/lib/ui/rate-limit-notice";
+import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 import {
   applyCitationHighlights,
   clearCitationHighlights,
@@ -145,6 +147,10 @@ export function ReviewBookReader({
     variant: "success" | "error";
     text: string;
   } | null>(null);
+  const { cooldownSeconds: secondCooldownSeconds, startCooldown: startSecondCooldown } =
+    useRetryCooldown();
+  const { cooldownSeconds: postscriptCooldownSeconds, startCooldown: startPostscriptCooldown } =
+    useRetryCooldown();
 
   // Active text selection inside a review body (for CSS Custom Highlight citation)
   const [pendingSelection, setPendingSelection] = useState<{
@@ -299,7 +305,7 @@ export function ReviewBookReader({
   };
 
   const handleToggleSecond = async (reviewRef: string) => {
-    if (!viewerState || secondingRefs.has(reviewRef)) return;
+    if (!viewerState || secondingRefs.has(reviewRef) || secondCooldownSeconds > 0) return;
     const isCurrentlySeconded = secondedSet.has(reviewRef);
     setSecondingRefs((prev) => {
       const next = new Set(prev);
@@ -313,7 +319,15 @@ export function ReviewBookReader({
         action: isCurrentlySeconded ? "remove" : "add",
       });
       if (!res.ok) {
-        setActionNotice({ variant: "error", text: res.error.message });
+        if (res.error.code === "rate_limited") {
+          startSecondCooldown(res.error.retryAfterSeconds ?? 30);
+          setActionNotice({
+            variant: "error",
+            text: formatRetryAfterMessage(res.error.retryAfterSeconds),
+          });
+        } else {
+          setActionNotice({ variant: "error", text: res.error.message });
+        }
         return;
       }
       setSecondedSet((prev) => {
@@ -338,7 +352,9 @@ export function ReviewBookReader({
   };
 
   const handleSubmitPostscript = async (reviewRef: string, isSelfWork: boolean) => {
-    if (postscriptBusy || postscriptText.trim().length === 0) return;
+    if (postscriptBusy || postscriptCooldownSeconds > 0 || postscriptText.trim().length === 0) {
+      return;
+    }
     setPostscriptBusy(true);
     setActionNotice(null);
     try {
@@ -349,7 +365,15 @@ export function ReviewBookReader({
         contentText: postscriptText.trim(),
       });
       if (!res.ok) {
-        setActionNotice({ variant: "error", text: res.error.message });
+        if (res.error.code === "rate_limited") {
+          startPostscriptCooldown(res.error.retryAfterSeconds ?? 30);
+          setActionNotice({
+            variant: "error",
+            text: formatRetryAfterMessage(res.error.retryAfterSeconds),
+          });
+        } else {
+          setActionNotice({ variant: "error", text: res.error.message });
+        }
         return;
       }
       setPostscriptText("");
@@ -713,7 +737,15 @@ export function ReviewBookReader({
                 </div>
               ) : null}
 
-              {actionNotice ? (
+              {secondCooldownSeconds > 0 ? (
+                <StatusNotice variant="error">
+                  {formatRetryAfterMessage(secondCooldownSeconds)}
+                </StatusNotice>
+              ) : postscriptCooldownSeconds > 0 ? (
+                <StatusNotice variant="error">
+                  {formatRetryAfterMessage(postscriptCooldownSeconds)}
+                </StatusNotice>
+              ) : actionNotice ? (
                 <StatusNotice variant={actionNotice.variant}>{actionNotice.text}</StatusNotice>
               ) : null}
 
@@ -890,7 +922,9 @@ export function ReviewBookReader({
                               type="button"
                               aria-pressed={isSeconded}
                               disabled={
-                                review.isEditableByViewer || secondingRefs.has(review.reviewRef)
+                                review.isEditableByViewer ||
+                                secondingRefs.has(review.reviewRef) ||
+                                secondCooldownSeconds > 0
                               }
                               onClick={() => void handleToggleSecond(review.reviewRef)}
                               className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1 lg:min-h-[38px] ${
@@ -1028,11 +1062,17 @@ export function ReviewBookReader({
                                 variant="primary"
                                 type="button"
                                 busy={postscriptBusy}
+                                disabled={
+                                  postscriptCooldownSeconds > 0 ||
+                                  postscriptText.trim().length === 0
+                                }
                                 onClick={() =>
                                   void handleSubmitPostscript(review.reviewRef, isSelfActiveWork)
                                 }
                               >
-                                {p4.readerPostscriptSubmit}
+                                {postscriptCooldownSeconds > 0
+                                  ? `${p4.readerPostscriptSubmit} (${postscriptCooldownSeconds}s)`
+                                  : p4.readerPostscriptSubmit}
                               </PaperButton>
                             </div>
                           </div>

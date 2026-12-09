@@ -19,6 +19,7 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { P2_UI_COPY, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
 export interface InboxAuthorMeta {
   readonly slug: string;
@@ -37,12 +38,12 @@ interface RevealedRssSecret {
   readonly url: string;
 }
 
-function mapApiError(status: number, code?: string): string {
+function mapApiError(status: number, code?: string, retryAfterSeconds?: number | null): string {
   if (status === 401 || code === "unauthorized") {
     return SITE_COPY.errors.unauthorized;
   }
   if (status === 429 || code === "rate_limited") {
-    return SITE_COPY.errors.rateLimited;
+    return formatRetryAfterMessage(retryAfterSeconds);
   }
   return SITE_COPY.errors.unexpectedErrorDescription;
 }
@@ -124,7 +125,7 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
       if (controller.signal.aborted) return;
 
       if (!res.ok || !payload || payload.ok === false) {
-        setListError(mapApiError(res.status, payload?.error));
+        setListError(mapApiError(res.status, payload?.error, parseRetryAfterSeconds(res, payload)));
         return;
       }
 
@@ -164,7 +165,9 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
       if (!res.ok) {
         const payload = (await res.json().catch(() => null)) as { readonly error?: string } | null;
         if (!options?.keepalive) {
-          setListError(mapApiError(res.status, payload?.error));
+          setListError(
+            mapApiError(res.status, payload?.error, parseRetryAfterSeconds(res, payload)),
+          );
         }
         return;
       }
@@ -211,7 +214,7 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
       });
       if (!res.ok) {
         const payload = (await res.json().catch(() => null)) as { readonly error?: string } | null;
-        setListError(mapApiError(res.status, payload?.error));
+        setListError(mapApiError(res.status, payload?.error, parseRetryAfterSeconds(res, payload)));
         return;
       }
 
@@ -250,7 +253,7 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
       } | null;
 
       if (!res.ok || !payload?.ok || typeof payload.token !== "string") {
-        setRssError(mapApiError(res.status, payload?.error));
+        setRssError(mapApiError(res.status, payload?.error, parseRetryAfterSeconds(res, payload)));
         return;
       }
 

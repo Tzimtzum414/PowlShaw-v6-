@@ -1113,8 +1113,11 @@ dialog.ps-paper-drawer[open] {
   }
 }
 
-@supports (position-area: block-end) {
+@supports (position-area: block-end) and (anchor-name: --a) {
   .ps-hover-preview[data-anchored="true"] {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 8px;
     position-area: block-end span-inline-end;
     position-try-fallbacks:
       flip-block,
@@ -1284,6 +1287,10 @@ dialog.ps-paper-drawer[data-mobile-bottom="true"] {
   background-color: var(--bg-sheet);
   color: var(--ink-primary);
   box-shadow: var(--shadow-popover);
+}
+
+html[data-bindery-dock-open="true"] .ps-selection-float-bar {
+  bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 /* Reduced Motion Zero-Animation Reset (unlayered bottom cascade with matched specificity — zero `!important`) */

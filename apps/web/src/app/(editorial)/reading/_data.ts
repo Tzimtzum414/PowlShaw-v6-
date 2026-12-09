@@ -3,6 +3,7 @@ import "server-only";
 import { cacheLife, cacheTag } from "next/cache";
 import {
   CACHE_TAGS,
+  isCacheTag,
   type ReadingBookOverviewDto,
   type ReadingProgressMatrixPrivateDto,
 } from "@powlshaw/contracts";
@@ -50,7 +51,11 @@ async function loadReadingBookOverviewCached(
 ): Promise<ReadingBookOverviewDto | null> {
   "use cache";
   cacheLife("hours");
-  cacheTag(CACHE_TAGS.reading(bookSlug));
+  try {
+    cacheTag(CACHE_TAGS.reading(bookSlug));
+  } catch {
+    return null;
+  }
   const handle = await getDatabase();
   return loadReadingBookOverview(handle.client, bookSlug);
 }
@@ -63,6 +68,9 @@ export async function loadReadingBookOverviewSafe(bookSlug: string): Promise<{
   readonly overview: ReadingBookOverviewDto;
   readonly accessMode: "enrolled_only" | "concluded_members_readonly";
 } | null> {
+  if (!isCacheTag(`reading:${bookSlug}`)) {
+    return null;
+  }
   const handle = await getDatabase();
   const liveBook = await findReadingBookBySlug(handle.client, bookSlug);
   if (!liveBook || liveBook.status === "taken_down") {

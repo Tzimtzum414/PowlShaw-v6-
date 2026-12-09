@@ -27,6 +27,8 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { formatSiteCopy, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage } from "@/lib/ui/rate-limit-notice";
+import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 import {
   buildReviewDraftKey,
   clearReviewDraft,
@@ -131,6 +133,7 @@ export function ReviewComposerPanel({
   const isOffline = useSyncExternalStore(subscribeOnlineState, getOfflineSnapshot, () => false);
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ variant: "success" | "error"; text: string } | null>(null);
+  const { cooldownSeconds, startCooldown } = useRetryCooldown();
 
   const draftKey = buildReviewDraftKey(eventSlug, trackSlug, selectedWorkSlug);
   const hydratedDraftKeyRef = useRef<string | null>(null);
@@ -262,7 +265,7 @@ export function ReviewComposerPanel({
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || cooldownSeconds > 0) return;
     const trimmedAlias = judgeDisplayName.trim();
     const trimmedBody = bodyMarkdown.trim();
     if (trimmedAlias.length === 0) {
@@ -297,7 +300,15 @@ export function ReviewComposerPanel({
       });
 
       if (!res.ok) {
-        setNotice({ variant: "error", text: res.error.message });
+        if (res.error.code === "rate_limited") {
+          startCooldown(res.error.retryAfterSeconds ?? 30);
+          setNotice({
+            variant: "error",
+            text: formatRetryAfterMessage(res.error.retryAfterSeconds),
+          });
+        } else {
+          setNotice({ variant: "error", text: res.error.message });
+        }
         return;
       }
 
@@ -559,14 +570,26 @@ export function ReviewComposerPanel({
             </div>
           ) : null}
 
-          {notice ? <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice> : null}
+          {cooldownSeconds > 0 ? (
+            <StatusNotice variant="error">{formatRetryAfterMessage(cooldownSeconds)}</StatusNotice>
+          ) : notice ? (
+            <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice>
+          ) : null}
 
           <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
             <PaperButton variant="secondary" type="button" onClick={onClose}>
               {p4.composerCloseAction}
             </PaperButton>
-            <ArictiaButton type="submit" disabled={submitting} leadingGlyph="✥">
-              {submitting ? siteCopy.chrome.status.loadingDelayed : revCopy.submitReviewAction}
+            <ArictiaButton
+              type="submit"
+              disabled={submitting || cooldownSeconds > 0}
+              leadingGlyph="✥"
+            >
+              {submitting
+                ? siteCopy.chrome.status.loadingDelayed
+                : cooldownSeconds > 0
+                  ? `${revCopy.submitReviewAction} (${cooldownSeconds}s)`
+                  : revCopy.submitReviewAction}
             </ArictiaButton>
           </div>
         </form>

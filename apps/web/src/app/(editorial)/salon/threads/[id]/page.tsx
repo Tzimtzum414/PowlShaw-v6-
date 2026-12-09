@@ -1,7 +1,9 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { loadSalonThreadDetailPageData } from "@/app/(editorial)/salon/_data";
+import { SalonLoadingFallback } from "@/components/salon/SalonLoadingFallback";
 import { SalonThreadDetailClient } from "@/components/salon/SalonThreadDetailClient";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 
@@ -21,11 +23,10 @@ interface SalonThreadDetailPageProps {
   readonly searchParams: Promise<{ readonly onlyOp?: string | string[] }>;
 }
 
-export default async function SalonThreadDetailPage({
+async function SalonThreadDetailStream({
   params,
   searchParams,
 }: Readonly<SalonThreadDetailPageProps>) {
-  await connection();
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   const onlyOpRaw = Array.isArray(sp.onlyOp) ? sp.onlyOp[0] : sp.onlyOp;
   const onlyOp = onlyOpRaw === "1" || onlyOpRaw === "true";
@@ -39,5 +40,17 @@ export default async function SalonThreadDetailPage({
       isLoggedIn={viewer.actor !== null}
       ownAuthors={viewer.ownAuthors}
     />
+  );
+}
+
+export default async function SalonThreadDetailPage({
+  params,
+  searchParams,
+}: Readonly<SalonThreadDetailPageProps>) {
+  await connection();
+  return (
+    <Suspense fallback={<SalonLoadingFallback variant="detail" />}>
+      <SalonThreadDetailStream params={params} searchParams={searchParams} />
+    </Suspense>
   );
 }

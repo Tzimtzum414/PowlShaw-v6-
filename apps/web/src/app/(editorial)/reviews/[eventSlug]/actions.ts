@@ -18,6 +18,7 @@ import {
   REVIEWS_PAGE_BATCH_SIZE,
 } from "@/app/(editorial)/reviews/_data";
 import { SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage } from "@/lib/ui/rate-limit-notice";
 import {
   buildReviewWorkbook,
   type ReviewWorkbookCitation,
@@ -28,6 +29,18 @@ import { getSessionActor, SESSION_COOKIE } from "@/server/auth/session";
 import { getDatabase } from "@/server/db";
 import { getReviewEventView } from "@/server/reviews/queries";
 import { createReviewPostscript, toggleReviewSecond, upsertReview } from "@/server/reviews/write";
+
+export type ReviewActionResult<T> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly error: {
+        readonly code: string;
+        readonly message: string;
+        readonly fieldErrors?: Readonly<Record<string, readonly string[]>>;
+        readonly retryAfterSeconds?: number;
+      };
+    };
 
 async function revalidateBestEffort(tags: readonly string[]): Promise<void> {
   try {
@@ -50,7 +63,7 @@ async function resolveOptionalSession() {
 }
 
 export async function submitReviewAction(input: UpsertReviewInput): Promise<
-  ActionResult<{
+  ReviewActionResult<{
     readonly reviewId: string;
     readonly version: number;
     readonly isLongReview: boolean;
@@ -77,7 +90,9 @@ export async function submitReviewAction(input: UpsertReviewInput): Promise<
     const outcome = await upsertReview(client, actor.id, parsed.data);
     if (!outcome.ok) {
       let message: string = SITE_COPY.errors.unexpectedErrorDescription;
-      if (outcome.code === "self_vote") message = SITE_COPY.errors.selfPassVoteBlocked;
+      if (outcome.code === "rate_limited") {
+        message = formatRetryAfterMessage(outcome.retryAfterSeconds);
+      } else if (outcome.code === "self_vote") message = SITE_COPY.errors.selfPassVoteBlocked;
       else if (outcome.code === "vote_already_cast") {
         message = SITE_COPY.errors.duplicateReviewVoteBlocked;
       } else if (outcome.code === "version_conflict") message = SITE_COPY.errors.versionConflict;
@@ -88,7 +103,16 @@ export async function submitReviewAction(input: UpsertReviewInput): Promise<
       } else if (outcome.code === "forbidden" || outcome.code === "author_not_claimed") {
         message = SITE_COPY.errors.unauthorized;
       }
-      return { ok: false, error: { code: outcome.code, message } };
+      return {
+        ok: false,
+        error: {
+          code: outcome.code,
+          message,
+          ...(outcome.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: outcome.retryAfterSeconds }
+            : {}),
+        },
+      };
     }
 
     await revalidateBestEffort(outcome.cacheTags);
@@ -111,7 +135,7 @@ export async function submitReviewAction(input: UpsertReviewInput): Promise<
 }
 
 export async function toggleReviewSecondAction(input: ToggleReviewSecondInput): Promise<
-  ActionResult<{
+  ReviewActionResult<{
     readonly reviewId: string;
     readonly secondCount: number;
     readonly seconded: boolean;
@@ -131,14 +155,20 @@ export async function toggleReviewSecondAction(input: ToggleReviewSecondInput): 
     }
     const outcome = await toggleReviewSecond(client, actor.id, parsed.data);
     if (!outcome.ok) {
+      const message =
+        outcome.code === "rate_limited"
+          ? formatRetryAfterMessage(outcome.retryAfterSeconds)
+          : outcome.reason === "self_second"
+            ? "不能附议自己提交的评议。"
+            : SITE_COPY.errors.unexpectedErrorDescription;
       return {
         ok: false,
         error: {
           code: outcome.code,
-          message:
-            outcome.reason === "self_second"
-              ? "不能附议自己提交的评议。"
-              : SITE_COPY.errors.unexpectedErrorDescription,
+          message,
+          ...(outcome.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: outcome.retryAfterSeconds }
+            : {}),
         },
       };
     }
@@ -161,7 +191,7 @@ export async function toggleReviewSecondAction(input: ToggleReviewSecondInput): 
 
 export async function createReviewPostscriptAction(
   input: CreateReviewPostscriptInput,
-): Promise<ActionResult<{ readonly postscriptId: string }>> {
+): Promise<ReviewActionResult<{ readonly postscriptId: string }>> {
   try {
     const { actor, client } = await resolveOptionalSession();
     if (!actor) {
@@ -180,12 +210,23 @@ export async function createReviewPostscriptAction(
     const outcome = await createReviewPostscript(client, actor.id, parsed.data);
     if (!outcome.ok) {
       const message =
-        outcome.code === "postscript_exists"
-          ? "每条评议仅允许同一位成员追加一条单层附言。"
-          : outcome.code === "forbidden"
-            ? "仅作品作者本人或编务人员可追加单层附言。"
-            : SITE_COPY.errors.unexpectedErrorDescription;
-      return { ok: false, error: { code: outcome.code, message } };
+        outcome.code === "rate_limited"
+          ? formatRetryAfterMessage(outcome.retryAfterSeconds)
+          : outcome.code === "postscript_exists"
+            ? "每条评议仅允许同一位成员追加一条单层附言。"
+            : outcome.code === "forbidden"
+              ? "仅作品作者本人或编务人员可追加单层附言。"
+              : SITE_COPY.errors.unexpectedErrorDescription;
+      return {
+        ok: false,
+        error: {
+          code: outcome.code,
+          message,
+          ...(outcome.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: outcome.retryAfterSeconds }
+            : {}),
+        },
+      };
     }
     await revalidateBestEffort(outcome.cacheTags);
     return { ok: true, data: { postscriptId: outcome.postscriptId } };

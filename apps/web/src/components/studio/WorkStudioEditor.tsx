@@ -38,6 +38,7 @@ import {
   type WorkVisibility,
 } from "@powlshaw/contracts";
 import { P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 import {
   ArictiaButton,
   DangerConfirmAction,
@@ -603,8 +604,15 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
         }),
       });
       if (!presignRes.ok) {
-        const err = (await presignRes.json().catch(() => ({}))) as { error?: string };
-        setUploadNotice(`预签名失败：${err.error ?? presignRes.status}`);
+        const err = (await presignRes.json().catch(() => ({}))) as {
+          error?: string;
+          retryAfterSeconds?: number;
+        };
+        if (presignRes.status === 429 || err.error === "rate_limited") {
+          setUploadNotice(formatRetryAfterMessage(parseRetryAfterSeconds(presignRes, err)));
+        } else {
+          setUploadNotice(`预签名失败：${err.error ?? presignRes.status}`);
+        }
         return;
       }
       const { jobId, uploadUrl } = (await presignRes.json()) as {
@@ -782,8 +790,11 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
         setFeedback({ variant: "error", text: SITE_COPY.errors.versionConflict });
         return;
       }
-      if (res.status === 429) {
-        setFeedback({ variant: "error", text: SITE_COPY.errors.rateLimited });
+      if (res.status === 429 || body.error === "rate_limited") {
+        setFeedback({
+          variant: "error",
+          text: formatRetryAfterMessage(parseRetryAfterSeconds(res, body)),
+        });
         return;
       }
       if (res.status === 503) {

@@ -16,6 +16,8 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { formatSiteCopy, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
+import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 import type { ViewerAuthorOption } from "@/app/(editorial)/reading/_data";
 
 export interface EssayWorkspaceHighlight {
@@ -182,6 +184,7 @@ export function ReadingEssayEditorClient({
     readonly variant: "success" | "error" | "info";
     readonly text: string;
   } | null>(null);
+  const { cooldownSeconds, startCooldown } = useRetryCooldown();
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -285,7 +288,7 @@ export function ReadingEssayEditorClient({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving || overPublicQuoteLimit) return;
+    if (saving || cooldownSeconds > 0 || overPublicQuoteLimit) return;
     if (!title.trim() || !bodySource.trim() || !authorSlug) {
       setNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
       return;
@@ -314,8 +317,15 @@ export function ReadingEssayEditorClient({
         }),
       });
       if (!response.ok) {
-        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-        if (payload?.error === "quote_limit_exceeded") {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+          retryAfterSeconds?: number | null;
+        } | null;
+        if (response.status === 429 || payload?.error === "rate_limited") {
+          const seconds = parseRetryAfterSeconds(response, payload);
+          startCooldown(seconds ?? 30);
+          setNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else if (payload?.error === "quote_limit_exceeded") {
           setNotice({ variant: "error", text: SITE_COPY.errors.publicEssayQuoteLimitExceeded });
         } else if (response.status === 401) {
           setNotice({ variant: "error", text: SITE_COPY.errors.unauthorized });
@@ -475,7 +485,13 @@ export function ReadingEssayEditorClient({
             </div>
           ) : null}
 
-          {notice ? (
+          {cooldownSeconds > 0 ? (
+            <div className="mt-4">
+              <StatusNotice variant="error">
+                {formatRetryAfterMessage(cooldownSeconds)}
+              </StatusNotice>
+            </div>
+          ) : notice ? (
             <div className="mt-4">
               <StatusNotice variant={notice.variant}>{notice.text}</StatusNotice>
             </div>
@@ -613,13 +629,21 @@ export function ReadingEssayEditorClient({
               <ArictiaButton
                 type="submit"
                 tone="zone"
-                disabled={saving || overPublicQuoteLimit || ownAuthors.length === 0}
+                disabled={
+                  saving || cooldownSeconds > 0 || overPublicQuoteLimit || ownAuthors.length === 0
+                }
               >
                 {saving
                   ? p5.essaySaving
-                  : visibility === "public"
-                    ? p5.essayPublishPublicAction
-                    : p5.essaySaveDraftAction}
+                  : cooldownSeconds > 0
+                    ? `${
+                        visibility === "public"
+                          ? p5.essayPublishPublicAction
+                          : p5.essaySaveDraftAction
+                      } (${cooldownSeconds}s)`
+                    : visibility === "public"
+                      ? p5.essayPublishPublicAction
+                      : p5.essaySaveDraftAction}
               </ArictiaButton>
             </div>
           </form>

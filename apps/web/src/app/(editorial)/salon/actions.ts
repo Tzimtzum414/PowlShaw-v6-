@@ -10,6 +10,7 @@ import {
   createSalonReply,
   deleteSalonPost,
   deleteSalonReply,
+  SALON_EDIT_WINDOW_MS,
   updateSalonPost,
 } from "@/server/salon";
 
@@ -37,12 +38,20 @@ export type SalonActionResult<T = object> =
   | ({ readonly ok: true } & T)
   | { readonly ok: false; readonly code: string; readonly retryAfterSeconds?: number | null };
 
+export interface SalonQuoteSourceActionInput {
+  readonly targetType: "work" | "work_chapter" | "book_chapter";
+  readonly slug: string;
+  readonly chapterIndex?: number;
+  readonly quoteText: string;
+}
+
 export async function createSalonPostAction(input: {
   readonly channel: SalonChannel;
   readonly title?: string | null;
   readonly bodyMarkdown: string;
   readonly visibility?: "public" | "members_only";
   readonly authorSlug?: string | null;
+  readonly quoteSource?: SalonQuoteSourceActionInput | null;
 }): Promise<SalonActionResult<{ readonly postRef: string }>> {
   const { handle, actor } = await requireSessionActor();
   if (!actor) return { ok: false, code: "unauthorized" };
@@ -55,6 +64,7 @@ export async function createSalonPostAction(input: {
       bodyMarkdown: input.bodyMarkdown,
       visibility: input.visibility ?? "public",
       authorSlug: input.authorSlug ?? null,
+      ...(input.quoteSource !== undefined ? { quoteSource: input.quoteSource } : {}),
     },
   });
   if (!result.ok) {
@@ -66,6 +76,67 @@ export async function createSalonPostAction(input: {
   }
   invalidateSalonCaches(input.channel, result.postRef);
   return { ok: true, postRef: result.postRef };
+}
+
+export interface EditableSalonPostDraft {
+  readonly postId: string;
+  readonly channel: SalonChannel;
+  readonly title: string;
+  readonly bodyMarkdown: string;
+  readonly visibility: "public" | "members_only";
+  readonly authorSlug: string;
+  readonly remainingMinutes: number;
+}
+
+/**
+ * Loads the owner's original markdown draft strictly within the 30-minute edit window (`08 §4 R1`).
+ * Always re-authenticates via DB-backed `getSessionActor()` and enforces `user_id === actor.id`.
+ */
+export async function loadEditableSalonPostDraftAction(
+  postId: string,
+): Promise<SalonActionResult<{ readonly draft: EditableSalonPostDraft }>> {
+  const { handle, actor } = await requireSessionActor();
+  if (!actor) return { ok: false, code: "unauthorized" };
+  if (typeof postId !== "string" || postId.trim().length === 0) {
+    return { ok: false, code: "invalid_input" };
+  }
+
+  const found = await handle.client.execute({
+    sql: `SELECT p.id, p.user_id, p.channel, p.title, p.body_markdown, p.visibility,
+                 p.created_at, p.deleted_at, a.slug AS author_slug
+            FROM salon_posts p
+            LEFT JOIN authors a ON a.id = p.author_id AND a.claimed_by_user_id = p.user_id
+           WHERE p.id = ?
+           LIMIT 1`,
+    args: [postId.trim()],
+  });
+  const row = found.rows[0];
+  if (!row || row["deleted_at"] !== null) {
+    return { ok: false, code: "post_not_found" };
+  }
+  if (String(row["user_id"] ?? "") !== actor.id) {
+    return { ok: false, code: "forbidden" };
+  }
+
+  const createdAtMs = Date.parse(String(row["created_at"] ?? ""));
+  const elapsedMs = Number.isFinite(createdAtMs) ? Date.now() - createdAtMs : Infinity;
+  if (elapsedMs > SALON_EDIT_WINDOW_MS) {
+    return { ok: false, code: "edit_window_expired" };
+  }
+  const remainingMinutes = Math.max(1, Math.ceil((SALON_EDIT_WINDOW_MS - elapsedMs) / 60_000));
+
+  return {
+    ok: true,
+    draft: {
+      postId: String(row["id"] ?? ""),
+      channel: String(row["channel"] ?? "") === "notes" ? "notes" : "threads",
+      title: typeof row["title"] === "string" ? row["title"] : "",
+      bodyMarkdown: typeof row["body_markdown"] === "string" ? row["body_markdown"] : "",
+      visibility: String(row["visibility"] ?? "") === "members_only" ? "members_only" : "public",
+      authorSlug: typeof row["author_slug"] === "string" ? row["author_slug"] : "",
+      remainingMinutes,
+    },
+  };
 }
 
 export async function updateSalonPostAction(input: {

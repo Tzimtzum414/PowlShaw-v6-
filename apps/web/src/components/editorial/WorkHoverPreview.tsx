@@ -1,6 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { P4_UI_COPY } from "@/config/site-copy";
 
 interface WorkPreviewPayload {
@@ -16,9 +24,21 @@ interface ActivePreviewState {
   readonly slug: string;
   readonly x: number;
   readonly y: number;
+  readonly anchored: boolean;
   readonly loading: boolean;
   readonly unavailable: boolean;
   readonly data: WorkPreviewPayload | null;
+}
+
+function supportsCssAnchorPositioning(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof CSS === "undefined" ||
+    typeof CSS.supports !== "function"
+  ) {
+    return false;
+  }
+  return CSS.supports("position-area: block-end") && CSS.supports("anchor-name: --a");
 }
 
 const previewCache = new Map<string, WorkPreviewPayload | null>();
@@ -96,11 +116,25 @@ export function WorkHoverPreviewScope({
   className = "",
 }: Readonly<WorkHoverPreviewScopeProps>) {
   const tooltipId = useId();
+  const anchorName = `--ps-work-anchor-${tooltipId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const scopeRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const [preview, setPreview] = useState<ActivePreviewState | null>(null);
+
+  const detachActiveAnchor = useCallback(
+    (anchor: HTMLAnchorElement | null) => {
+      if (!anchor) return;
+      if (anchor.getAttribute("aria-describedby") === tooltipId) {
+        anchor.removeAttribute("aria-describedby");
+      }
+      if (anchor.style.getPropertyValue("anchor-name") === anchorName) {
+        anchor.style.removeProperty("anchor-name");
+      }
+    },
+    [anchorName, tooltipId],
+  );
 
   const clearActive = useCallback(() => {
     if (timerRef.current !== null) {
@@ -109,14 +143,10 @@ export function WorkHoverPreviewScope({
     }
     abortRef.current?.abort();
     abortRef.current = null;
-    if (activeAnchorRef.current) {
-      if (activeAnchorRef.current.getAttribute("aria-describedby") === tooltipId) {
-        activeAnchorRef.current.removeAttribute("aria-describedby");
-      }
-      activeAnchorRef.current = null;
-    }
+    detachActiveAnchor(activeAnchorRef.current);
+    activeAnchorRef.current = null;
     setPreview(null);
-  }, [tooltipId]);
+  }, [detachActiveAnchor]);
 
   const openForAnchor = useCallback(
     (anchor: HTMLAnchorElement) => {
@@ -130,6 +160,7 @@ export function WorkHoverPreviewScope({
       }
 
       timerRef.current = window.setTimeout(() => {
+        const useCssAnchor = supportsCssAnchorPositioning();
         const rect = anchor.getBoundingClientRect();
         const cardWidth = Math.min(340, window.innerWidth - 24);
         const x = Math.max(12, Math.min(rect.left, window.innerWidth - cardWidth - 12));
@@ -137,13 +168,14 @@ export function WorkHoverPreviewScope({
         const y = belowY + 170 > window.innerHeight ? Math.max(12, rect.top - 168) : belowY;
 
         if (activeAnchorRef.current && activeAnchorRef.current !== anchor) {
-          if (activeAnchorRef.current.getAttribute("aria-describedby") === tooltipId) {
-            activeAnchorRef.current.removeAttribute("aria-describedby");
-          }
+          detachActiveAnchor(activeAnchorRef.current);
         }
         activeAnchorRef.current = anchor;
         if (!anchor.hasAttribute("aria-describedby")) {
           anchor.setAttribute("aria-describedby", tooltipId);
+        }
+        if (useCssAnchor) {
+          anchor.style.setProperty("anchor-name", anchorName);
         }
 
         if (previewCache.has(slug)) {
@@ -152,6 +184,7 @@ export function WorkHoverPreviewScope({
             slug,
             x,
             y,
+            anchored: useCssAnchor,
             loading: false,
             unavailable: cached === null,
             data: cached,
@@ -167,6 +200,7 @@ export function WorkHoverPreviewScope({
           slug,
           x,
           y,
+          anchored: useCssAnchor,
           loading: true,
           unavailable: false,
           data: null,
@@ -187,6 +221,7 @@ export function WorkHoverPreviewScope({
               slug,
               x,
               y,
+              anchored: useCssAnchor,
               loading: false,
               unavailable: payload === null,
               data: payload,
@@ -198,6 +233,7 @@ export function WorkHoverPreviewScope({
               slug,
               x,
               y,
+              anchored: useCssAnchor,
               loading: false,
               unavailable: true,
               data: null,
@@ -205,7 +241,7 @@ export function WorkHoverPreviewScope({
           });
       }, 220);
     },
-    [tooltipId],
+    [anchorName, detachActiveAnchor, tooltipId],
   );
 
   useEffect(() => {
@@ -272,13 +308,16 @@ export function WorkHoverPreviewScope({
         role="tooltip"
         data-component="work-hover-preview"
         data-open={preview ? "true" : "false"}
+        data-anchored={preview?.anchored ? "true" : "false"}
         hidden={!preview}
         style={
           preview
-            ? {
-                left: `${preview.x}px`,
-                top: `${preview.y}px`,
-              }
+            ? preview.anchored
+              ? ({ positionAnchor: anchorName } as CSSProperties)
+              : {
+                  left: `${preview.x}px`,
+                  top: `${preview.y}px`,
+                }
             : undefined
         }
         className="ps-hover-preview"

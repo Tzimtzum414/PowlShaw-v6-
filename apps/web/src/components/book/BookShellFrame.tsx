@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { BinderyDock } from "@/components/bindery/BinderyDock";
 import { Colophon } from "@/components/editorial/Colophon";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
@@ -378,6 +379,7 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
       </main>
 
       <Colophon />
+      <BinderyDock />
 
       {/* Mobile & Coarse-Pointer Persistent Bottom-Edge Escape Badge when Header Collapses */}
       <div

@@ -11,7 +11,8 @@ import {
   Icon,
   StatusNotice,
 } from "@/components/primitives";
-import { formatSiteCopy, P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
 const USERNAME_RE = /^[a-z0-9_-]{2,32}$/;
 const AUTHOR_SLUG_RE = /^[a-z0-9-]{2,48}$/;
@@ -27,30 +28,8 @@ function toSuggestedAuthorSlug(username: string): string {
     .slice(0, 48);
 }
 
-function parseRetryAfterSeconds(response: Response, payload: unknown): number | null {
-  const headerRaw = response.headers.get("retry-after");
-  if (headerRaw) {
-    const parsed = Number.parseInt(headerRaw, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    "retryAfterSeconds" in payload &&
-    typeof (payload as { retryAfterSeconds?: unknown }).retryAfterSeconds === "number"
-  ) {
-    const val = (payload as { retryAfterSeconds: number }).retryAfterSeconds;
-    if (Number.isFinite(val) && val > 0) return Math.ceil(val);
-  }
-  return null;
-}
-
 function resolveRateLimitMessage(response: Response, payload: unknown): string {
-  const seconds = parseRetryAfterSeconds(response, payload);
-  if (seconds !== null) {
-    return formatSiteCopy(P2_UI_COPY.auth.errorRetryAfterTemplate, { seconds });
-  }
-  return SITE_COPY.errors.rateLimited;
+  return formatRetryAfterMessage(parseRetryAfterSeconds(response, payload));
 }
 
 interface AuthCardShellProps {

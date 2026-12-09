@@ -20,6 +20,7 @@ import {
 } from "@/components/primitives";
 import { formatSiteCopy, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { useRegisterBookShellOverrides } from "@/lib/ui/book-shell-context";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 import {
   applyBubbleQuoteHighlights,
   clearBubbleQuoteHighlights,
@@ -323,7 +324,13 @@ export function ReadingRoomClient({
         }),
       });
       if (!res.ok) {
-        setBannerNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
+        if (res.status === 429) {
+          const errPayload = await res.json().catch(() => null);
+          const seconds = parseRetryAfterSeconds(res, errPayload);
+          setBannerNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else {
+          setBannerNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
+        }
         return;
       }
       setBannerNotice({ variant: "success", text: p5.selectionPrivateSavedNotice });
@@ -356,6 +363,10 @@ export function ReadingRoomClient({
       if (res.ok) {
         setMarkedDone(true);
         setBannerNotice({ variant: "success", text: p5.finishBookMarkedNotice });
+      } else if (res.status === 429) {
+        const errPayload = await res.json().catch(() => null);
+        const seconds = parseRetryAfterSeconds(res, errPayload);
+        setBannerNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
       }
     } catch {
       setBannerNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });

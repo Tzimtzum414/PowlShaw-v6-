@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { WorkReadingClient } from "@/components/book/WorkReadingClient";
-import { resolveCachedPublicWorkMetadata, resolveWorkReadingPageView } from "../_loader";
+import { resolveCachedPublicWorkMetadata, resolveWorkReadingPageBundle } from "../_loader";
 
 export const instant = false;
 
@@ -24,9 +24,11 @@ export default async function WorkPage({
   params,
 }: Readonly<{ params: Promise<{ slug: string }> }>) {
   const { slug } = await params;
-  const view = await resolveWorkReadingPageView(slug);
-  if (!view) {
+  const bundle = await resolveWorkReadingPageBundle(slug);
+  if (!bundle) {
     notFound();
   }
-  return <WorkReadingClient view={view} />;
+  return (
+    <WorkReadingClient view={bundle.view} canQuoteToPublicNotes={bundle.canQuoteToPublicNotes} />
+  );
 }

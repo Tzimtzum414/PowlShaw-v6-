@@ -17,6 +17,7 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { useBinderyBasket } from "@/lib/ui/bindery-basket";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
 export interface WorkBacklinksBarProps {
   workSlug: string;
@@ -112,14 +113,19 @@ export function WorkBacklinksBar({
         }),
       });
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        setNotice({
-          variant: "error",
-          text:
-            res.status === 429
-              ? SITE_COPY.errors.rateLimited
-              : `保存阅读标记失败（${err.error ?? res.status}）。`,
-        });
+        const err = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          retryAfterSeconds?: number;
+        };
+        if (res.status === 429 || err.error === "rate_limited") {
+          const seconds = parseRetryAfterSeconds(res, err);
+          setNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else {
+          setNotice({
+            variant: "error",
+            text: `保存阅读标记失败（${err.error ?? res.status}）。`,
+          });
+        }
         return;
       }
 

@@ -23,14 +23,14 @@ export async function generateMetadata(props: {
   };
 }
 
-async function ReadingBookStream({ slug }: Readonly<{ slug: string }>) {
-  const [loaded, actor] = await Promise.all([
-    loadReadingBookOverviewSafe(slug),
-    getOptionalServerActor(),
-  ]);
-  if (!loaded) {
-    notFound();
-  }
+async function ReadingBookPrivateStream({
+  slug,
+  loaded,
+}: Readonly<{
+  slug: string;
+  loaded: NonNullable<Awaited<ReturnType<typeof loadReadingBookOverviewSafe>>>;
+}>) {
+  const actor = await getOptionalServerActor();
   const privateContext = await loadReadingBookPrivateContext(actor, slug);
   return (
     <ReadingBookClient
@@ -44,6 +44,10 @@ async function ReadingBookStream({ slug }: Readonly<{ slug: string }>) {
 export default async function ReadingBookPage(props: { params: Promise<{ slug: string }> }) {
   await connection();
   const { slug } = await props.params;
+  const loaded = await loadReadingBookOverviewSafe(slug);
+  if (!loaded) {
+    notFound();
+  }
   return (
     <Suspense
       fallback={
@@ -52,7 +56,7 @@ export default async function ReadingBookPage(props: { params: Promise<{ slug: s
         </div>
       }
     >
-      <ReadingBookStream slug={slug} />
+      <ReadingBookPrivateStream slug={slug} loaded={loaded} />
     </Suspense>
   );
 }
