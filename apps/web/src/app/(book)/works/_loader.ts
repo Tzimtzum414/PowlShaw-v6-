@@ -3,7 +3,7 @@ import "server-only";
 import { cacheLife, cacheTag } from "next/cache";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
-import { CACHE_TAGS, type WorkReadingViewDto } from "@powlshaw/contracts";
+import { CACHE_TAGS, isCacheTag, type WorkReadingViewDto } from "@powlshaw/contracts";
 import { getDatabase } from "@/server/db";
 import { getSessionActor, SESSION_COOKIE } from "@/server/auth/session";
 import { loadWorkReadingView } from "@/server/works/reading";
@@ -18,7 +18,7 @@ async function loadCachedPublicWorkView(
     // Sol Ticket #9: also depend on `salon` tag so D22 multi-work salon narrowing invalidates backlinks
     cacheTag(CACHE_TAGS.work(slug), CACHE_TAGS.salon());
   } catch {
-    // Malformed slugs still fail closed in loadWorkReadingView
+    return null;
   }
   const handle = await getDatabase();
   return loadWorkReadingView(handle.client, {
@@ -26,6 +26,16 @@ async function loadCachedPublicWorkView(
     viewer: null,
     ...(chapterSlug ? { chapterSlug } : {}),
   });
+}
+
+async function resolveCachedPublicWorkViewSafe(
+  slug: string,
+  chapterSlug?: string,
+): Promise<WorkReadingViewDto | null> {
+  if (!isCacheTag(`work:${slug}`)) {
+    return null;
+  }
+  return loadCachedPublicWorkView(slug, chapterSlug);
 }
 
 /**
@@ -77,14 +87,14 @@ export async function resolveWorkReadingPageBundle(
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value ?? null;
   if (!token) {
-    const view = await loadCachedPublicWorkView(slug, chapterSlug);
+    const view = await resolveCachedPublicWorkViewSafe(slug, chapterSlug);
     if (!view) return null;
     return { view, canQuoteToPublicNotes: view.bylines.kind === "signed" };
   }
   const handle = await getDatabase();
   const actor = await getSessionActor(handle.client, token);
   if (!actor) {
-    const view = await loadCachedPublicWorkView(slug, chapterSlug);
+    const view = await resolveCachedPublicWorkViewSafe(slug, chapterSlug);
     if (!view) return null;
     return { view, canQuoteToPublicNotes: view.bylines.kind === "signed" };
   }
@@ -116,7 +126,7 @@ export async function resolveCachedPublicWorkMetadata(slug: string): Promise<{
   readonly description: string;
   readonly allowRobotsIndex: boolean;
 } | null> {
-  const view = await loadCachedPublicWorkView(slug);
+  const view = await resolveCachedPublicWorkViewSafe(slug);
   if (!view) return null;
   return {
     title: view.work.title,

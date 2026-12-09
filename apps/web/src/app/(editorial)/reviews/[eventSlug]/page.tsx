@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { cacheLife, cacheTag } from "next/cache";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { CACHE_TAGS, type EventDto } from "@powlshaw/contracts";
+import { CACHE_TAGS, isCacheTag, type EventDto } from "@powlshaw/contracts";
 import { getOptionalServerActor } from "@/app/(editorial)/desk/_data";
 import { loadReviewEventPageBundle } from "@/app/(editorial)/reviews/_data";
 import { DelayedLoadingText, RouteHeadingFocus } from "@/components/primitives";
@@ -21,10 +21,17 @@ async function getEventHeaderCached(eventSlug: string): Promise<EventDto | null>
   try {
     cacheTag(CACHE_TAGS.event(eventSlug), CACHE_TAGS.eventsIndex());
   } catch {
-    cacheTag(CACHE_TAGS.eventsIndex());
+    return null;
   }
   const handle = await getDatabase();
   return getEventDto(handle.client, eventSlug);
+}
+
+async function resolveEventHeaderSafe(eventSlug: string): Promise<EventDto | null> {
+  if (!isCacheTag(`event:${eventSlug}`)) {
+    return null;
+  }
+  return getEventHeaderCached(eventSlug);
 }
 
 export async function generateMetadata({
@@ -33,7 +40,7 @@ export async function generateMetadata({
   const { eventSlug } = await params;
   const [siteCopy, event] = await Promise.all([
     getResolvedSiteCopyCached(),
-    getEventHeaderCached(eventSlug),
+    resolveEventHeaderSafe(eventSlug),
   ]);
   const title = event
     ? `${event.title} · ${siteCopy.pages.reviews.titleSuffix}`
@@ -118,7 +125,7 @@ export default async function ReviewEventPage({
   const { eventSlug } = await params;
   const [siteCopy, eventHeader] = await Promise.all([
     getResolvedSiteCopyCached(),
-    getEventHeaderCached(eventSlug),
+    resolveEventHeaderSafe(eventSlug),
   ]);
 
   if (!eventHeader) {

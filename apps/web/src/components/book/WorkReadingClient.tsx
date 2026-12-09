@@ -27,6 +27,7 @@ import {
   type WorkTypographyConfigDto,
 } from "@powlshaw/contracts";
 import { formatSiteCopy, P2_UI_COPY, P5_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 import {
   Fleuron,
   Icon,
@@ -331,6 +332,10 @@ export function WorkReadingClient({
       });
       if (res.ok) {
         await refreshWorkViewerState();
+      } else if (res.status === 429) {
+        const errPayload = await res.json().catch(() => null);
+        const seconds = parseRetryAfterSeconds(res, errPayload);
+        setNoteQuoteError(formatRetryAfterMessage(seconds));
       }
     } finally {
       setSavingQuickPrivate(false);

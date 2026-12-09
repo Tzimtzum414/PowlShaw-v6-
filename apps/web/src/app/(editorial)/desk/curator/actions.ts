@@ -377,6 +377,149 @@ export async function saveCuratorEventAction(
   }
 }
 
+const VALID_EVENT_STATUSES = new Set<EventStatus>([
+  "prep",
+  "writing",
+  "review",
+  "talk",
+  "archived",
+]);
+const VALID_ADVANCEMENT_STATUSES = new Set<
+  "none" | "passed" | "finalist" | "loss_once" | "eliminated"
+>(["none", "passed", "finalist", "loss_once", "eliminated"]);
+
+function parseCloneCuratorEventInput(raw: unknown):
+  | {
+      readonly ok: true;
+      readonly data: {
+        readonly sourceSlug: string;
+        readonly newSlug: string;
+        readonly newTitle: string;
+        readonly editionNumber: number | null;
+      };
+    }
+  | { readonly ok: false; readonly message: string } {
+  if (typeof raw !== "object" || raw === null) {
+    return { ok: false, message: SITE_COPY.errors.unexpectedErrorDescription };
+  }
+  const obj = raw as Record<string, unknown>;
+  const sourceSlug = typeof obj["sourceSlug"] === "string" ? obj["sourceSlug"].trim() : "";
+  const newSlug = typeof obj["newSlug"] === "string" ? obj["newSlug"].trim() : "";
+  const newTitle = typeof obj["newTitle"] === "string" ? obj["newTitle"].trim() : "";
+  const ed = obj["editionNumber"];
+  const editionOk =
+    ed === null || (typeof ed === "number" && Number.isInteger(ed) && ed >= 1 && ed <= 999);
+  if (
+    !sourceSlug ||
+    sourceSlug.length > 128 ||
+    !newSlug ||
+    newSlug.length > 128 ||
+    !newTitle ||
+    newTitle.length > 200 ||
+    !editionOk
+  ) {
+    return { ok: false, message: SITE_COPY.errors.unexpectedErrorDescription };
+  }
+  return {
+    ok: true,
+    data: {
+      sourceSlug,
+      newSlug,
+      newTitle,
+      editionNumber: ed as number | null,
+    },
+  };
+}
+
+function parseAdvanceCuratorEventInput(raw: unknown):
+  | {
+      readonly ok: true;
+      readonly data: {
+        readonly eventSlug: string;
+        readonly targetStatus: EventStatus;
+        readonly expectedVersion: number;
+        readonly newWritingDeadlineAt: string | null;
+      };
+    }
+  | { readonly ok: false; readonly message: string } {
+  if (typeof raw !== "object" || raw === null) {
+    return { ok: false, message: SITE_COPY.errors.unexpectedErrorDescription };
+  }
+  const obj = raw as Record<string, unknown>;
+  const eventSlug = typeof obj["eventSlug"] === "string" ? obj["eventSlug"].trim() : "";
+  const targetStatus = obj["targetStatus"];
+  const expectedVersion = obj["expectedVersion"];
+  const newWritingDeadlineAt = obj["newWritingDeadlineAt"];
+  if (
+    !eventSlug ||
+    eventSlug.length > 128 ||
+    typeof targetStatus !== "string" ||
+    !VALID_EVENT_STATUSES.has(targetStatus as EventStatus) ||
+    typeof expectedVersion !== "number" ||
+    !Number.isInteger(expectedVersion) ||
+    expectedVersion < 1 ||
+    (newWritingDeadlineAt !== undefined &&
+      newWritingDeadlineAt !== null &&
+      typeof newWritingDeadlineAt !== "string")
+  ) {
+    return { ok: false, message: SITE_COPY.errors.unexpectedErrorDescription };
+  }
+  return {
+    ok: true,
+    data: {
+      eventSlug,
+      targetStatus: targetStatus as EventStatus,
+      expectedVersion,
+      newWritingDeadlineAt: typeof newWritingDeadlineAt === "string" ? newWritingDeadlineAt : null,
+    },
+  };
+}
+
+function parseConfirmSubmissionAdvancementInput(raw: unknown):
+  | {
+      readonly ok: true;
+      readonly data: {
+        readonly eventSlug: string;
+        readonly submissionId: string;
+        readonly advancementStatus: "none" | "passed" | "finalist" | "loss_once" | "eliminated";
+        readonly manualResultLabel: string;
+      };
+    }
+  | { readonly ok: false; readonly message: string } {
+  if (typeof raw !== "object" || raw === null) {
+    return { ok: false, message: SITE_COPY.errors.unexpectedErrorDescription };
+  }
+  const obj = raw as Record<string, unknown>;
+  const eventSlug = typeof obj["eventSlug"] === "string" ? obj["eventSlug"].trim() : "";
+  const submissionId = typeof obj["submissionId"] === "string" ? obj["submissionId"].trim() : "";
+  const advancementStatus = obj["advancementStatus"];
+  const manualResultLabel = obj["manualResultLabel"];
+  if (
+    !eventSlug ||
+    eventSlug.length > 128 ||
+    !submissionId ||
+    submissionId.length > 128 ||
+    typeof advancementStatus !== "string" ||
+    !VALID_ADVANCEMENT_STATUSES.has(
+      advancementStatus as "none" | "passed" | "finalist" | "loss_once" | "eliminated",
+    ) ||
+    typeof manualResultLabel !== "string" ||
+    manualResultLabel.length > 200
+  ) {
+    return { ok: false, message: SITE_COPY.errors.unexpectedErrorDescription };
+  }
+  return {
+    ok: true,
+    data: {
+      eventSlug,
+      submissionId,
+      advancementStatus: advancementStatus as
+        "none" | "passed" | "finalist" | "loss_once" | "eliminated",
+      manualResultLabel,
+    },
+  };
+}
+
 export async function cloneCuratorEventAction(options: {
   readonly sourceSlug: string;
   readonly newSlug: string;
@@ -388,9 +531,19 @@ export async function cloneCuratorEventAction(options: {
     if (!staff) {
       return { ok: false, error: { code: "forbidden", message: SITE_COPY.errors.unauthorized } };
     }
+    const parsed = parseCloneCuratorEventInput(options);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: {
+          code: "invalid_input",
+          message: parsed.message,
+        },
+      };
+    }
     const srcRes = await staff.client.execute({
       sql: "SELECT * FROM events WHERE slug = ? LIMIT 1",
-      args: [options.sourceSlug],
+      args: [parsed.data.sourceSlug],
     });
     const src = srcRes.rows[0];
     if (!src) {
@@ -416,10 +569,10 @@ export async function cloneCuratorEventAction(options: {
 
     const createOutcome = await createEvent(staff.client, staff.actor.id, {
       parentEventSlug: null,
-      slug: options.newSlug.trim().toLowerCase(),
-      title: options.newTitle.trim(),
+      slug: parsed.data.newSlug.toLowerCase(),
+      title: parsed.data.newTitle,
       category: src["category"] === "powlshaw_main" ? "powlshaw_main" : "special_event",
-      editionNumber: options.editionNumber,
+      editionNumber: parsed.data.editionNumber,
       roundCode: typeof src["round_code"] === "string" ? src["round_code"] : null,
       blindReleaseMode: src["blind_release_mode"] === "at_deadline" ? "at_deadline" : "immediate",
       requireSubmissionAudit: Number(src["require_submission_audit"] ?? 0) === 1,
@@ -450,7 +603,7 @@ export async function cloneCuratorEventAction(options: {
 
     await withWriteTransaction(staff.client, async (tx) => {
       for (const t of srcTracksRes.rows) {
-        const suffix = String(t["slug"]).replace(`${options.sourceSlug}-`, "");
+        const suffix = String(t["slug"]).replace(`${parsed.data.sourceSlug}-`, "");
         const nextTrackSlug = `${createOutcome.eventSlug}-${suffix}`.slice(0, 80);
         await tx.execute({
           sql: `INSERT OR IGNORE INTO event_tracks
@@ -498,9 +651,19 @@ export async function advanceCuratorEventAction(options: {
     if (!staff) {
       return { ok: false, error: { code: "forbidden", message: SITE_COPY.errors.unauthorized } };
     }
+    const parsed = parseAdvanceCuratorEventInput(options);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: {
+          code: "invalid_input",
+          message: parsed.message,
+        },
+      };
+    }
     const conflictCheck = await isEventBlindConflictBlocked(
       staff.client,
-      options.eventSlug,
+      parsed.data.eventSlug,
       staff.actor.id,
     );
     if (conflictCheck.blocked) {
@@ -512,10 +675,10 @@ export async function advanceCuratorEventAction(options: {
 
     const outcome = await advanceEvent(staff.client, {
       actorId: staff.actor.id,
-      eventSlug: options.eventSlug,
-      targetStatus: options.targetStatus,
-      expectedVersion: options.expectedVersion,
-      newWritingDeadlineAt: options.newWritingDeadlineAt ?? null,
+      eventSlug: parsed.data.eventSlug,
+      targetStatus: parsed.data.targetStatus,
+      expectedVersion: parsed.data.expectedVersion,
+      newWritingDeadlineAt: parsed.data.newWritingDeadlineAt ?? null,
     });
     if (!outcome.ok) {
       return {
@@ -591,13 +754,23 @@ export async function confirmSubmissionAdvancementAction(options: {
     if (!staff) {
       return { ok: false, error: { code: "forbidden", message: SITE_COPY.errors.unauthorized } };
     }
+    const parsed = parseConfirmSubmissionAdvancementInput(options);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: {
+          code: "invalid_input",
+          message: parsed.message,
+        },
+      };
+    }
     const now = new Date();
-    const trimmedLabel = options.manualResultLabel.trim().slice(0, 80);
+    const trimmedLabel = parsed.data.manualResultLabel.trim().slice(0, 80);
 
     const outcome = await withWriteTransaction(staff.client, async (tx) => {
       const evRes = await tx.execute({
         sql: "SELECT id, slug, status, blind_release_mode, capabilities_config_json FROM events WHERE slug = ? LIMIT 1",
-        args: [options.eventSlug],
+        args: [parsed.data.eventSlug],
       });
       const ev = evRes.rows[0];
       if (!ev) return { ok: false as const, code: "not_found" as const };
@@ -621,11 +794,11 @@ export async function confirmSubmissionAdvancementAction(options: {
                      decided_at = ?
                WHERE id = ? AND event_id = ? AND advancement_status <> 'withdrawn'`,
         args: [
-          options.advancementStatus,
+          parsed.data.advancementStatus,
           trimmedLabel.length > 0 ? trimmedLabel : null,
           staff.actor.id,
           now.toISOString(),
-          options.submissionId,
+          parsed.data.submissionId,
           eventId,
         ],
       });
@@ -634,7 +807,7 @@ export async function confirmSubmissionAdvancementAction(options: {
       }
 
       const tags = [
-        cacheTag.event(options.eventSlug),
+        cacheTag.event(parsed.data.eventSlug),
         cacheTag.eventsIndex(),
         cacheTag.reviews(eventId),
         cacheTag.home(),
@@ -650,7 +823,7 @@ export async function confirmSubmissionAdvancementAction(options: {
       };
     }
     await revalidateBestEffort(outcome.cacheTags);
-    return { ok: true, data: { submissionId: options.submissionId } };
+    return { ok: true, data: { submissionId: parsed.data.submissionId } };
   } catch {
     return {
       ok: false,

@@ -90,7 +90,10 @@ function NoteStreamCard({
   };
 
   return (
-    <li className="relative pb-6 last:pb-0">
+    <li
+      id={`note-${item.postRef}`}
+      className="relative scroll-mt-[calc(var(--shell-total-h)+1.5rem)] pb-6 last:pb-0"
+    >
       <span
         aria-hidden="true"
         className="absolute top-0.5 -left-[1.45rem] bg-[var(--bg-sheet)] px-0.5 text-[11px] leading-none text-[var(--zone-accent-ink)]"

@@ -28,6 +28,7 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { formatSiteCopy, P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
 export interface WorkCommentsSectionProps {
   workSlug: string;
@@ -100,24 +101,6 @@ function CommentBodyHtml({ html }: Readonly<CommentBodyHtmlProps>) {
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
-}
-
-function parseRetryAfterSeconds(response: Response, payload: unknown): number | null {
-  const headerRaw = response.headers.get("retry-after");
-  if (headerRaw) {
-    const parsed = Number.parseInt(headerRaw, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    "retryAfterSeconds" in payload &&
-    typeof (payload as { retryAfterSeconds?: unknown }).retryAfterSeconds === "number"
-  ) {
-    const val = (payload as { retryAfterSeconds: number }).retryAfterSeconds;
-    if (Number.isFinite(val) && val > 0) return Math.ceil(val);
-  }
-  return null;
 }
 
 export function WorkCommentsSection({
@@ -316,12 +299,7 @@ export function WorkCommentsSection({
       if (response.status === 401 || code === "unauthorized") {
         setStatusError(SITE_COPY.errors.unauthorized);
       } else if (response.status === 429 || code === "rate_limited") {
-        const seconds = parseRetryAfterSeconds(response, payload);
-        setStatusError(
-          seconds !== null
-            ? formatSiteCopy(P2_UI_COPY.auth.errorRetryAfterTemplate, { seconds })
-            : SITE_COPY.errors.rateLimited,
-        );
+        setStatusError(formatRetryAfterMessage(parseRetryAfterSeconds(response, payload)));
       } else if (code === "author_not_owned") {
         setStatusError(SITE_COPY.errors.forbiddenDescription);
       } else if (code === "target_not_found") {

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cacheLife, cacheTag } from "next/cache";
 import { notFound } from "next/navigation";
-import { CACHE_TAGS, type AuthorProfileViewDto } from "@powlshaw/contracts";
+import { CACHE_TAGS, isCacheTag, type AuthorProfileViewDto } from "@powlshaw/contracts";
 import { getDatabase } from "@/server/db";
 import { loadAuthorProfile } from "@/server/auth/author-profile";
 import { AuthorProfileClient } from "@/components/editorial/AuthorProfileClient";
@@ -18,7 +18,7 @@ async function getCachedAuthorProfile(slug: string): Promise<AuthorProfileViewDt
   try {
     cacheTag(CACHE_TAGS.author(slug));
   } catch {
-    // Malformed slugs fail closed below
+    return null;
   }
   const handle = await getDatabase();
   const profile = await loadAuthorProfile(handle.client, slug);
@@ -56,7 +56,7 @@ export async function generateMetadata({
   params,
 }: Readonly<{ params: Promise<{ slug: string }> }>): Promise<Metadata> {
   const { slug } = await params;
-  const profile = await getCachedAuthorProfile(slug);
+  const profile = isCacheTag(`author:${slug}`) ? await getCachedAuthorProfile(slug) : null;
   if (!profile) {
     return { robots: { index: false, follow: false } };
   }
@@ -74,7 +74,7 @@ export default async function AuthorProfilePage({
   params,
 }: Readonly<{ params: Promise<{ slug: string }> }>) {
   const { slug } = await params;
-  const profile = await getCachedAuthorProfile(slug);
+  const profile = isCacheTag(`author:${slug}`) ? await getCachedAuthorProfile(slug) : null;
   if (!profile) {
     notFound();
   }

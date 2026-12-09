@@ -27,6 +27,7 @@ import {
 } from "@/components/primitives";
 import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
 import { useBinderyBasket } from "@/lib/ui/bindery-basket";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
 type ProfileTabKey = "overview" | "works" | "reviews" | "reading" | "askbox";
 const TAB_ORDER: readonly ProfileTabKey[] = ["overview", "works", "reviews", "reading", "askbox"];
@@ -196,7 +197,13 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
         }),
       });
       if (!res.ok) {
-        setMemoNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorTitle });
+        const err = await res.json().catch(() => null);
+        if (res.status === 429) {
+          const seconds = parseRetryAfterSeconds(res, err);
+          setMemoNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else {
+          setMemoNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorTitle });
+        }
         return;
       }
       setMarks((prev) =>

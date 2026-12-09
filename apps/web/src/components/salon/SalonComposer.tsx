@@ -20,6 +20,7 @@ import {
 import type { ViewerAuthorOption } from "@/app/(editorial)/reading/_data";
 import { Icon, StatusNotice } from "@/components/primitives";
 import { formatSiteCopy, P5_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 
 const MAX_MENTION_HITS = 6;
 const MENTION_DEBOUNCE_MS = 200;
@@ -150,6 +151,7 @@ export function SalonComposer({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { cooldownSeconds, startCooldown } = useRetryCooldown();
 
   // 30-minute edit window draft loading state
   const [draftState, setDraftState] = useState<DraftLoadState | null>(null);
@@ -477,7 +479,7 @@ export function SalonComposer({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (submitting || loadingDraft || editWindowExpired) return;
+    if (submitting || loadingDraft || editWindowExpired || cooldownSeconds > 0) return;
 
     const normalizedBody = normalizeHeimuSyntax(body).trim();
     const trimmedTitle = title.trim();
@@ -505,6 +507,9 @@ export function SalonComposer({
           authorSlug: authorSlug || null,
         });
         if (!res.ok) {
+          if (res.code === "rate_limited") {
+            startCooldown(res.retryAfterSeconds ?? 30);
+          }
           setError(mapSalonError(res.code, res.retryAfterSeconds));
           if (res.code === "edit_window_expired") {
             setSubmitExpired(true);
@@ -524,6 +529,9 @@ export function SalonComposer({
           authorSlug: authorSlug || null,
         });
         if (!res.ok) {
+          if (res.code === "rate_limited") {
+            startCooldown(res.retryAfterSeconds ?? 30);
+          }
           setError(mapSalonError(res.code, res.retryAfterSeconds));
           return;
         }
@@ -550,7 +558,7 @@ export function SalonComposer({
 
   const noteCharCount = body.trim().length;
   const isOverNotesSoftLimit = channel === "notes" && noteCharCount > NOTES_SOFT_CHAR_LIMIT;
-  const isFormDisabled = submitting || loadingDraft || editWindowExpired;
+  const isFormDisabled = submitting || loadingDraft || editWindowExpired || cooldownSeconds > 0;
 
   return (
     <form
@@ -845,7 +853,13 @@ export function SalonComposer({
         ) : null}
       </div>
 
-      {error ? (
+      {cooldownSeconds > 0 ? (
+        <div className="mt-3">
+          <StatusNotice variant="error">
+            {formatSiteCopy(p6.errorRateLimitedTemplate, { seconds: cooldownSeconds })}
+          </StatusNotice>
+        </div>
+      ) : error ? (
         <div className="mt-3">
           <StatusNotice variant="error">{error}</StatusNotice>
         </div>
@@ -913,11 +927,19 @@ export function SalonComposer({
           >
             {submitting
               ? p6.submittingAction
-              : editPostId
-                ? p6.saveEditAction
-                : channel === "notes"
-                  ? salonCopy.publishNoteAction
-                  : p6.submitThreadAction}
+              : cooldownSeconds > 0
+                ? `${
+                    editPostId
+                      ? p6.saveEditAction
+                      : channel === "notes"
+                        ? salonCopy.publishNoteAction
+                        : p6.submitThreadAction
+                  } (${cooldownSeconds}s)`
+                : editPostId
+                  ? p6.saveEditAction
+                  : channel === "notes"
+                    ? salonCopy.publishNoteAction
+                    : p6.submitThreadAction}
           </button>
         </div>
       </div>

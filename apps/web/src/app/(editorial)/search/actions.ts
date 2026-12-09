@@ -11,6 +11,13 @@ import { loadAnthologyBundle } from "@/server/queries/anthology";
 export async function fetchAnthologyBundleAction(
   slugs: readonly string[],
 ): Promise<AnthologyBundleDto> {
+  const sanitizedSlugs = Array.isArray(slugs)
+    ? slugs
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && item.length <= 128)
+        .slice(0, 100)
+    : [];
   const handle = await getDatabase();
-  return loadAnthologyBundle(handle.client, slugs);
+  return loadAnthologyBundle(handle.client, sanitizedSlugs);
 }

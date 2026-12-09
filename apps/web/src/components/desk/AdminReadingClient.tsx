@@ -18,6 +18,7 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { formatSiteCopy, P2_UI_COPY, P3_UI_COPY, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
 export interface AdminReadingBookItem {
   readonly id: string;
@@ -150,7 +151,12 @@ function resolveExpectedMime(fileName: string): string {
   return "text/plain";
 }
 
-function resolveApiErrorMessage(status: number, errorCode?: string, detail?: string): string {
+function resolveApiErrorMessage(
+  status: number,
+  errorCode?: string,
+  detail?: string,
+  retryAfterSeconds?: number | null,
+): string {
   if (errorCode === "unauthorized" || status === 401) {
     return SITE_COPY.errors.unauthorized;
   }
@@ -166,7 +172,7 @@ function resolveApiErrorMessage(status: number, errorCode?: string, detail?: str
     return SITE_COPY.errors.versionConflict;
   }
   if (errorCode === "rate_limited" || status === 429) {
-    return SITE_COPY.errors.rateLimited;
+    return formatRetryAfterMessage(retryAfterSeconds);
   }
   if (
     errorCode === "invalid_input" ||
@@ -489,6 +495,7 @@ export function AdminReadingClient({ actor, initialBooks }: Readonly<AdminReadin
         const errPayload = (await presignRes.json().catch(() => ({}))) as {
           error?: string;
           message?: string;
+          retryAfterSeconds?: number;
         };
         setUploadFeedback({
           variant: "error",
@@ -496,6 +503,7 @@ export function AdminReadingClient({ actor, initialBooks }: Readonly<AdminReadin
             presignRes.status,
             errPayload.error,
             errPayload.message,
+            parseRetryAfterSeconds(presignRes, errPayload),
           )}`,
         });
         return;

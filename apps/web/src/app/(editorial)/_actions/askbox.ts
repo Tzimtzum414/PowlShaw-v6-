@@ -10,6 +10,7 @@ import {
   type SubmitAskboxQuestionInput,
 } from "@powlshaw/contracts";
 import { P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatRetryAfterMessage } from "@/lib/ui/rate-limit-notice";
 import { getSessionActor, SESSION_COOKIE } from "@/server/auth/session";
 import { withWriteTransaction } from "@/server/auth/identity";
 import { mergePendingTagsInTransaction } from "@/server/cache/pending-tags";
@@ -90,9 +91,21 @@ export async function loadViewerAskboxContextAction(): Promise<
   }
 }
 
+export type AskboxActionResult<T> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly error: {
+        readonly code: string;
+        readonly message: string;
+        readonly fieldErrors?: Readonly<Record<string, readonly string[]>>;
+        readonly retryAfterSeconds?: number;
+      };
+    };
+
 export async function submitAskboxQuestionAction(
   input: SubmitAskboxQuestionInput,
-): Promise<ActionResult<{ readonly itemRef: string; readonly status: "pending_private" }>> {
+): Promise<AskboxActionResult<{ readonly itemRef: string; readonly status: "pending_private" }>> {
   try {
     const resolved = await resolveSessionActor();
     if (!resolved) {
@@ -112,8 +125,9 @@ export async function submitAskboxQuestionAction(
     const outcome = await submitAskboxQuestion(resolved.client, resolved.actor.id, parsed.data);
     if (!outcome.ok) {
       let message: string = SITE_COPY.errors.unexpectedErrorDescription;
-      if (outcome.code === "rate_limited") message = SITE_COPY.errors.rateLimited;
-      else if (outcome.code === "askbox_disabled")
+      if (outcome.code === "rate_limited") {
+        message = formatRetryAfterMessage(outcome.retryAfterSeconds);
+      } else if (outcome.code === "askbox_disabled")
         message = SITE_COPY.pages.reviews.askboxClosedNotice;
       else if (outcome.code === "anonymous_not_allowed") {
         message = "该作者提问箱未开启匿名投递，请选择署名提问。";
@@ -122,7 +136,16 @@ export async function submitAskboxQuestionAction(
       } else if (outcome.code === "forbidden") {
         message = SITE_COPY.errors.unauthorized;
       }
-      return { ok: false, error: { code: outcome.code, message } };
+      return {
+        ok: false,
+        error: {
+          code: outcome.code,
+          message,
+          ...(outcome.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: outcome.retryAfterSeconds }
+            : {}),
+        },
+      };
     }
 
     await revalidateBestEffort(outcome.cacheTags);

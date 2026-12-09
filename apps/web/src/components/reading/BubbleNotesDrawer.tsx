@@ -18,6 +18,8 @@ import {
 } from "@/components/primitives";
 import { formatSiteCopy, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import type { CapturedSelectionAnchor } from "@/lib/ui/bubble-anchors";
+import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
+import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 
 export interface BubbleNotesDrawerProps {
   readonly open: boolean;
@@ -89,6 +91,7 @@ export function BubbleNotesDrawer({
     readonly variant: "success" | "error";
     readonly text: string;
   } | null>(null);
+  const { cooldownSeconds, startCooldown } = useRetryCooldown();
 
   const effectiveComposeMode: "quote" | "chapter_note" =
     composeModeOverride ?? (pendingAnchor ? "quote" : initialComposeMode);
@@ -131,13 +134,13 @@ export function BubbleNotesDrawer({
         },
       );
       if (!res.ok) {
-        setNotice({
-          variant: "error",
-          text:
-            res.status === 429
-              ? SITE_COPY.errors.rateLimited
-              : SITE_COPY.errors.unexpectedErrorDescription,
-        });
+        if (res.status === 429) {
+          const errPayload = await res.json().catch(() => null);
+          const seconds = parseRetryAfterSeconds(res, errPayload);
+          setNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else {
+          setNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
+        }
         return;
       }
       await onMutated();
@@ -163,13 +166,13 @@ export function BubbleNotesDrawer({
         },
       );
       if (!res.ok) {
-        setNotice({
-          variant: "error",
-          text:
-            res.status === 429
-              ? SITE_COPY.errors.rateLimited
-              : SITE_COPY.errors.unexpectedErrorDescription,
-        });
+        if (res.status === 429) {
+          const errPayload = await res.json().catch(() => null);
+          const seconds = parseRetryAfterSeconds(res, errPayload);
+          setNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else {
+          setNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
+        }
         return;
       }
       setReplyDrafts((prev) => ({ ...prev, [bubbleRef]: "" }));
@@ -201,7 +204,7 @@ export function BubbleNotesDrawer({
 
   const handleCreateBubble = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting || !canWrite) return;
+    if (submitting || cooldownSeconds > 0 || !canWrite) return;
     const isChapterNote = effectiveComposeMode === "chapter_note";
     const trimmedNote = noteText.trim();
     if (isChapterNote && trimmedNote.length === 0) return;
@@ -246,13 +249,14 @@ export function BubbleNotesDrawer({
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        setNotice({
-          variant: "error",
-          text:
-            res.status === 429
-              ? SITE_COPY.errors.rateLimited
-              : SITE_COPY.errors.unexpectedErrorDescription,
-        });
+        if (res.status === 429) {
+          const errPayload = await res.json().catch(() => null);
+          const seconds = parseRetryAfterSeconds(res, errPayload);
+          startCooldown(seconds ?? 30);
+          setNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+        } else {
+          setNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
+        }
         return;
       }
       setNoteText("");
@@ -660,12 +664,15 @@ export function BubbleNotesDrawer({
                   tone="zone"
                   disabled={
                     submitting ||
+                    cooldownSeconds > 0 ||
                     (effectiveComposeMode === "chapter_note"
                       ? noteText.trim().length === 0
                       : !pendingAnchor)
                   }
                 >
-                  {readingCopy.bubbleSubmitAction}
+                  {cooldownSeconds > 0
+                    ? `${readingCopy.bubbleSubmitAction} (${cooldownSeconds}s)`
+                    : readingCopy.bubbleSubmitAction}
                 </ArictiaButton>
               </div>
             </form>
