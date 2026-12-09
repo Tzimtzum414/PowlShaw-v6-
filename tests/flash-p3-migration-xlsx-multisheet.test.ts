@@ -271,6 +271,23 @@ describe("xlsx multi-sheet review detection", () => {
     expect(sheet.reviewEntries).toHaveLength(0);
     expect(sheet.comments).toHaveLength(0);
   });
+  it("drops numeral-only score cells that leak into review columns", async () => {
+    const buffer = await buildMultiSheetFixture({
+      Sheet1: [
+        ["作品", "匿名校阅员305360", "匿名校阅员691777"],
+        ["《弦歌》", "五", "胜出"],
+        ["《坟》", "一", "胜负"],
+        ["《时停魔法》", "33和36", "喝"],
+      ],
+    });
+
+    const sheet = await convertFixture(buffer, "第四届破晓-预赛评议表.xlsx");
+
+    expect(sheet.kind).toBe("review");
+    const entries = sheet.kind === "review" ? sheet.reviewEntries : [];
+    expect(entries.map((entry) => entry.text).sort()).toEqual(["33和36", "喝", "胜出", "胜负"]);
+  });
+
   it("reads the real transposed header below a merged review-area title", async () => {
     const buffer = await buildMultiSheetFixture({
       科幻组: [

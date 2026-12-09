@@ -98,6 +98,7 @@ export interface BundleStats {
   readonly submissions: number;
   readonly reviews: number;
   readonly unresolvedReviews: number;
+  readonly sameEditionBindings: number;
   readonly versionSelections: number;
   readonly contentHashSelections: number;
   readonly titleDisambiguations: number;
@@ -1458,6 +1459,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const reviewPostscripts: BundleReviewPostscript[] = [];
   const eventJudges: BundleEventJudge[] = [];
   const unresolvedReviews: BundleUnresolvedReview[] = [];
+  let sameEditionBindings = 0;
   const pendingAuthorReplies: {
     sourceId: string;
     entry: SheetReviewEntry;
@@ -1565,6 +1567,24 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
         return hintedTrack?.slug === work.trackId;
       });
       return byHint.length === 1 ? (byHint[0] ?? null) : null;
+    }
+    // 同届跨活动回退：同一届次中「预赛 / 正式活动 / 友谊赛」分处独立事件，
+    // 但作品源文件可被 canonicalSourceId 归并到另一活动。标题在本届内唯一时，
+    // 视为同一作品，并由评议事件补建该届投稿（event_submissions 允许一稿多事件）。
+    const localEvent = eventById.get(eventId);
+    const localEdition = localEvent?.editionNumber ?? null;
+    if (localEdition !== null) {
+      const sameEdition = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? [])).filter(
+        (work) => {
+          if (work.eventId === null) return false;
+          const workEvent = eventById.get(work.eventId);
+          return (workEvent?.editionNumber ?? null) === localEdition;
+        },
+      );
+      if (sameEdition.length === 1) {
+        sameEditionBindings += 1;
+        return sameEdition[0] ?? null;
+      }
     }
     if (keys.some((key) => key.length < 4)) return null;
     let candidates = works.filter((work) => work.eventId !== null && family.includes(work.eventId));
@@ -1810,7 +1830,8 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       const submissionId = work
         ? isRoundReview
           ? ensureRoundSubmission(reviewEvent, reviewTrack, work, reviewEvent.editionNumber ?? 0).id
-          : (submissionByEventWork.get(`${event.id}\u0000${work.id}`)?.id ?? null)
+          : (submissionByEventWork.get(`${event.id}\u0000${work.id}`)?.id ??
+            ensureRoundSubmission(event, reviewTrack, work, event.editionNumber ?? 0).id)
         : null;
       const judgeKey = judge?.id ?? `free:${entry.reviewerLabel.trim()}`;
       const importDedupHash = sha256Hex(
@@ -2089,6 +2110,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       submissions: submissions.length,
       reviews: reviews.length,
       unresolvedReviews: unresolvedReviews.length,
+      sameEditionBindings,
       versionSelections: versionSelections.length,
       contentHashSelections: contentHashSelections.length,
       titleDisambiguations: titleDisambiguations.length,
