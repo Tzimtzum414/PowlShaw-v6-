@@ -16,6 +16,7 @@ import { withWriteTransaction } from "../auth/identity.ts";
 import { enforceNamedAction } from "../auth/rate-limit.ts";
 import type { SessionActor } from "../auth/session.ts";
 import type { LibsqlClient } from "../db/index.ts";
+import { rebuildSalonPostSearchDocument } from "../search/documents.ts";
 import { CLOCK_EXCLUDED_KEY, SALON_D22_RESTRICTION_FIELD } from "../works/audience-restriction.ts";
 import { sanitizeCommentHtml } from "../works/comment-html.ts";
 import { ALL_WORK_CREDITS_REVEALED_SQL } from "../works/credits.ts";
@@ -116,6 +117,15 @@ function fail(
 
 type Row = Record<string, unknown>;
 type SalonReader = Pick<LibsqlClient, "execute">;
+
+/**
+ * The producer only needs `execute`; libSQL's transaction signature uses
+ * mutable `args` while `SearchDocumentWriter` declares them readonly, so the
+ * structural cast keeps the single writer type without weakening the call site.
+ */
+function searchWriter(writer: SalonReader): Parameters<typeof rebuildSalonPostSearchDocument>[0] {
+  return writer as unknown as Parameters<typeof rebuildSalonPostSearchDocument>[0];
+}
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : String(value ?? "");
@@ -314,6 +324,9 @@ export async function createSalonPost(
         createdAt,
       ],
     });
+    // `01 §5.5` — the search projection is part of the same commit as the post
+    // row; a rollback must not leave a document for a post that never existed.
+    await rebuildSalonPostSearchDocument(searchWriter(tx), id, createdAt);
     return { ok: true, postId: id, postRef: id };
   });
 }
@@ -489,6 +502,7 @@ export async function updateSalonPost(
         postId,
       ],
     });
+    await rebuildSalonPostSearchDocument(searchWriter(tx), postId, now.toISOString());
     return { ok: true, postId };
   });
 }
@@ -515,7 +529,13 @@ export async function deleteSalonPost(
   const isAdmin = params.actor.role === "admin";
   if (!isOwner && !isAdmin) return fail(403, "forbidden");
 
-  if (row["deleted_at"] !== null) return { ok: true, mode: "soft" };
+  if (row["deleted_at"] !== null) {
+    // Idempotent convergence for rows soft-deleted before this producer existed.
+    await withWriteTransaction(client, async (tx) => {
+      await rebuildSalonPostSearchDocument(searchWriter(tx), params.postId, now.toISOString());
+    });
+    return { ok: true, mode: "soft" };
+  }
 
   const limited = await enforceNamedAction(client, "salon_delete", params.actor.id, now);
   if (!limited.allowed) return fail(429, "rate_limited", limited.retryAfterSeconds);
@@ -528,7 +548,10 @@ export async function deleteSalonPost(
   const counter = num(row["replies_count"]);
 
   if (actualReplies > 0 || counter > 0) {
-    await softDeletePost(client, params.postId, now);
+    await withWriteTransaction(client, async (tx) => {
+      await softDeletePost(tx, params.postId, now);
+      await rebuildSalonPostSearchDocument(searchWriter(tx), params.postId, now.toISOString());
+    });
     return { ok: true, mode: "soft" };
   }
 
@@ -541,6 +564,7 @@ export async function deleteSalonPost(
     });
     if (num(again.rows[0]?.["n"]) > 0) {
       await softDeletePost(tx, params.postId, now);
+      await rebuildSalonPostSearchDocument(searchWriter(tx), params.postId, now.toISOString());
       return "soft" as const;
     }
     await tx.execute({ sql: "DELETE FROM salon_posts WHERE id = ?", args: [params.postId] });
@@ -550,6 +574,7 @@ export async function deleteSalonPost(
       sql: "DELETE FROM notifications WHERE target_type = 'salon_post' AND target_id = ?",
       args: [params.postId],
     });
+    await rebuildSalonPostSearchDocument(searchWriter(tx), params.postId, now.toISOString());
     return "hard" as const;
   });
 

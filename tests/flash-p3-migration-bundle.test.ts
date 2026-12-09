@@ -157,7 +157,9 @@ describe("bundle assembly", () => {
     const manifest = result.manifest;
 
     expect(manifest.version).toBe(1);
+    // 方案 A（末端折叠）：轮次子事件已并入父事件，manifest 只保留单层届次事件。
     expect(manifest.events).toHaveLength(10);
+    expect(manifest.events.every((event) => event.parentEventId === null)).toBe(true);
     expect(manifest.inventory).toHaveLength(4);
     expect(manifest.pii.highRiskFindings).toBe(0);
     expect(manifest.works).toHaveLength(3);
@@ -587,6 +589,40 @@ describe("bundle deduplication and review identity", () => {
     expect(result.manifest.versionSelections).toEqual([
       expect.objectContaining({ reason: "duplicate_content_hash" }),
     ]);
+  });
+
+  it("merges same-edition copies of one manuscript across activities", async () => {
+    const body = "同一份稿件同时被归档到冬活原稿与预赛目录，正文完全一致。".repeat(30);
+    await put(
+      "4.第四届破晓/2021冬活/冬活原稿/跨活动同稿.docx",
+      minimalDocxTitled("跨活动同稿", body),
+    );
+    await put("4.第四届破晓/第四届破晓预赛/跨活动同稿.docx", minimalDocxTitled("跨活动同稿", body));
+
+    const result = await build("same-edition-cross-event-dedup");
+    const works = result.manifest.works.filter((work) => work.title === "跨活动同稿");
+    expect(works).toHaveLength(1);
+    const submissions = result.manifest.submissions.filter(
+      (submission) => submission.workId === works[0]?.id,
+    );
+    expect(submissions.length).toBeGreaterThanOrEqual(2);
+    expect(result.manifest.versionSelections).toEqual([
+      expect.objectContaining({ reason: "duplicate_content_hash" }),
+    ]);
+  });
+
+  it("keeps same-edition manuscripts with identical titles but different bodies", async () => {
+    await put(
+      "4.第四届破晓/2021冬活/冬活原稿/同名异文.docx",
+      minimalDocxTitled("同名异文", "冬活原稿的正文，讲述海边灯塔与守望者。".repeat(30)),
+    );
+    await put(
+      "4.第四届破晓/第四届破晓预赛/同名异文.docx",
+      minimalDocxTitled("同名异文", "预赛版本的正文，讲述沙漠列车与旅人。".repeat(30)),
+    );
+
+    const result = await build("same-edition-distinct-bodies");
+    expect(result.manifest.works.filter((work) => work.title === "同名异文")).toHaveLength(2);
   });
 
   it("maps activity works and reviews to explicit special events", async () => {

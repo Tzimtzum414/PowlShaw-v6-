@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -31,6 +32,9 @@ const SEALED_BODY = "SEALED-BODY-CANARY";
 const DRAFT_TITLE = "DRAFT-TITLE-CANARY";
 const DRAFT_BODY = "DRAFT-BODY-CANARY";
 const PUBLIC_BODY = "PUBLIC-BODY-CANARY";
+const BOOK_SLUG = "bookclub";
+const BOOK_CHAPTER_BODY = "CHAPTER-BODY-CANARY";
+const READER_TOKEN = "r3b-reader-token";
 
 const SECRET = "r3b-http-e2e-secret";
 
@@ -137,6 +141,41 @@ e2e("forbidden routes answer a real HTTP 403", () => {
         sql: "INSERT INTO work_authors (id, work_id, author_id, sort_order, role) VALUES (?, ?, ?, ?, ?)",
         args: ["wa-3", "w-pub", "a-one", 0, "owner"],
       },
+      // Signed-in reader who is NOT enrolled in the co-reading book below.
+      {
+        sql: "INSERT INTO users (id, username, password_hash, role, status, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        args: ["u-reader", "reader", "x", "member", "active", 1, now],
+      },
+      {
+        sql: "INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+        args: [
+          "s-reader",
+          "u-reader",
+          createHash("sha256").update(READER_TOKEN).digest("hex"),
+          new Date(Date.now() + 3_600_000).toISOString(),
+          now,
+        ],
+      },
+      // Real, publicly listed co-reading book + chapter; no enrollment row exists.
+      {
+        sql: "INSERT INTO reading_books (id, slug, title, book_author, status, access_mode, copyright_basis, total_chapters, uploaded_by_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        args: [
+          "b-club",
+          BOOK_SLUG,
+          "Book Club",
+          "Club Author",
+          "active",
+          "enrolled_only",
+          "public_domain",
+          1,
+          "u-author",
+          now,
+        ],
+      },
+      {
+        sql: "INSERT INTO reading_chapters (id, book_id, chapter_index, title, sanitized_html, word_count) VALUES (?, ?, ?, ?, ?, ?)",
+        args: ["ch-1", "b-club", 1, "Chapter One", "<p>" + BOOK_CHAPTER_BODY + "</p>", 3],
+      },
     ]);
     await handle.client.close();
     handle = undefined;
@@ -209,10 +248,40 @@ e2e("forbidden routes answer a real HTTP 403", () => {
     expect(body).not.toContain(DRAFT_BODY);
   });
 
-  it("reading without a session: 403 wire status", async () => {
-    const response = await get("/reading/nope");
-    expect(response.status).toBe(403);
-    expect(await response.text()).not.toContain(SEALED_BODY);
+  it("reading gate: unknown book is a noindex soft-404; real book without enrollment 403", async () => {
+    const unknown = await get("/reading/nope");
+    const unknownBody = await unknown.text();
+    // UI (9ec8b67) streams `notFound()` after the shell has flushed, so Next
+    // serves the not-found UI as HTTP 200. Accept the semantic 404 as either a
+    // real 404 or a soft 404, but a soft 404 must stay crawler-safe (noindex)
+    // and must not contain any book content.
+    expect([200, 404]).toContain(unknown.status);
+    if (unknown.status === 200) {
+      const robotsHeader = unknown.headers.get("x-robots-tag") ?? "";
+      const robotsMeta =
+        unknownBody.match(/<meta[^>]+name=["']robots["'][^>]*>/i)?.[0].toLowerCase() ?? "";
+      expect(robotsHeader.toLowerCase().includes("noindex") || robotsMeta.includes("noindex")).toBe(
+        true,
+      );
+    }
+    expect(unknown.headers.get("cache-control") ?? "").toContain("no-store");
+    expect(unknownBody).not.toContain(BOOK_CHAPTER_BODY);
+    expect(unknownBody).not.toContain("Chapter One");
+
+    const guest = await get("/reading/" + BOOK_SLUG + "/1");
+    const guestBody = await guest.text();
+    expect(guest.status).toBe(403);
+    expect(guest.headers.get("x-ps-gate")).toBe("1");
+    expect(guestBody).not.toContain(BOOK_CHAPTER_BODY);
+
+    const reader = await get("/reading/" + BOOK_SLUG + "/1", {
+      cookie: "ps_session=" + READER_TOKEN + "; ps_logged_in=1",
+    });
+    const readerBody = await reader.text();
+    expect(reader.status).toBe(403);
+    expect(reader.headers.get("x-ps-gate")).toBe("1");
+    expect(reader.headers.get("cache-control") ?? "").toContain("no-store");
+    expect(readerBody).not.toContain(BOOK_CHAPTER_BODY);
   });
 
   it("RSC navigation cannot downgrade the gate to a 307 rewrite", async () => {

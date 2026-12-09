@@ -384,6 +384,16 @@ function findTransposedReviewHeader(matrix: readonly (readonly string[])[]): Rev
 const SCORE_OR_ADVANCEMENT_HEADER_PATTERN =
   /^(?:大众票数|评审团票数|现场投票|评审组.*投票|大众票数|总票数|总分|弃权|晋级|淘汰|名次|票数|分数|评分|篇目|分组|组别)(?:[（(].*[）)])?$/u;
 
+/** 纯数值单元格：评分格泄漏进评议列，一律不当作评语（数字/中文数字/分隔符）。 */
+const NUMERAL_ONLY_CELL_PATTERN =
+  /^[\s零〇一二三四五六七八九十百千万亿两0-9０-９.,，、/／．·\-—+＋%％:：分点]+$/u;
+
+function isNumeralOnlyReviewText(text: string): boolean {
+  const compact = text.replace(/\s+/gu, "");
+  if (compact.length === 0 || compact.length > 4) return false;
+  return NUMERAL_ONLY_CELL_PATTERN.test(compact);
+}
+
 function looksLikeScoreOrAdvancementMatrix(
   matrix: readonly (readonly string[])[],
   fileName: string,
@@ -533,6 +543,7 @@ export function extractReviewEntries(
     if (!looksLikeWorkTitle(title)) return;
     const trimmed = cleanReviewText(rawText);
     if (trimmed.length === 0) return;
+    if (isNumeralOnlyReviewText(trimmed)) return;
     if (
       ARITHMETIC_FORMULA_REVIEW_PATTERN.test(trimmed) ||
       EXCEL_ERROR_CELL_PATTERN.test(trimmed) ||

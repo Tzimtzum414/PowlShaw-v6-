@@ -14,12 +14,14 @@ import {
   buildCatalog,
   buildOfficialAuthor,
   buildOwnerAuthor,
+  buildRoundChildEvent,
   editionPublishedYearMonth,
   editionSubmittedAt,
   extractWorkTitle,
   guessAuthorName,
   normalizeTitle,
   resolveEventForSource,
+  resolveLongReviewRoundCode,
   resolveTrackForSource,
   titleSimilarity,
 } from "./catalog.js";
@@ -96,6 +98,7 @@ export interface BundleStats {
   readonly submissions: number;
   readonly reviews: number;
   readonly unresolvedReviews: number;
+  readonly sameEditionBindings: number;
   readonly versionSelections: number;
   readonly contentHashSelections: number;
   readonly titleDisambiguations: number;
@@ -467,6 +470,9 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const overrides = await loadLegacyOverrides(options.overridesPath ?? DEFAULT_OVERRIDES_PATH);
   const catalog = buildCatalog(inventory);
   const events: BundleEvent[] = [...catalog.events];
+  const eventById = new Map(catalog.events.map((event) => [event.id, event]));
+  const trackById = new Map(catalog.trackById);
+  const roundChildByKey = new Map<string, BundleEvent>();
   const authors: BundleAuthor[] = [];
   const authorIds = new Set<string>();
   const officialAuthors = new Map<number, BundleAuthor>();
@@ -486,6 +492,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const works: BundleWork[] = [];
   const workAuthors: BundleWorkAuthor[] = [];
   const submissions: BundleSubmission[] = [];
+  const submissionByEventWork = new Map<string, BundleSubmission>();
   const media: BundleMedia[] = [];
   const comments: BundleComment[] = [];
   const salonPosts: BundleSalonPost[] = [];
@@ -620,6 +627,10 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       advancementStatus: "none",
       sortOrder: submissions.length,
     });
+    const submission = submissions[submissions.length - 1];
+    if (submission !== undefined) {
+      submissionByEventWork.set(`${event.id}\u0000${work.id}`, submission);
+    }
   };
 
   const addWork = (input: {
@@ -1304,6 +1315,72 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     }
   }
 
+  // 同一届次内的跨活动重复归档：历届「冬活/夏活原稿」与「预赛/第 N 轮」常是同一份稿件
+  // 被复制到两个目录，正文 hash 完全一致。此时保留一个 work，把其余作品的投稿改挂到它名下
+  // （event_submissions 允许一稿多活动），跨届（edition 不同）与同名不同正文都不受影响。
+  // 若被合并作品与保留作品在同一活动下已各有投稿，保守跳过，避免丢失评议绑定。
+  const editionContentGroups = new Map<string, BundleWork[]>();
+  for (const work of works) {
+    if (work.eventId === null) continue;
+    const edition = eventById.get(work.eventId)?.editionNumber ?? null;
+    if (edition === null) continue;
+    const contentHash = workVersionMetadata.get(work.legacySourceId)?.contentHash ?? "";
+    if (contentHash.length === 0) continue;
+    const key = `${edition}\u0000${contentHash}`;
+    const bucket = editionContentGroups.get(key) ?? [];
+    bucket.push(work);
+    editionContentGroups.set(key, bucket);
+  }
+  for (const group of editionContentGroups.values()) {
+    if (group.length < 2) continue;
+    const ranked = [...group].sort((left, right) =>
+      compareWorkVersions(left, right, workVersionMetadata),
+    );
+    const canonical = ranked[0];
+    if (canonical === undefined) continue;
+    const mergedMediaSourceIds = new Set(canonical.mediaSourceIds);
+    const removed = new Set<string>();
+    for (const rejected of ranked.slice(1)) {
+      const rejectedSubmissions = submissions.filter((item) => item.workId === rejected.id);
+      const hasEventConflict = rejectedSubmissions.some((item) =>
+        submissions.some(
+          (other) => other.workId === canonical.id && other.eventId === item.eventId,
+        ),
+      );
+      if (hasEventConflict) continue;
+      removed.add(rejected.id);
+      for (const sourceId of rejected.mediaSourceIds) mergedMediaSourceIds.add(sourceId);
+      for (const submission of rejectedSubmissions) {
+        submissionByEventWork.delete(`${submission.eventId}\u0000${rejected.id}`);
+        const index = submissions.indexOf(submission);
+        if (index < 0) continue;
+        submissions[index] = { ...submission, workId: canonical.id };
+        submissionByEventWork.set(
+          `${submission.eventId}\u0000${canonical.id}`,
+          submissions[index]!,
+        );
+      }
+      versionSelections.push({
+        sourceId: rejected.legacySourceId,
+        canonicalSourceId: canonical.legacySourceId,
+        eventId: rejected.eventId,
+        normalizedTitle: normalizeTitle(originalTitleByWorkId.get(rejected.id) ?? rejected.title),
+        contentHash: workVersionMetadata.get(rejected.legacySourceId)?.contentHash ?? "",
+        reason: "duplicate_content_hash",
+      });
+      if (inventorySourceIds.has(rejected.legacySourceId)) {
+        markSkipped(rejected.legacySourceId, "duplicate_work");
+      }
+    }
+    if (removed.size === 0) continue;
+    const canonicalIndex = works.findIndex((work) => work.id === canonical.id);
+    const current = canonicalIndex >= 0 ? works[canonicalIndex] : undefined;
+    if (current !== undefined) {
+      works[canonicalIndex] = { ...current, mediaSourceIds: [...mergedMediaSourceIds] };
+    }
+    removeWorks(removed);
+  }
+
   const contentGroups = new Map<string, BundleWork[]>();
   for (const work of works) {
     if (work.eventId === null) continue;
@@ -1448,6 +1525,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const reviewPostscripts: BundleReviewPostscript[] = [];
   const eventJudges: BundleEventJudge[] = [];
   const unresolvedReviews: BundleUnresolvedReview[] = [];
+  let sameEditionBindings = 0;
   const pendingAuthorReplies: {
     sourceId: string;
     entry: SheetReviewEntry;
@@ -1519,6 +1597,16 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     reviewTitleKeys(work.title).concat(
       reviewTitleKeys(originalTitleByWorkId.get(work.id) ?? work.title),
     );
+  /** 届次事件族：同一 root（父事件）下的父事件与全部轮次子事件共享作品标题空间。 */
+  const eventFamily = (eventId: string): string[] => {
+    const event = eventById.get(eventId);
+    const root = event?.parentEventId ?? eventId;
+    const ids = [root];
+    for (const [id, candidate] of eventById) {
+      if (candidate.parentEventId === root) ids.push(id);
+    }
+    return ids;
+  };
   const findWorkByTitle = (
     title: string,
     eventId: string,
@@ -1526,7 +1614,10 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   ): BundleWork | null => {
     const keys = reviewTitleKeys(title);
     if (keys.length === 0) return null;
-    const exact = uniqueWorks(keys.map((key) => worksByEventTitle.get(`${eventId}:${key}`) ?? []));
+    const family = eventFamily(eventId);
+    const exact = uniqueWorks(
+      keys.flatMap((key) => family.map((id) => worksByEventTitle.get(`${id}:${key}`) ?? [])),
+    );
     if (exact.length === 1) return exact[0] ?? null;
     if (exact.length > 1) {
       if (trackHint === undefined || trackHint === null) return null;
@@ -1543,8 +1634,26 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       });
       return byHint.length === 1 ? (byHint[0] ?? null) : null;
     }
+    // 同届跨活动回退：同一届次中「预赛 / 正式活动 / 友谊赛」分处独立事件，
+    // 但作品源文件可被 canonicalSourceId 归并到另一活动。标题在本届内唯一时，
+    // 视为同一作品，并由评议事件补建该届投稿（event_submissions 允许一稿多事件）。
+    const localEvent = eventById.get(eventId);
+    const localEdition = localEvent?.editionNumber ?? null;
+    if (localEdition !== null) {
+      const sameEdition = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? [])).filter(
+        (work) => {
+          if (work.eventId === null) return false;
+          const workEvent = eventById.get(work.eventId);
+          return (workEvent?.editionNumber ?? null) === localEdition;
+        },
+      );
+      if (sameEdition.length === 1) {
+        sameEditionBindings += 1;
+        return sameEdition[0] ?? null;
+      }
+    }
     if (keys.some((key) => key.length < 4)) return null;
-    let candidates = works.filter((work) => work.eventId === eventId);
+    let candidates = works.filter((work) => work.eventId !== null && family.includes(work.eventId));
     if (trackHint !== undefined && trackHint !== null) {
       const event = catalog.eventById.get(eventId);
       const hinted = candidates.filter((work) => {
@@ -1585,15 +1694,16 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     eventId: string,
   ): { exactEvent: BundleWork[]; exactGlobal: BundleWork[]; substring: BundleWork[] } => {
     const keys = reviewTitleKeys(title);
+    const family = eventFamily(eventId);
     const exactEvent = uniqueWorks(
-      keys.map((key) => worksByEventTitle.get(`${eventId}:${key}`) ?? []),
+      keys.flatMap((key) => family.map((id) => worksByEventTitle.get(`${id}:${key}`) ?? [])),
     );
     const exactGlobal = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? []));
     const substring = uniqueWorks(
       keys.length === 0
         ? []
         : works
-            .filter((work) => work.eventId === eventId)
+            .filter((work) => work.eventId !== null && family.includes(work.eventId))
             .filter((work) =>
               workTitleKeys(work).some((candidate) =>
                 keys.some(
@@ -1607,9 +1717,6 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     );
     return { exactEvent, exactGlobal, substring };
   };
-  const submissionByWorkId = new Map(
-    submissions.map((submission) => [submission.workId, submission]),
-  );
   const judgeFor = (
     event: BundleEvent,
     label: string,
@@ -1647,6 +1754,44 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     eventJudges.push(judge);
     eventJudgeByKey.set(mapKey, judge);
     return judge;
+  };
+  const ensureRoundChild = (baseEvent: BundleEvent, roundCode: string): BundleEvent => {
+    const key = `${baseEvent.id}\u0000${roundCode}`;
+    const existing = roundChildByKey.get(key);
+    if (existing !== undefined) return existing;
+    const roundOrder: Readonly<Record<string, number>> = { hard_sf: 1, soft_sf: 2, fantasy: 3 };
+    const child = buildRoundChildEvent(
+      baseEvent,
+      roundCode,
+      baseEvent.sortOrder + 1000 + (roundOrder[roundCode] ?? 99),
+    );
+    events.push(child);
+    eventById.set(child.id, child);
+    roundChildByKey.set(key, child);
+    for (const track of child.tracks) trackById.set(track.slug, track);
+    return child;
+  };
+  const ensureRoundSubmission = (
+    event: BundleEvent,
+    track: BundleEventTrack,
+    work: BundleWork,
+    edition: number,
+  ): BundleSubmission => {
+    const key = `${event.id}\u0000${work.id}`;
+    const existing = submissionByEventWork.get(key);
+    if (existing !== undefined) return existing;
+    const submission: BundleSubmission = {
+      id: deterministicId("submission", key),
+      eventId: event.id,
+      trackId: track.slug,
+      workId: work.id,
+      initialSubmittedAt: editionSubmittedAt(edition),
+      advancementStatus: "none",
+      sortOrder: submissions.length,
+    };
+    submissions.push(submission);
+    submissionByEventWork.set(key, submission);
+    return submission;
   };
   for (const raw of rawReviewSheets) {
     if (raw.edition === null) continue;
@@ -1690,10 +1835,13 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
           detail: `event_exact=${audit.exactEvent.length};global_exact=${audit.exactGlobal.length};event_substring=${audit.substring.length};keys=${reviewTitleKeys(entry.workTitle).join("|")}`,
         });
       }
+      const sourceRoundEvent = localEvent.parentEventId !== null ? localEvent : null;
       const event =
+        sourceRoundEvent ??
         (work?.eventId !== null && work?.eventId !== undefined
           ? catalog.eventById.get(work.eventId)
-          : null) ?? localEvent;
+          : null) ??
+        localEvent;
       const workTrack =
         work?.trackId !== null && work?.trackId !== undefined
           ? (catalog.trackById.get(work.trackId) ?? null)
@@ -1710,33 +1858,59 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       }
       const split = splitReviewPostscripts(entry.text);
       const reviewerLabel = entry.reviewerLabel.trim();
+      const titleRoundCode =
+        resolveLongReviewRoundCode(entry.workTitle) ??
+        resolveLongReviewRoundCode(work?.title ?? "");
+      const thematicRoundCode =
+        sourceRoundEvent === null &&
+        event.category === "powlshaw_main" &&
+        event.parentEventId === null &&
+        split.body.length > 10_000
+          ? work === null
+            ? resolveLongReviewRoundCode(split.body)
+            : titleRoundCode
+          : null;
+      const reviewEvent =
+        sourceRoundEvent ??
+        (thematicRoundCode === null ? event : ensureRoundChild(event, thematicRoundCode));
+      const isRoundReview = reviewEvent.parentEventId !== null;
+      const reviewTrack = !isRoundReview
+        ? track
+        : (reviewEvent.tracks.find((candidate) => candidate.slug === track.slug) ??
+          reviewEvent.tracks[0] ??
+          track);
       const freeSignature = /^(?:原作者|作者|原作)评议$/u.test(reviewerLabel);
       const noiseLabel = isNonJudgeNoiseLabel(reviewerLabel);
       const bindJudge =
         !freeSignature &&
         !noiseLabel &&
-        ((event.editionNumber ?? 0) <= 3 || isGenericJudgeLabel(reviewerLabel));
+        ((reviewEvent.editionNumber ?? 0) <= 3 || isGenericJudgeLabel(reviewerLabel));
       const judge = bindJudge
-        ? judgeFor(event, reviewerLabel, true, raw.sourceId, entry.sheetName, entry.cellKey)
+        ? judgeFor(reviewEvent, reviewerLabel, true, raw.sourceId, entry.sheetName, entry.cellKey)
         : null;
       const reviewId = deterministicId(
         "review",
         `${raw.sourceId}:${entry.sheetName}:${entry.cellKey}`,
       );
       const legacySourceId = `${raw.sourceId}::${entry.sheetName}::${entry.cellKey}`;
-      const submissionId = work ? (submissionByWorkId.get(work.id)?.id ?? null) : null;
+      const submissionId = work
+        ? isRoundReview
+          ? ensureRoundSubmission(reviewEvent, reviewTrack, work, reviewEvent.editionNumber ?? 0).id
+          : (submissionByEventWork.get(`${event.id}\u0000${work.id}`)?.id ??
+            ensureRoundSubmission(event, reviewTrack, work, event.editionNumber ?? 0).id)
+        : null;
       const judgeKey = judge?.id ?? `free:${entry.reviewerLabel.trim()}`;
       const importDedupHash = sha256Hex(
         submissionId !== null
-          ? `${event.id}\u0000${track.slug}\u0000${work?.id ?? ""}\u0000${judgeKey}\u0000${judge === null ? split.body : ""}`
-          : `${event.id}\u0000${track.slug}\u0000${judgeKey}\u0000${split.body}`,
+          ? `${reviewEvent.id}\u0000${reviewTrack.slug}\u0000${work?.id ?? ""}\u0000${judgeKey}\u0000${judge === null ? split.body : ""}`
+          : `${reviewEvent.id}\u0000${reviewTrack.slug}\u0000${judgeKey}\u0000${split.body}`,
       );
-      const publishedDateLabel = `${2016 + (event.editionNumber ?? 0)}-01-01`;
+      const publishedDateLabel = `${2016 + (reviewEvent.editionNumber ?? 0)}-01-01`;
       reviewRows.push({
         id: reviewId,
         legacySourceId,
-        eventId: event.id,
-        trackId: track.slug,
+        eventId: reviewEvent.id,
+        trackId: reviewTrack.slug,
         submissionId,
         judgeId: judge?.id ?? null,
         judgeDisplayName:
@@ -1802,14 +1976,23 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     reviewsBySubmission.set(review.submissionId, bucket);
   }
   for (const pending of pendingAuthorReplies) {
-    const submissionId = submissionByWorkId.get(pending.work.id)?.id ?? null;
-    const candidates = submissionId === null ? [] : (reviewsBySubmission.get(submissionId) ?? []);
+    const rootEventId = pending.event.parentEventId ?? pending.event.id;
+    const candidateSubmissions = submissions.filter((submission) => {
+      if (submission.workId !== pending.work.id) return false;
+      const submissionEvent = eventById.get(submission.eventId);
+      return (submissionEvent?.parentEventId ?? submission.eventId) === rootEventId;
+    });
+    const candidates = candidateSubmissions.flatMap(
+      (submission) => reviewsBySubmission.get(submission.id) ?? [],
+    );
     const target = [...candidates].sort(
       (left, right) =>
         right.bodyMarkdown.length - left.bodyMarkdown.length ||
         left.legacySourceId.localeCompare(right.legacySourceId, "en"),
     )[0];
     const publishedDateLabel = `${2016 + (pending.event.editionNumber ?? 0)}-01-01`;
+    const submissionId =
+      submissionByEventWork.get(`${pending.event.id}\u0000${pending.work.id}`)?.id ?? null;
     if (target === undefined) {
       const reviewId = deterministicId(
         "review",
@@ -1930,6 +2113,148 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     findings: allFindings,
   };
 
+  // [option-a] 末端折叠：把轮次子事件并入其父事件，最终产物只保留单层届次事件。
+  {
+    const parentOfChild = new Map<string, string>();
+    for (const event of events) {
+      if (event.parentEventId !== null && event.parentEventId !== undefined) {
+        parentOfChild.set(event.id, event.parentEventId);
+      }
+    }
+    if (parentOfChild.size > 0) {
+      const eventsById = new Map(events.map((event) => [event.id, event]));
+      const droppedTrackIds = new Map<string, string>();
+      const extraTracks = new Map<string, BundleEventTrack[]>();
+      for (const [childId, parentId] of parentOfChild) {
+        const child = eventsById.get(childId);
+        const parent = eventsById.get(parentId);
+        if (child === undefined || parent === undefined) continue;
+        const merged = extraTracks.get(parentId) ?? [];
+        for (const track of child.tracks) {
+          const existing = parent.tracks.find((candidate) => candidate.slug === track.slug);
+          if (existing !== undefined) {
+            droppedTrackIds.set(track.id, existing.id);
+          } else {
+            merged.push(track);
+          }
+        }
+        extraTracks.set(parentId, merged);
+      }
+      for (let index = 0; index < events.length; index += 1) {
+        const event = events[index]!;
+        const extra = extraTracks.get(event.id);
+        if (extra !== undefined && extra.length > 0) {
+          events[index] = { ...event, tracks: [...event.tracks, ...extra] };
+        }
+      }
+      for (let index = 0; index < works.length; index += 1) {
+        const work = works[index]!;
+        const parentId = work.eventId === null ? undefined : parentOfChild.get(work.eventId);
+        if (parentId !== undefined) works[index] = { ...work, eventId: parentId };
+      }
+      for (let index = 0; index < submissions.length; index += 1) {
+        const submission = submissions[index]!;
+        const parentId = parentOfChild.get(submission.eventId);
+        const trackId = droppedTrackIds.get(submission.trackId) ?? submission.trackId;
+        if (parentId !== undefined || trackId !== submission.trackId) {
+          submissions[index] = { ...submission, eventId: parentId ?? submission.eventId, trackId };
+        }
+      }
+      // [option-a] 折叠后同一作品在同一届次只能有 1 条投稿（uniq_event_submission）。
+      // 优先保留评议最多的投稿，平局取较小的 sortOrder，其余投稿的评议改挂保留稿。
+      const reviewCountBySubmission = new Map<string, number>();
+      for (const { submissionId } of reviews) {
+        if (submissionId !== null) {
+          reviewCountBySubmission.set(
+            submissionId,
+            (reviewCountBySubmission.get(submissionId) ?? 0) + 1,
+          );
+        }
+      }
+      const submissionKey = ({ eventId, workId }: BundleSubmission) => `${eventId}\u0000${workId}`;
+      const keptSubmissionByEventWork = new Map<string, BundleSubmission>();
+      for (const submission of submissions) {
+        const key = submissionKey(submission);
+        const kept = keptSubmissionByEventWork.get(key);
+        const reviewCount = reviewCountBySubmission.get(submission.id) ?? 0;
+        const keptCount = kept === undefined ? 0 : (reviewCountBySubmission.get(kept.id) ?? 0);
+        if (
+          kept === undefined ||
+          reviewCount > keptCount ||
+          (reviewCount === keptCount && submission.sortOrder < kept.sortOrder)
+        ) {
+          keptSubmissionByEventWork.set(key, submission);
+        }
+      }
+      const submissionRemap = new Map<string, BundleSubmission>();
+      const foldedSubmissions: BundleSubmission[] = [];
+      for (const submission of submissions) {
+        const kept = keptSubmissionByEventWork.get(submissionKey(submission))!;
+        if (kept.id === submission.id) foldedSubmissions.push(submission);
+        else submissionRemap.set(submission.id, kept);
+      }
+      if (submissionRemap.size > 0) {
+        console.log(
+          `[option-a] deduped ${submissionRemap.size} duplicate submissions (kept by review count)`,
+        );
+        submissions.splice(0, submissions.length, ...foldedSubmissions);
+      }
+      for (let index = 0; index < reviews.length; index += 1) {
+        const review = reviews[index]!;
+        const parentId = parentOfChild.get(review.eventId);
+        const trackId = droppedTrackIds.get(review.trackId) ?? review.trackId;
+        const remappedSubmission =
+          review.submissionId === null ? undefined : submissionRemap.get(review.submissionId);
+        if (
+          parentId !== undefined ||
+          trackId !== review.trackId ||
+          remappedSubmission !== undefined
+        ) {
+          reviews[index] = {
+            ...review,
+            eventId: remappedSubmission?.eventId ?? parentId ?? review.eventId,
+            trackId: remappedSubmission?.trackId ?? trackId,
+            submissionId: remappedSubmission?.id ?? review.submissionId,
+          };
+        }
+      }
+      for (let index = 0; index < eventJudges.length; index += 1) {
+        const judgeRow = eventJudges[index]!;
+        const parentId = parentOfChild.get(judgeRow.eventId);
+        if (parentId !== undefined) eventJudges[index] = { ...judgeRow, eventId: parentId };
+      }
+      // [option-a] 折叠把多轮评议并入同一 `event:track` 桶，长评四分位必须按折叠后的桶重算，
+      // 否则 verify 的 is_long_review 不变量会与 manifest 不一致。
+      const foldedTopQuarter = new Set<string>();
+      const foldedBuckets = new Map<string, BundleReview[]>();
+      for (const review of reviews) {
+        const key = `${review.eventId}:${review.trackId}`;
+        const bucket = foldedBuckets.get(key) ?? [];
+        bucket.push(review);
+        foldedBuckets.set(key, bucket);
+      }
+      for (const bucket of foldedBuckets.values()) {
+        const ranked = [...bucket].sort(
+          (left, right) =>
+            countWords(right.bodyMarkdown) - countWords(left.bodyMarkdown) ||
+            left.id.localeCompare(right.id),
+        );
+        for (const review of ranked.slice(0, Math.ceil(bucket.length * 0.25))) {
+          foldedTopQuarter.add(review.id);
+        }
+      }
+      for (let index = 0; index < reviews.length; index += 1) {
+        const review = reviews[index]!;
+        const isLongReview =
+          countWords(review.bodyMarkdown) >= 240 || foldedTopQuarter.has(review.id) ? 1 : 0;
+        if (review.isLongReview !== isLongReview) reviews[index] = { ...review, isLongReview };
+      }
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        if (parentOfChild.has(events[index]!.id)) events.splice(index, 1);
+      }
+      console.log(`[option-a] collapsed ${parentOfChild.size} round children into parents`);
+    }
+  }
   const manifest: BundleManifest = {
     version: 1,
     generatedAt: generatedAt(),
@@ -1993,6 +2318,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       submissions: submissions.length,
       reviews: reviews.length,
       unresolvedReviews: unresolvedReviews.length,
+      sameEditionBindings,
       versionSelections: versionSelections.length,
       contentHashSelections: contentHashSelections.length,
       titleDisambiguations: titleDisambiguations.length,

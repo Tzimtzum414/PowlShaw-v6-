@@ -160,14 +160,14 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
 - **门禁**：在与实现提交一致的独立源码树 `be3eac60446a2d594d9e877817acf3660dfadf0a` 按序跑通 `pnpm verify`（61 文件／1,376 用例，含 P5 独立锁 15 项；5 个迁移／50 张表／FTS5、完整性通过／0 FK 违规）和 `pnpm build`（Next 16.4.6／Turbopack／静态预渲染／CSP；Windows 以 `CIRCLE_NODE_TOTAL=2` 使用一个 worker 和已迁移临时 SQLite 库）。
 - **ff-review**：完成两位只读评审的规范／架构与状态／安全／可靠性复核；末轮摘句归一化缺陷已修复并经独立合成用例证实，无未解决 P0/P1。未夹带共享树其他改动，未推送或部署；UI 集成、Turso Cloud／R2 多实例行为未联验。
 
-## P6：讨论室后端（待封板，2026-12-09）
+## P6：讨论室后端（已封板，2026-12-09）
 
 - `feat/core`：Flash 实现 `b4be17d`，Sol 独立锁定 `0ec5b0d966c60bef0f90aeb7794a0f54eb4c4d2d` 的 [12 条本地防御回归](../../tests/sol-redteam/p6.redteam.test.ts)与[合成夹具](../../tests/fixtures/sol-redteam-p6.json)。基线 9 过／3 失败；修补后 12/12，锁定测试与夹具零差异。
-- **修补候选（未提交）**：[讨论室写入口](../../apps/web/src/server/salon/write.ts)拒绝显式二级回复目标（400）。公开署名复核笔名认领、引用关系及相关作品的完整揭面状态。写事务内重查原帖、引用可见性和所有保留的[引文](../../apps/web/src/server/salon/quotes.ts)，包括共读章节；普通编辑保留原有署名行为。[D22 级联](../../apps/web/src/server/works/audience-restriction.ts)同事务持久化帖级限制，去掉引用或源作品再次公开都不会解除已有收窄，无需迁移。
-- **接入与数据**：沿用 `salon_posts`、`salon_replies`、现有读源、通知、限流及缓存标签，无新增迁移或 API 路由。[讨论室服务](../../apps/web/src/server/salon/index.ts)提供读模型与写入口；未来 UI 的写 Server Action／Route Handler 必须先直调 `getSession()`，成员视图不得进入公共缓存。`/lore*` 308 到 `/lab`，`/lab/*` 404；静态总厅仍由 UI 工作树接入。本轮仅使用合成内存库和临时迁移库，未写共享本地数据库。
-- **验证**：隔离树以 `0ec5b0d` 为基线，仅叠加本轮三处服务文件。`pnpm test tests/sol-redteam/p6.redteam.test.ts tests/flash-p6- tests/flash-p2-identity.test.ts` 为 19 套／487 条通过，另有 4 条临时复核用例通过（D22 持久收窄、存量作品／共读引文、部分揭面署名）。锁定断言与夹具零差异。`pnpm db:fk-check` 核验 5 个迁移／50 表／0 外键违规，D73 八表零写入。
+- **修补（已入库 `b52acdf`）**：[讨论室写入口](../../apps/web/src/server/salon/write.ts)拒绝显式二级回复目标（400）。公开署名复核笔名认领、引用关系及相关作品的完整揭面状态。写事务内重查原帖、引用可见性和所有保留的[引文](../../apps/web/src/server/salon/quotes.ts)，包括共读章节；普通编辑保留原有署名行为。[D22 级联](../../apps/web/src/server/works/audience-restriction.ts)同事务持久化帖级限制，去掉引用或源作品再次公开都不会解除已有收窄，无需迁移。
+- **接入与数据**：沿用 `salon_posts`、`salon_replies`、现有读源、通知、限流及缓存标签，无新增迁移或 API 路由。[讨论室服务](../../apps/web/src/server/salon/index.ts)提供读模型与写入口；写 Server Action／Route Handler 必须先直调 `getSession()`，成员视图不得进入公共缓存。`/lore*` 308 到 `/lab`，`/lab/*` 404；UI 已随 `9ec8b67` 合入讨论室页面与 `/lab` 静态总厅。本轮仅使用合成内存库和临时迁移库，未写共享本地数据库。
+- **定向验证**：隔离树以 `0ec5b0d` 为基线，仅叠加本轮三处服务文件。`pnpm test tests/sol-redteam/p6.redteam.test.ts tests/flash-p6- tests/flash-p2-identity.test.ts` 为 19 套／487 条通过，另有 4 条临时复核用例通过（D22 持久收窄、存量作品／共读引文、部分揭面署名）。锁定断言与夹具零差异；D73 八表零写入。
 - **ff-review**：规格与架构复核通过；状态、安全与可靠性复核确认 D22 帖级限制持久化、旧引文逐次验权两项 P1 均已关闭，无剩余 P0/P1。未联验 UI 写入口；存量畸形引文快照须显式移除后可编辑。
-- **全仓阻塞，未封板**：隔离树 `pnpm verify` 的格式、lint、类型均通过，[基线既有 R2 鉴权回归](../../tests/flash-r2-auth-hardening.test.ts#L140-L177)失败 2 条（跨站 POST 入口、生产 Cookie `Secure`），1,982 过／23 跳过；共享树的早期验证另被并行格式改动阻断。`pnpm build` 已编译且通过 TypeScript，在 [`/home` 的预渲染](../../apps/web/src/app/(editorial)/home/page.tsx)失败，原始提交树同样失败。待鉴权与 UI 侧变更分别入库、并行 P6 读模型合流后，在干净候选上重跑双门禁再提交封板。
+- **全仓双门禁**：在 `9ec8b67419626aaf426cf18ff55755d2a0fef265` 的独立 `git archive` 副本复验，两条命令均退出 0。`pnpm verify`：104 套通过／1 套跳过，2,075 条通过／31 条跳过（含锁定套件 12/12）；5 个迁移／50 表，FTS5 和完整性通过，0 外键违规。`pnpm build`：Next.js 16.4.6／Turbopack、TypeScript、预渲染和 CSP 收尾通过（Windows，`CIRCLE_NODE_TOTAL=2`，使用已迁移的临时 SQLite 库）。未采用共享工作树中未提交的迁移、CSP 或 R3B 改动。
 
 ## 全站审计收口（Wave 1 & Wave 2 封板，2026-12-09）
 
@@ -176,3 +176,66 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
   - 洁净实库 `E:\Tzimtzum\powlshaw\.shared-local-data\v6-clean.db`（36 活动 / 50 赛道 / 694 作品 / 694 作者 / 3,549 评议 / 145 评委 / 78 媒体 / 4,243 检索文档 / 8 休眠表全 0 行）通过 `verify-migration.ts --json` **21/21 全绿**。
 - **Wave 2 后端安全与读模型收口**：
   - 统一 `reviews/queries.ts` `ELIGIBLE_REVIEW_PREDICATE_SQL` 与 `extractVisibleText` 契约导出；`proxy/gate.ts` 按 V6 `00-master §4.3` 对游客放行 `/reading`、`/reading/[slug]` 与 `/reading/[slug]/essays`（章节与写作仍 403/307 拦截）；`queries/salon.ts` 补齐共读下架/防剧透读时实时校验、`IN` 分块、`onlyOp` SQL 层前置过滤、合订本导出公开作品过滤；`salon/write.ts` 补齐 `createSalonReply` / `deleteSalonReply` 事务内并发守卫；`salon/notify.ts` 拒绝已删主帖发通知；`salon/anthology.ts` 消除重复解析器；新增 `tests/flash-wave2-hardening.test.ts`（5/5）并通过全量双门禁（`pnpm build` + `pnpm verify`）。
+
+## 后端 V6 审计（backend-v6-audit）收口交接（2026-12-09）
+
+- **结论**：t34 独立核验 **PASS**。audit-owned patch 在 scaffold（不交付）下全绿；残余均为外部 legacy、外部 P6 与主窗/UI handoff，已如实列示。本轮只读整理，未 commit/push/deploy。
+- **交付物**（`/tmp`，未入库）：patch `dc443444…a856dad`（13158 B，4 files +177/−28：`apps/web/scripts/import-bundle.ts`、`apps/web/scripts/verify-migration.ts`、`tests/flash-csp-nonce.test.ts`、`tests/r3b-http-forbidden.test.ts`）；报告 `/tmp/powlshaw-audit-final-report.md`（`5cc85048…`，152 行）；裁决 `/tmp/powlshaw-audit-final-verdict-v2.md`（`67d7b626…`，68 行）；交接 `/tmp/powlshaw-audit-handoff.md`（`bd6e63e7…`，153 行）；证据 `/tmp/powlshaw-verify-t33/`。
+- **干净树**：`7994400f…`；`git apply --cached --check` 对 pristine HEAD index 通过。
+- **门禁**（clean + patch）：format 0、lint 0、test `--maxWorkers=2` 0×2（104 files / 2075 passed / 31 skipped）、build 0×2（`BUILD_ID DpO7…`）、CSP_E2E 31/31（25 sha256、无 nonce/unsafe-inline/strict-dynamic）、R3B HTTP E2E 8/8、db:fk 0（5 migrations / 50 tables / FTS5 / 0 FK）、清洁库 5 迁移 + seed 69 行 + FK 0。
+- **无 scaffold 根 typecheck EXIT 2 仅外部 legacy**：`BundleEvent.parentEventId` 缺失（import-bundle 194/195/212、verify-migration 358/376/400）、`catalog.resolveLongReviewRoundCode` 未导出（verify-migration 28）、外部 `tools/legacy-migration/src/bundle.ts:1697` 语法损坏（TS1109/TS1128）。外部补齐后在 HEAD 重跑 `pnpm typecheck && pnpm build`，patch 无需改。**不得把 `pnpm verify` 宣称整链全绿**。
+- **残余风险**：P0-01（work_chapter 无 producer、book_chapter/salon producer 未接线）、P1-15（`import_dedup_hash` 仍 NULL、xlsx 无生产调用者）、P1-16 依赖 P0-01、P1-04/P1-17 外部 open；R2 salon `rebuildSalonPostSearchDocument`（`documents.ts:533`）生产 0 调用（external P6）；R4 `AGENTS.md:71-72`、specs 01:74/217/228 旧文案与 env 表缺 `PS_ALLOWED_ORIGINS`/`PS_TRUST_PROXY_IP`；Windows build 偶发 `0xC0000005`。
+- **漂移**：HEAD 自 t33 稳定 `7994400f…`；本段追加于 16:2x，**未提交**；`git status` 16:21 为 12 条（审计 4 + 外部 legacy 3 + 外部 P3 测试 4 + 本段），外部在途仍活跃。core 工作树 `apps/web/scripts/verify-migration.ts` 在 patch 快照后于 16:14:08 再改（`cfb1ccee…`，含 `checkEventRoundMapping`/`resolveLongReviewRoundCodes`，约 +10 行），**不在交付 patch 内**，需另轮验证或重生成；其余 3 个 audit 文件 start/end 未变。报告 §2 勘误：raw `94ce8b81…` vs 格式化后 `883da1b5…`（同改动排版差异，不影响 patch/门禁）。
+
+## P3/P4 迁移最终重建与验收（2026-12-09 16:3x，captain 收口）
+
+- **提交**：`cfbf7eb fix(migration): replay event round hierarchy and long-review buckets`、`03a9dae fix(migration): close verify false-green, frozen-phase fail-open and search churn`。上述审计段提到的外部阻塞（`BundleEvent.parentEventId` 缺失、`resolveLongReviewRoundCode` 未导出、`bundle.ts` 语法损坏）均已随这两个提交消除；根 `tsc` 与 web `tsc` 现均 EXIT 0。
+- **赛事层级**：events 74 = 36 父 + 38 轮次子（第1轮10、第2轮9、决赛8、半决赛3、第3轮3、第4轮2、预赛2、终极对决1），全部 `parentEventId` 有效、无孤儿；子事件复用父事件轨道 slug（`event_tracks` 唯一键为 `(event_id, slug)`），`work.trackId` / `review.trackId` 跨轮稳定。
+- **评议映射**：标题解析改为「届次事件族（父 + 全部子事件）」查找，修掉父级评议表落 main 后命中不到子事件作品的回归；长评按 source → title → body 解析轮次，多标题歧义时守 main。
+- **最终产物**：`E:/Tzimtzum/powlshaw/.shared-local-data/p3-migration-final.db`、`.../migration-bundle`、`.../t13-storage`。works 695 / authors 695 / reviews 3549 / longReviews 979 / submissions 744（0 悬空）/ media 78 / clock 800 / events 74 / event_judges 167 / unresolvedReviews 1122 / PII highRisk 0。
+- **幂等**：works 与 reviews 两阶段各跑两轮，第二轮 inserted 全 0、skipped 等于首轮 inserted；review 搜索文档只重写本轮新增或缺失行，重跑不改写无关 `updated_at`。
+- **门禁**：`pnpm verify` 全绿（format / lint / root+web typecheck / 105 files 2083 passed 31 skipped / db:fk 50 tables 0 violation）；`pnpm build` EXIT 0。
+- **verify-migration**：22/22 通过，含 `event_round_mapping`、`literary_clock_workids_valid`（shipped=800 且与 bundle workId 集一致，空或错配即失败）。
+- **页面抽查**：production 起本地库（`INTERNAL_REWRITE_SECRET` 必填，否则 proxy 503）后 `/`、`/powlshaw`、`/powlshaw/10`、`/reviews`、`/reviews/legacy-10`、`/works/<slug>`、`/reading`、`/lab`、`/events`、`/about`、搜索页全 200；作品页 0 个 `[object Object]`、可见标记 0 个 `undefined`、无 `reviewer_user_id`/`judge_id` 泄露。
+- **残余**：P6 侧 `tests/flash-csp-nonce.test.ts`、`tests/r3b-http-forbidden.test.ts` 与本文件（含上方审计段）仍为他人未提交改动。未解析评议在最终 manifest 上重新分类：1122 行 = structural_mapping 455 / duplicate_archive 353 / title_variant 172 / true_missing_work 111 / unresolved_other 15 / cross_event_ambiguity 13 / duplicate_archival_review 2 / rule_result_noise 1；1122 行正文 hash 全部已存在于已导入评议（去重 763 个正文），**无评议正文丢失**。真作品源缺口收敛为 24 个作品标题、111 条评议行（第1/2/3/4/5/6/7/8 届分布见清单），跨赛事同名候选 15 行（`弦歌`，仅存在于「第4届 · 2021年冬季活动」）待人工裁定。隔离清单与逐行分类：`E:/Tzimtzum/powlshaw/.shared-local-data/migration-quarantine/{SUMMARY.md,quarantine-missing-works.json,quarantine-missing-works.csv,audit-final-unresolved-classified.csv}`；不伪造作品行。
+
+- 2026-12-09：最终 v4 干净复验 PASS（HEAD 03a9dae；patch b990a05b…，4 files +324/−24；verify-1 2083/31、build×2、CSP 31/31、R3B 8/8、db:fk 50/0；v3b 裁决放行，残余见 audit-v6/handoff.md）。
+
+### 勘误（2026-12-09 实跑复核）
+
+- 门禁数字更新：「104 files / 2075 passed」是早于 `03a9dae` 的快照；当前实测 `pnpm test` 为
+  **105 files / 2083 passed / 31 skipped（20.07s）**，差异来自新增 `tests/flash-p6-salon-search.test.ts`
+  等文件，不是回归。
+- 解除自相矛盾：本节「不得把 `pnpm verify` 宣称整链全绿」与下文「`pnpm verify` 全绿」并存，
+  结论以本节为准并把范围写清：`typecheck`/`lint`/`format:check`/`test`/`db:fk-check`/`build` 实测全绿；
+  但 **`tests/r3b-http-forbidden.test.ts` 在默认 `pnpm test` 中 8 skipped**，它的 8/8 与 CSP 的
+  31/31 都是手工加 `R3B_HTTP_E2E=1` / `CSP_E2E=1` 才跑出来的——`.github/workflows/ci.yml` 在原状态下
+  只设 `CSP_E2E=1`、**从未设置 `R3B_HTTP_E2E`**，因此原记录不得声称「403 首字节线缆契约已由 CI 覆盖」。
+- 上述 CI 缺口已于同日修复：`.github/workflows/ci.yml` 在 `- run: pnpm build` 之后新增
+  `403 forbidden wire contract (R3B HTTP e2e)` 步骤（`R3B_HTTP_E2E: "1"`），实测该套件 8/8 通过。
+- 证据（HEAD `03a9dae`，工作树含并行改动）：`CSP_E2E=1 pnpm exec vitest run tests/flash-csp-nonce.test.ts`
+  = 31/31（4.05s）；`R3B_HTTP_E2E=1 pnpm exec vitest run tests/r3b-http-forbidden.test.ts` = 8/8（8.01s）；
+  `pnpm db:fk-check` = 50 tables / 0 FK violation；`pnpm build` = EXIT 0。
+- 口径更正（同次复核）：`+1 文件 / +8 用例` 精确对应未跟踪的 `tests/flash-p6-salon-search.test.ts`；
+  `tests/flash-wave2-hardening.test.ts` 早在 `b52acdf` 就已被 Git 跟踪，不构成增量。
+- 时点说明：上文证据取自 `03a9dae` 时点；其后 HEAD 已前进到 `dd286c1`
+  （fix(migration): merge same-edition duplicate manuscripts across activities），三点门禁结论不变（我当日复跑确认）。
+
+## 13. v7 终态：af74fb7 / 68647cf + final-v7（2026-12-09 19:52）
+
+- 最终基准：代码 **`af74fb7`**（`bundle.ts` 仅改重复投稿保留策略：优先评议数最多者，平局取 sortOrder，+30/−19），
+  docs **`68647cf`**；v6（`23b7442`）已被 v7 取代。
+- final DB：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/powlshaw-final.db`；bundle `migration-bundle-t37/`。
+- 计数：works 682 / authors 682 / event_submissions 690 / reviews 3538 / events 36 / event_tracks 50 /
+  event_judges 166 / media_assets 77；verify-report 22/22；两轮导入第二轮 inserted 全 0；storage v6↔v7 零差异。
+- v7 复验（t44）+ v7b 复核（t46）均 PASS：patch 仍 `b990a05b…`/4 文件；verify ×2 2086/31、build ×2
+  （#1 SQLITE_BUSY 后重试）、CSP 31/31、R3B 8/8、db:fk 5/50/0、清洁库 5+69。
+- **不等于 v6**：DB Δ4096 B；三页 HTML sha 均不同（diff 4153/3445/110 B），差异仅限 49 个投稿 ID 互换、
+  147 行 reviews 改挂；不得声称字节等价。
+- **smoke 真实结果**：`/powlshaw/legacy-1` 200/56 篇；`/reviews/legacy-1` 200/20 article；
+  `/events/legacy-1` **200 但是 404 壳**（`__next_error__`、4×404、未 redirect `/powlshaw/1`）；
+  `/events/nonexistent` 200 软 404。二者列为残余 UI/路由 handoff，不是 smoke 通过。
+- 文档：`docs/handoff/audit-v6/final-report-v7.md`（sha `ff3565f3…`）、`final-verdict-v7b.md`；
+  v6 文件已标 superseded；`frozen-pre-a.md` 已按 v7 收口；`audit.patch` = v4 `b990a05b…`。
+- 未闭合 handoff 不变：16 条 UI `PENDING_UI_HANDOFF`、`/reading/nope` 与 `/events/*` 软 404、主窗 docs/env、
+  P6 三项、Windows 139/SQLITE_BUSY 抖动。

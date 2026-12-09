@@ -8,6 +8,7 @@
  * - 无任何赛道提示的届次回退 `fantasy + scifi`。
  */
 import { deterministicId, shortHash8 } from "./ids.js";
+import { parseRoundCode } from "./scan.js";
 import type { InventoryEntry } from "./types.js";
 import type { BundleAuthor, BundleEvent, BundleEventTrack, BundleWork } from "./types.js";
 
@@ -16,6 +17,7 @@ export type TrackVariant = BundleEventTrack["trackVariant"];
 export interface Catalog {
   readonly events: readonly BundleEvent[];
   readonly eventByEdition: ReadonlyMap<number, BundleEvent>;
+  readonly eventByEditionRound: ReadonlyMap<string, BundleEvent>;
   readonly eventBySlug: ReadonlyMap<string, BundleEvent>;
   readonly eventById: ReadonlyMap<string, BundleEvent>;
   readonly tracksByEdition: ReadonlyMap<number, readonly BundleEventTrack[]>;
@@ -72,6 +74,79 @@ export function buildTrack(
     isOutOfCompBucket: variant === "out_of_comp",
     isTeaRoom: false,
     sortOrder,
+  };
+}
+
+export const ROUND_CODE_BY_TITLE: Readonly<Record<string, string>> = {
+  太空电梯: "hard_sf",
+  白日梦: "soft_sf",
+  白蚁是一种雨季: "soft_sf",
+  白蚁: "soft_sf",
+  五十五号海上塔: "soft_sf",
+  向光而行: "soft_sf",
+  青木瓜: "soft_sf",
+  失恋者: "fantasy",
+};
+
+const ROUND_LABEL: Readonly<Record<string, string>> = {
+  hard_sf: "硬科幻",
+  soft_sf: "软科幻",
+  fantasy: "奇幻",
+};
+
+export function normalizeRoundCode(value: string | null | undefined): string {
+  const normalized = (value ?? "").trim();
+  return normalized.length > 0 ? normalized : "main";
+}
+
+export function resolveLongReviewRoundCodes(text: string): string[] {
+  const codes = new Set<string>();
+  for (const [title, roundCode] of Object.entries(ROUND_CODE_BY_TITLE)) {
+    if (text.includes(title)) codes.add(roundCode);
+  }
+  return [...codes].sort();
+}
+
+export function resolveLongReviewRoundCode(text: string): string | null {
+  const codes = resolveLongReviewRoundCodes(text);
+  return codes.length === 1 ? (codes[0] ?? null) : null;
+}
+
+function roundSlug(roundCode: string): string {
+  const ascii = roundCode
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return ascii.length > 0 ? ascii : shortHash8(roundCode);
+}
+
+export function buildRoundChildEvent(
+  parent: BundleEvent,
+  roundCode: string,
+  sortOrder: number,
+): BundleEvent {
+  const normalizedRound = normalizeRoundCode(roundCode);
+  const slug = `${parent.slug}-${roundSlug(normalizedRound)}`;
+  // 子事件复用父事件轨道 slug：event_tracks 唯一键是 (event_id, slug)，跨轮次保持
+  // `work.trackId` / `review.trackId` 稳定，避免同一赛道因轮次子事件被改名。
+  const tracks = parent.tracks.map((track, index) => ({
+    ...track,
+    id: deterministicId("event_track", `${slug}:${track.slug}`),
+    sortOrder: index + 1,
+  }));
+  return {
+    id: deterministicId("event", slug),
+    legacySourceId: `${parent.legacySourceId}:round:${normalizedRound}`,
+    slug,
+    title: `${parent.title} · ${ROUND_LABEL[normalizedRound] ?? normalizedRound}`,
+    category: parent.category,
+    editionNumber: parent.editionNumber,
+    roundCode: normalizedRound,
+    parentEventId: parent.parentEventId ?? parent.id,
+    status: "archived",
+    sortOrder,
+    manifestoMarkdown: "",
+    tracks,
   };
 }
 
@@ -175,6 +250,7 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
 
   const events: BundleEvent[] = [];
   const eventByEdition = new Map<number, BundleEvent>();
+  const eventByEditionRound = new Map<string, BundleEvent>();
   const eventBySlug = new Map<string, BundleEvent>();
   const eventById = new Map<string, BundleEvent>();
   const tracksByEdition = new Map<number, readonly BundleEventTrack[]>();
@@ -195,7 +271,8 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
       title: `第${edition}届破晓`,
       category: "powlshaw_main",
       editionNumber: edition,
-      roundCode: null,
+      roundCode: "main",
+      parentEventId: null,
       status: "archived",
       sortOrder: edition,
       manifestoMarkdown: "",
@@ -207,6 +284,26 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
     eventById.set(event.id, event);
     tracksByEdition.set(edition, tracks);
     tracksByEvent.set(event.id, tracks);
+
+    const roundCodes = [
+      ...new Set(
+        inventory
+          .filter((entry) => entry.edition === edition)
+          .map((entry) => parseRoundCode(entry.sourceId))
+          .filter((roundCode): roundCode is string => roundCode !== null),
+      ),
+    ].sort((left, right) => left.localeCompare(right, "zh", { numeric: true }));
+    if (roundCodes.length > 0) {
+      for (const [index, roundCode] of roundCodes.entries()) {
+        const child = buildRoundChildEvent(event, roundCode, edition * 1000 + index + 1);
+        events.push(child);
+        eventByEditionRound.set(`${edition}:${roundCode}`, child);
+        eventBySlug.set(child.slug, child);
+        eventById.set(child.id, child);
+        tracksByEvent.set(child.id, child.tracks);
+        for (const track of child.tracks) trackById.set(track.slug, track);
+      }
+    }
   }
 
   const activities = new Map<
@@ -247,7 +344,8 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
       title: descriptor.title,
       category: "special_event",
       editionNumber: edition,
-      roundCode: null,
+      roundCode: "main",
+      parentEventId: null,
       status: "archived",
       sortOrder: edition * 100 + index,
       manifestoMarkdown: "",
@@ -266,6 +364,7 @@ export function buildCatalog(inventory: readonly InventoryEntry[]): Catalog {
   return {
     events,
     eventByEdition,
+    eventByEditionRound,
     eventBySlug,
     eventById,
     tracksByEdition,
@@ -395,7 +494,13 @@ export function resolveEventForSource(
   const main = catalog.eventByEdition.get(edition) ?? null;
   if (edition <= 0) return main;
   const descriptor = activityDescriptorForSource(sourceId, edition);
-  if (descriptor === null) return main;
+  if (descriptor === null) {
+    const roundCode = parseRoundCode(sourceId);
+    if (roundCode !== null) {
+      return catalog.eventByEditionRound.get(`${edition}:${roundCode}`) ?? main;
+    }
+    return main;
+  }
   return catalog.eventBySlug.get(descriptor.slug) ?? main;
 }
 

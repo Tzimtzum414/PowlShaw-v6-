@@ -31,6 +31,14 @@ jobs:
       - name: Prepare local database for prerendering
         run: node scripts/db-fk-check.mjs --url "file:${{ github.workspace }}/.local-data/local.db" --keep
       - run: pnpm build
+      # AGENTS.md 3.1 wire contract: an unauthorised page is rewritten at the
+      # first byte to /_forbidden and must answer a real 403. The suite is
+      # opt-in behind R3B_HTTP_E2E=1 and exercises the production build, so it
+      # has to run after the build step above.
+      - name: 403 forbidden wire contract (R3B HTTP e2e)
+        env:
+          R3B_HTTP_E2E: "1"
+        run: pnpm exec vitest run tests/r3b-http-forbidden.test.ts
       - name: Production CSP on the final build output
         run: CSP_BUILD_CHECK=1 CSP_E2E=1 pnpm exec vitest run tests/flash-csp-nonce.test.ts
       - name: Backup script smoke test

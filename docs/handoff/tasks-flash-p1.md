@@ -5,7 +5,7 @@
 > 单一真源: `docs/handoff/DS41FLASH-EXECUTION-SPEC.md` §3【P1】、`docs/superpowers/specs/v5/00–09`。
 
 - [x] **T-1.1 50 表 Drizzle Schema + 连接工厂 + FK 检查 + 本地种子**
-  - Owned: `packages/db/**`, `apps/web/scripts/db-fk-check.ts`, `apps/web/scripts/seed-local.ts`
+  - Owned: `packages/db/**`, `packages/db/src/scripts/db-fk-check.ts`, `apps/web/scripts/seed-local.ts`
   - Verify: `pnpm vitest run tests/flash-p1-schema.test.ts` → `pnpm typecheck`
 - [x] **T-1.2 双列保序 FTS5 分词器 + `/api/health`**
   - Owned: `apps/web/src/lib/server/search-segmenter.ts`, `packages/db/src/fts.ts`, `apps/web/src/server/health.ts`, `apps/web/src/app/api/health/route.ts`

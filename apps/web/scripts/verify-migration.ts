@@ -341,6 +341,39 @@ async function checkTenthEditionTrack(
   };
 }
 
+async function checkEventRoundMapping(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  // 方案 A 防回归：每届只允许一个事件；DB 与 manifest 均不得再有轮次子事件。
+  // 兼容旧 bundle：历史 manifest 的 roundCode 可能写成中性值 \"main\"，视同 NULL。
+  const rows = await client.execute("SELECT id, round_code, parent_event_id FROM events");
+  const violations: string[] = [];
+  for (const event of manifest.events) {
+    if (event.parentEventId != null) violations.push(`${event.id}:manifest_parent_event_not_null`);
+  }
+  for (const row of rows.rows) {
+    const id = String(row.id);
+    if (row.round_code !== null && row.round_code !== undefined)
+      violations.push(`${id}:round_code_not_null`);
+    if (row.parent_event_id !== null && row.parent_event_id !== undefined)
+      violations.push(`${id}:parent_event_id_not_null`);
+  }
+  if (rows.rows.length !== manifest.events.length)
+    violations.push(`event_count=${rows.rows.length}:expected=${manifest.events.length}`);
+  const dbIds = new Set(rows.rows.map((row) => String(row.id)));
+  for (const event of manifest.events)
+    if (!dbIds.has(event.id)) violations.push(`${event.id}:event_missing`);
+  return {
+    name: "event_round_mapping",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${manifest.events.length} single-layer edition events (round_code / parent_event_id all NULL)`
+        : violations.join(", "),
+  };
+}
+
 async function checkWordFrequencySkipped(
   client: LibsqlClient,
   manifest: BundleManifest,
@@ -632,16 +665,25 @@ async function checkLiteraryClock(client: LibsqlClient, manifest: BundleManifest
     if (!row.rows[0] || row.rows[0].visibility !== "published") missing.push(entry.workId);
   }
   const requiresShippedCorpus = manifest.literaryClock.length >= 100;
-  if (
-    requiresShippedCorpus &&
-    shipped.length > 0 &&
-    shipped.length !== manifest.literaryClock.length
-  ) {
+  if (requiresShippedCorpus && shipped.length !== manifest.literaryClock.length) {
     return {
       name: "literary_clock_workids_valid",
       ok: false,
       detail: `shipped=${shipped.length} manifest=${manifest.literaryClock.length}`,
     };
+  }
+  if (requiresShippedCorpus) {
+    const shippedIds = new Set(
+      shipped.map((entry) => (typeof entry.workId === "string" ? entry.workId : "")),
+    );
+    const drifted = manifest.literaryClock.filter((entry) => !shippedIds.has(entry.workId));
+    if (drifted.length > 0) {
+      return {
+        name: "literary_clock_workids_valid",
+        ok: false,
+        detail: `shipped corpus does not match bundle: ${drifted.length} workIds absent from apps/web/src/lib/server/literary-clock.json`,
+      };
+    }
   }
   for (const entry of shipped) {
     if (typeof entry.workId !== "string" || entry.workId.length !== 26) {
@@ -1506,6 +1548,7 @@ export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrat
   checks.push(await checkWorkContentQuality(deps.client, manifest));
   checks.push(await checkAuthorshipInvariants(deps.client, manifest));
   checks.push(await checkTenthEditionTrack(deps.client, manifest));
+  checks.push(await checkEventRoundMapping(deps.client, manifest));
   checks.push(await checkWordFrequencySkipped(deps.client, manifest));
   checks.push(await checkReviewInvariants(deps.client, manifest));
   checks.push(await checkReviewSubmissionMapping(deps.client, manifest));
