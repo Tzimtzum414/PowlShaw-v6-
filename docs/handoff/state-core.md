@@ -220,3 +220,22 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
   `tests/flash-wave2-hardening.test.ts` 早在 `b52acdf` 就已被 Git 跟踪，不构成增量。
 - 时点说明：上文证据取自 `03a9dae` 时点；其后 HEAD 已前进到 `dd286c1`
   （fix(migration): merge same-edition duplicate manuscripts across activities），三点门禁结论不变（我当日复跑确认）。
+
+## 13. v7 终态：af74fb7 / 68647cf + final-v7（2026-12-09 19:52）
+
+- 最终基准：代码 **`af74fb7`**（`bundle.ts` 仅改重复投稿保留策略：优先评议数最多者，平局取 sortOrder，+30/−19），
+  docs **`68647cf`**；v6（`23b7442`）已被 v7 取代。
+- final DB：`E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/powlshaw-final.db`；bundle `migration-bundle-t37/`。
+- 计数：works 682 / authors 682 / event_submissions 690 / reviews 3538 / events 36 / event_tracks 50 /
+  event_judges 166 / media_assets 77；verify-report 22/22；两轮导入第二轮 inserted 全 0；storage v6↔v7 零差异。
+- v7 复验（t44）+ v7b 复核（t46）均 PASS：patch 仍 `b990a05b…`/4 文件；verify ×2 2086/31、build ×2
+  （#1 SQLITE_BUSY 后重试）、CSP 31/31、R3B 8/8、db:fk 5/50/0、清洁库 5+69。
+- **不等于 v6**：DB Δ4096 B；三页 HTML sha 均不同（diff 4153/3445/110 B），差异仅限 49 个投稿 ID 互换、
+  147 行 reviews 改挂；不得声称字节等价。
+- **smoke 真实结果**：`/powlshaw/legacy-1` 200/56 篇；`/reviews/legacy-1` 200/20 article；
+  `/events/legacy-1` **200 但是 404 壳**（`__next_error__`、4×404、未 redirect `/powlshaw/1`）；
+  `/events/nonexistent` 200 软 404。二者列为残余 UI/路由 handoff，不是 smoke 通过。
+- 文档：`docs/handoff/audit-v6/final-report-v7.md`（sha `ff3565f3…`）、`final-verdict-v7b.md`；
+  v6 文件已标 superseded；`frozen-pre-a.md` 已按 v7 收口；`audit.patch` = v4 `b990a05b…`。
+- 未闭合 handoff 不变：16 条 UI `PENDING_UI_HANDOFF`、`/reading/nope` 与 `/events/*` 软 404、主窗 docs/env、
+  P6 三项、Windows 139/SQLITE_BUSY 抖动。
