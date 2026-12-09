@@ -210,7 +210,7 @@ async function importEvents(
         event.title,
         event.category,
         event.editionNumber,
-        event.roundCode ?? "main",
+        null,
         event.parentEventId ?? null,
         event.sortOrder,
         event.manifestoMarkdown,

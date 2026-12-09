@@ -2113,6 +2113,72 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     findings: allFindings,
   };
 
+  // [option-a] 末端折叠：把轮次子事件并入其父事件，最终产物只保留单层届次事件。
+  {
+    const parentOfChild = new Map<string, string>();
+    for (const event of events) {
+      if (event.parentEventId !== null && event.parentEventId !== undefined) {
+        parentOfChild.set(event.id, event.parentEventId);
+      }
+    }
+    if (parentOfChild.size > 0) {
+      const eventsById = new Map(events.map((event) => [event.id, event]));
+      const droppedTrackIds = new Map<string, string>();
+      const extraTracks = new Map<string, BundleEventTrack[]>();
+      for (const [childId, parentId] of parentOfChild) {
+        const child = eventsById.get(childId);
+        const parent = eventsById.get(parentId);
+        if (child === undefined || parent === undefined) continue;
+        const merged = extraTracks.get(parentId) ?? [];
+        for (const track of child.tracks) {
+          const existing = parent.tracks.find((candidate) => candidate.slug === track.slug);
+          if (existing !== undefined) {
+            droppedTrackIds.set(track.id, existing.id);
+          } else {
+            merged.push(track);
+          }
+        }
+        extraTracks.set(parentId, merged);
+      }
+      for (let index = 0; index < events.length; index += 1) {
+        const event = events[index]!;
+        const extra = extraTracks.get(event.id);
+        if (extra !== undefined && extra.length > 0) {
+          events[index] = { ...event, tracks: [...event.tracks, ...extra] };
+        }
+      }
+      for (let index = 0; index < works.length; index += 1) {
+        const work = works[index]!;
+        const parentId = work.eventId === null ? undefined : parentOfChild.get(work.eventId);
+        if (parentId !== undefined) works[index] = { ...work, eventId: parentId };
+      }
+      for (let index = 0; index < submissions.length; index += 1) {
+        const submission = submissions[index]!;
+        const parentId = parentOfChild.get(submission.eventId);
+        const trackId = droppedTrackIds.get(submission.trackId) ?? submission.trackId;
+        if (parentId !== undefined || trackId !== submission.trackId) {
+          submissions[index] = { ...submission, eventId: parentId ?? submission.eventId, trackId };
+        }
+      }
+      for (let index = 0; index < reviews.length; index += 1) {
+        const review = reviews[index]!;
+        const parentId = parentOfChild.get(review.eventId);
+        const trackId = droppedTrackIds.get(review.trackId) ?? review.trackId;
+        if (parentId !== undefined || trackId !== review.trackId) {
+          reviews[index] = { ...review, eventId: parentId ?? review.eventId, trackId };
+        }
+      }
+      for (let index = 0; index < eventJudges.length; index += 1) {
+        const judgeRow = eventJudges[index]!;
+        const parentId = parentOfChild.get(judgeRow.eventId);
+        if (parentId !== undefined) eventJudges[index] = { ...judgeRow, eventId: parentId };
+      }
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        if (parentOfChild.has(events[index]!.id)) events.splice(index, 1);
+      }
+      console.log(`[option-a] collapsed ${parentOfChild.size} round children into parents`);
+    }
+  }
   const manifest: BundleManifest = {
     version: 1,
     generatedAt: generatedAt(),
