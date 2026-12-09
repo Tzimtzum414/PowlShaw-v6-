@@ -10,8 +10,10 @@ import {
   deleteSalonPostAction,
   deleteSalonReplyAction,
 } from "@/app/(editorial)/salon/actions";
+import { WorkHoverPreviewScope } from "@/components/editorial/WorkHoverPreview";
 import { EmptyState, RouteHeadingFocus, StatusNotice } from "@/components/primitives";
 import { mapSalonError, SalonComposer } from "@/components/salon/SalonComposer";
+import { SalonHtmlProse } from "@/components/salon/SalonHtmlProse";
 import { formatSiteCopy, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
 
 export interface SalonNotesClientProps {
@@ -23,11 +25,17 @@ export interface SalonNotesClientProps {
 function NoteStreamCard({
   item,
   isLoggedIn,
-}: Readonly<{ item: SalonPostListItemDto; isLoggedIn: boolean }>) {
+  ownAuthors,
+}: Readonly<{
+  item: SalonPostListItemDto;
+  isLoggedIn: boolean;
+  ownAuthors: readonly ViewerAuthorOption[];
+}>) {
   const router = useRouter();
   const salonCopy = SITE_COPY.pages.salon;
   const p6 = P6_UI_COPY.salon;
 
+  const [editing, setEditing] = useState(false);
   const [repliesOpen, setRepliesOpen] = useState(false);
   const [replyBody, setReplyBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -39,10 +47,11 @@ function NoteStreamCard({
     setSubmitting(true);
     setError(null);
     try {
+      const normalized = replyBody.trim().replace(/\/heimu\{([^}]+)\}/g, "%%$1%%");
       const res = await createSalonReplyAction({
         postId: item.postRef,
         channel: "notes",
-        contentMarkdown: replyBody.trim(),
+        contentMarkdown: normalized,
       });
       if (!res.ok) {
         setError(mapSalonError(res.code, res.retryAfterSeconds));
@@ -100,52 +109,95 @@ function NoteStreamCard({
             <span className="text-[var(--zone-accent-ink)]">{p6.membersOnlyBadge}</span>
           ) : null}
         </div>
-        {item.canDelete ? (
-          <button
-            type="button"
-            onClick={() => void handleDeletePost()}
-            className="cursor-pointer border-0 bg-transparent p-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent-vermilion-ink)] hover:underline"
-          >
-            {salonCopy.deletePostDanger}
-          </button>
+        {item.canEdit || item.canDelete ? (
+          <div className="flex items-center gap-3">
+            {item.canEdit && !item.post.isDeleted ? (
+              <button
+                type="button"
+                onClick={() => setEditing((prev) => !prev)}
+                className="cursor-pointer border-0 bg-transparent p-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--zone-accent-ink)] hover:underline"
+              >
+                {editing ? p6.cancelAction : p6.editAction}
+              </button>
+            ) : null}
+            {item.canDelete ? (
+              <button
+                type="button"
+                onClick={() => void handleDeletePost()}
+                className="cursor-pointer border-0 bg-transparent p-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent-vermilion-ink)] hover:underline"
+              >
+                {salonCopy.deletePostDanger}
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
-      {item.post.quote ? (
-        <blockquote className="my-2.5 border-l-2 border-[var(--accent-vermilion)] pl-3 font-[family-name:var(--font-marginalia)] text-[0.9rem] text-[var(--ink-secondary)]">
-          <p className="m-0">「{item.post.quote.quoteText}」</p>
-          <footer className="mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-            <Link
-              href={`/works/${encodeURIComponent(item.post.quote.slug)}`}
-              className="text-[var(--accent-vermilion-ink)] no-underline hover:underline"
-            >
-              《{item.post.quote.title}》
-            </Link>{" "}
-            · {item.post.quote.authorDisplayName}
-          </footer>
-        </blockquote>
-      ) : null}
-
-      {item.post.bodyHtml ? (
-        <div
-          className="ps-prose mt-2 font-[family-name:var(--font-marginalia)] text-[0.96rem] leading-[1.86] text-[var(--ink-primary)] [&_p]:my-1.5"
-          dangerouslySetInnerHTML={{ __html: item.post.bodyHtml }}
-        />
-      ) : null}
-
-      {item.post.referencedWorks.length > 0 ? (
-        <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1.5">
-          {item.post.referencedWorks.map((work) => (
-            <Link
-              key={work.slug}
-              href={`/works/${encodeURIComponent(work.slug)}`}
-              className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] no-underline hover:underline"
-            >
-              {salonCopy.workMentionPrefix} 《{work.title}》
-            </Link>
-          ))}
+      {editing ? (
+        <div className="mt-3">
+          <SalonComposer
+            channel="notes"
+            isLoggedIn={isLoggedIn}
+            ownAuthors={ownAuthors}
+            editPostId={item.postRef}
+            initialVisibility={item.visibility}
+            onCancel={() => setEditing(false)}
+            onSuccess={() => setEditing(false)}
+          />
         </div>
-      ) : null}
+      ) : (
+        <>
+          {item.post.isCollapsed ? (
+            <p className="mt-2 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+              {item.collapsedReason || p6.collapsedNoticeDefault}
+            </p>
+          ) : null}
+
+          {item.post.quote ? (
+            <blockquote className="my-2.5 border-l-2 border-[var(--accent-vermilion)] pl-3 font-[family-name:var(--font-marginalia)] text-[0.9rem] text-[var(--ink-secondary)]">
+              <p className="m-0">「{item.post.quote.quoteText}」</p>
+              <footer className="mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                <Link
+                  href={`/works/${encodeURIComponent(item.post.quote.slug)}`}
+                  className="text-[var(--accent-vermilion-ink)] no-underline hover:underline"
+                >
+                  《{item.post.quote.title}》
+                </Link>{" "}
+                · {item.post.quote.authorDisplayName}
+              </footer>
+            </blockquote>
+          ) : null}
+
+          {item.post.bodyHtml ? (
+            <SalonHtmlProse
+              html={item.post.bodyHtml}
+              className="ps-prose mt-2 font-[family-name:var(--font-marginalia)] text-[0.96rem] leading-[1.86] text-[var(--ink-primary)] [&_p]:my-1.5"
+            />
+          ) : null}
+
+          {item.post.referencedWorks.length > 0 ? (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {item.post.referencedWorks.map((work) => (
+                <Link
+                  key={work.slug}
+                  href={`/works/${encodeURIComponent(work.slug)}`}
+                  className="inline-flex min-h-[28px] items-baseline gap-1.5 border border-[var(--border-hair)] border-l-2 border-l-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-2.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+                >
+                  <span className="text-[var(--accent-vermilion-ink)]">
+                    {salonCopy.workMentionPrefix}
+                  </span>
+                  <span>《{work.title}》</span>
+                  {work.bylineText ? (
+                    <span className="font-[family-name:var(--font-marginalia)] font-normal text-[var(--ink-muted)]">
+                      {work.bylineText}
+                    </span>
+                  ) : null}
+                </Link>
+              ))}
+            </div>
+          ) : null}
+        </>
+      )}
 
       <div className="mt-3 flex flex-wrap items-center gap-4 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
         <button
@@ -184,9 +236,9 @@ function NoteStreamCard({
                       </button>
                     ) : null}
                   </div>
-                  <div
+                  <SalonHtmlProse
+                    html={r.reply.contentHtml}
                     className="ps-prose mt-1 font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)] [&_p]:my-1"
-                    dangerouslySetInnerHTML={{ __html: r.reply.contentHtml }}
                   />
                 </li>
               ))}
@@ -237,104 +289,111 @@ export function SalonNotesClient({
   const p6 = P6_UI_COPY.salon;
 
   return (
-    <div data-zone="salon" className="flex flex-col gap-6">
-      <RouteHeadingFocus targetId="salon-notes-heading" />
+    <WorkHoverPreviewScope>
+      <div data-zone="salon" className="flex flex-col gap-6">
+        <RouteHeadingFocus targetId="salon-notes-heading" />
 
-      <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-4">
-        <Link
-          href="/salon"
-          className="inline-flex min-h-[36px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--zone-accent-ink)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
-        >
-          {salonCopy.backToPortal}
-        </Link>
-        <h1
-          id="salon-notes-heading"
-          tabIndex={-1}
-          className="m-0 flex items-center gap-2 font-[family-name:var(--font-mono)] text-[1rem] font-medium tracking-[0.18em] text-[var(--zone-accent-ink)] outline-none"
-        >
-          <span aria-hidden="true">◇</span>
-          <span>{salonCopy.notesHeading}</span>
-        </h1>
-        <Link
-          href="/salon/threads"
-          className="inline-flex min-h-[36px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--zone-accent-ink)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
-        >
-          {salonCopy.enterThreadsAction}
-        </Link>
-      </header>
-
-      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-12">
-        <div className="flex flex-col gap-6 lg:col-span-9">
-          <SalonComposer channel="notes" isLoggedIn={isLoggedIn} ownAuthors={ownAuthors} />
-
-          <section
-            aria-label={salonCopy.notesHeading}
-            className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-5 py-6 sm:px-8"
+        <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-4">
+          <Link
+            href="/salon"
+            className="inline-flex min-h-[36px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--zone-accent-ink)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
           >
-            {view.items.length === 0 ? (
-              <EmptyState message={emptyCopy.salonNotes} />
+            {salonCopy.backToPortal}
+          </Link>
+          <h1
+            id="salon-notes-heading"
+            tabIndex={-1}
+            className="m-0 flex items-center gap-2 font-[family-name:var(--font-mono)] text-[1rem] font-medium tracking-[0.18em] text-[var(--zone-accent-ink)] outline-none"
+          >
+            <span aria-hidden="true">◇</span>
+            <span>{salonCopy.notesHeading}</span>
+          </h1>
+          <Link
+            href="/salon/threads"
+            className="inline-flex min-h-[36px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--zone-accent-ink)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
+          >
+            {salonCopy.enterThreadsAction}
+          </Link>
+        </header>
+
+        <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-12">
+          <div className="flex flex-col gap-6 lg:col-span-9">
+            <SalonComposer channel="notes" isLoggedIn={isLoggedIn} ownAuthors={ownAuthors} />
+
+            <section
+              aria-label={salonCopy.notesHeading}
+              className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-5 py-6 sm:px-8"
+            >
+              {view.items.length === 0 ? (
+                <EmptyState message={emptyCopy.salonNotes} />
+              ) : (
+                <ol className="relative m-0 list-none border-l border-[color-mix(in_oklab,var(--zone-accent)_30%,transparent)] pl-5">
+                  {view.items.map((item) => (
+                    <NoteStreamCard
+                      key={item.postRef}
+                      item={item}
+                      isLoggedIn={isLoggedIn}
+                      ownAuthors={ownAuthors}
+                    />
+                  ))}
+                </ol>
+              )}
+
+              {view.nextCursor ? (
+                <div className="mt-6 border-t border-[var(--border-hair)] pt-4">
+                  <Link
+                    href={`/salon/notes?${new URLSearchParams({
+                      ...(view.activeMonth ? { month: view.activeMonth } : {}),
+                      cursor: view.nextCursor,
+                    }).toString()}`}
+                    className="inline-flex min-h-[36px] items-center border border-[var(--border-control)] px-4 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:border-[var(--zone-accent)] hover:text-[var(--zone-accent-ink)] [@media(pointer:coarse)]:min-h-[44px]"
+                  >
+                    {p6.loadMoreAction}
+                  </Link>
+                </div>
+              ) : null}
+            </section>
+          </div>
+
+          {/* Right 3 Cols Minimal Monthly Timeline Rail */}
+          <aside
+            aria-label={p6.monthlyRailHeading}
+            className="lg:sticky lg:top-[calc(var(--shell-total-h)+2rem)] lg:col-span-3"
+          >
+            <p className="m-0 mb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+              {p6.monthlyRailHeading}
+            </p>
+            {view.monthlyCounts.length === 0 ? (
+              <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] text-[var(--ink-muted)]">
+                {p6.notesCountEmpty}
+              </p>
             ) : (
-              <ol className="relative m-0 list-none border-l border-[color-mix(in_oklab,var(--zone-accent)_30%,transparent)] pl-5">
-                {view.items.map((item) => (
-                  <NoteStreamCard key={item.postRef} item={item} isLoggedIn={isLoggedIn} />
-                ))}
+              <ol className="m-0 list-none space-y-1 border-l border-[var(--border-hair)] pl-3">
+                {view.monthlyCounts.map((entry) => {
+                  const active = entry.yearMonth === view.activeMonth;
+                  return (
+                    <li key={entry.yearMonth}>
+                      <Link
+                        href={`/salon/notes?month=${encodeURIComponent(entry.yearMonth)}`}
+                        aria-current={active ? "page" : undefined}
+                        className={`inline-flex min-h-[34px] items-center gap-1.5 font-[family-name:var(--font-mono)] text-[12px] no-underline tabular-nums [@media(pointer:coarse)]:min-h-[44px] ${
+                          active
+                            ? "font-medium text-[var(--zone-accent-ink)]"
+                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        <span aria-hidden="true">{active ? "◇" : "·"}</span>
+                        <span>{entry.yearMonth.replace("-", " · ")}</span>
+                        <span>({entry.count})</span>
+                      </Link>
+                    </li>
+                  );
+                })}
               </ol>
             )}
-
-            {view.nextCursor ? (
-              <div className="mt-6 border-t border-[var(--border-hair)] pt-4">
-                <Link
-                  href={`/salon/notes?${new URLSearchParams({
-                    ...(view.activeMonth ? { month: view.activeMonth } : {}),
-                    cursor: view.nextCursor,
-                  }).toString()}`}
-                  className="inline-flex min-h-[36px] items-center border border-[var(--border-control)] px-4 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:border-[var(--zone-accent)] hover:text-[var(--zone-accent-ink)] [@media(pointer:coarse)]:min-h-[44px]"
-                >
-                  {p6.loadMoreAction}
-                </Link>
-              </div>
-            ) : null}
-          </section>
+          </aside>
         </div>
-
-        {/* Right 3 Cols Minimal Monthly Timeline Rail */}
-        <aside
-          aria-label={p6.monthlyRailHeading}
-          className="lg:sticky lg:top-[calc(var(--shell-total-h)+2rem)] lg:col-span-3"
-        >
-          <p className="m-0 mb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
-            {p6.monthlyRailHeading}
-          </p>
-          {view.monthlyCounts.length === 0 ? (
-            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] text-[var(--ink-muted)]">
-              {p6.notesCountEmpty}
-            </p>
-          ) : (
-            <ol className="m-0 list-none space-y-1 border-l border-[var(--border-hair)] pl-3">
-              {view.monthlyCounts.map((entry) => {
-                const active = entry.yearMonth === view.activeMonth;
-                return (
-                  <li key={entry.yearMonth}>
-                    <Link
-                      href={`/salon/notes?month=${encodeURIComponent(entry.yearMonth)}`}
-                      aria-current={active ? "page" : undefined}
-                      className={`inline-flex min-h-[34px] items-center gap-1.5 font-[family-name:var(--font-mono)] text-[12px] no-underline tabular-nums [@media(pointer:coarse)]:min-h-[44px] ${
-                        active
-                          ? "font-medium text-[var(--zone-accent-ink)]"
-                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <span aria-hidden="true">{active ? "◇" : "·"}</span>
-                      <span>{entry.yearMonth.replace("-", " · ")}</span>
-                      <span>({entry.count})</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </aside>
       </div>
-    </div>
+    </WorkHoverPreviewScope>
   );
 }

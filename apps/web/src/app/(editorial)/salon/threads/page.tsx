@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { connection } from "next/server";
 import {
@@ -5,6 +6,7 @@ import {
   parseSalonSmartFilter,
   parseSalonSort,
 } from "@/app/(editorial)/salon/_data";
+import { SalonLoadingFallback } from "@/components/salon/SalonLoadingFallback";
 import { SalonThreadsClient } from "@/components/salon/SalonThreadsClient";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 
@@ -35,8 +37,7 @@ function firstParam(value: string | string[] | undefined): string | undefined {
   return undefined;
 }
 
-export default async function SalonThreadsPage({ searchParams }: Readonly<SalonThreadsPageProps>) {
-  await connection();
+async function SalonThreadsStream({ searchParams }: Readonly<SalonThreadsPageProps>) {
   const sp = await searchParams;
   const { view, viewer } = await loadSalonThreadsPageData({
     smartFilter: parseSalonSmartFilter(firstParam(sp.filter)),
@@ -49,5 +50,14 @@ export default async function SalonThreadsPage({ searchParams }: Readonly<SalonT
       isLoggedIn={viewer.actor !== null}
       ownAuthors={viewer.ownAuthors}
     />
+  );
+}
+
+export default async function SalonThreadsPage({ searchParams }: Readonly<SalonThreadsPageProps>) {
+  await connection();
+  return (
+    <Suspense fallback={<SalonLoadingFallback variant="threads" />}>
+      <SalonThreadsStream searchParams={searchParams} />
+    </Suspense>
   );
 }

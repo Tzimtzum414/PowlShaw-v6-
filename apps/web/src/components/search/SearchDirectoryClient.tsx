@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -18,22 +18,17 @@ import {
   type TrackVariant,
   type WorkIndexItemDto,
 } from "@powlshaw/contracts";
-import { fetchAnthologyBundleAction } from "@/app/(editorial)/search/actions";
 import {
   ArictiaButton,
   EmptyState,
   Icon,
   PaperButton,
-  PaperDialog,
   Stamp,
   StatusNotice,
 } from "@/components/primitives";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
 import { formatSiteCopy, P2_UI_COPY, P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { useBinderyBasket } from "@/lib/ui/bindery-basket";
-import { buildAnthologyEpubBlob } from "@/lib/ui/book-anthology-epub";
-import { downloadBlob } from "@/lib/ui/download-blob";
-import { imposeSaddleStitchA4Pdf } from "@/lib/ui/saddle-stitch-pdf";
 
 export interface SearchDirectoryClientProps {
   readonly directory: SearchPageViewDto;
@@ -102,9 +97,6 @@ export function SearchDirectoryClient({
     readonly variant: "info" | "success" | "error";
     readonly text: string;
   } | null>(null);
-  const [exportingEpub, setExportingEpub] = useState<boolean>(false);
-  const [saddleOpen, setSaddleOpen] = useState<boolean>(false);
-  const [imposingPdf, setImposingPdf] = useState<boolean>(false);
 
   const trackLabels: Readonly<Record<TrackVariant, string>> = {
     literary: glyphCopy.trackLiterary,
@@ -192,54 +184,6 @@ export function SearchDirectoryClient({
       setBinderyNotice({ variant: "success", text: p2Work.basketAddedNotice });
     } else {
       setBinderyNotice({ variant: "info", text: p2Work.basketRemovedNotice });
-    }
-  };
-
-  const handleExportEpub = async () => {
-    if (basket.count === 0) return;
-    setExportingEpub(true);
-    setBinderyNotice(null);
-    try {
-      const bundle = await fetchAnthologyBundleAction(basket.slugs);
-      if (bundle.works.length === 0) {
-        setBinderyNotice({ variant: "error", text: p3.binderyNoEligible });
-        return;
-      }
-      const blob = await buildAnthologyEpubBlob(bundle);
-      downloadBlob(blob, `powlshaw-anthology-${Date.now()}.epub`);
-      const skipNote =
-        bundle.skippedSlugs.length > 0
-          ? ` ${formatSiteCopy(p3.binderySkippedTemplate, { count: bundle.skippedSlugs.length })}`
-          : "";
-      setBinderyNotice({ variant: "success", text: `${p3.binderyEpubDone}${skipNote}` });
-    } catch {
-      setBinderyNotice({ variant: "error", text: SITE_COPY.errors.unexpectedErrorDescription });
-    } finally {
-      setExportingEpub(false);
-    }
-  };
-
-  const handleSaddlePdfSelect = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    setImposingPdf(true);
-    setBinderyNotice(null);
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const outBytes = await imposeSaddleStitchA4Pdf(bytes);
-      const copy = new Uint8Array(outBytes.byteLength);
-      copy.set(outBytes);
-      downloadBlob(
-        new Blob([copy], { type: "application/pdf" }),
-        `powlshaw-a4-saddle-stitch-${Date.now()}.pdf`,
-      );
-      setBinderyNotice({ variant: "success", text: p3.saddleStitchDone });
-      setSaddleOpen(false);
-    } catch {
-      setBinderyNotice({ variant: "error", text: p3.saddleStitchError });
-    } finally {
-      setImposingPdf(false);
     }
   };
 
@@ -871,79 +815,6 @@ export function SearchDirectoryClient({
           </PaperButton>
         </nav>
       ) : null}
-
-      {/* Bottom Floating `订书机` Bindery Dock (hidden when empty, `safe-area-inset-bottom` aware) */}
-      {basket.count > 0 ? (
-        <aside
-          aria-label={p3.staplerHeading}
-          className="fixed inset-x-0 bottom-0 z-[90] border-t border-[var(--ink-primary)] bg-[var(--bg-sheet)] px-4 pt-3 shadow-[0_-8px_24px_color-mix(in_oklab,var(--ink-primary)_12%,transparent)]"
-          style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}
-        >
-          <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="font-[family-name:var(--font-display-serif)] text-[0.95rem] text-[var(--ink-primary)]">
-                {p3.staplerHeading}
-              </span>
-              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] tabular-nums">
-                {formatSiteCopy(searchCopy.basketStatusTemplate, { count: basket.count })}
-              </span>
-              <button
-                type="button"
-                onClick={basket.clear}
-                className="min-h-[32px] cursor-pointer border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] underline hover:text-[var(--accent-vermilion-ink)] max-sm:min-h-[44px]"
-              >
-                {searchCopy.basketClearDanger}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <PaperButton
-                variant="primary"
-                disabled={exportingEpub}
-                onClick={() => void handleExportEpub()}
-              >
-                <Icon name="download" size={14} />
-                <span>{exportingEpub ? p3.binderyExporting : searchCopy.exportEpubAction}</span>
-              </PaperButton>
-              <Link
-                href="/bindery/print"
-                className="inline-flex min-h-[38px] items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)] max-sm:min-h-[44px]"
-              >
-                <Icon name="printer" size={14} />
-                <span>{searchCopy.printA5Action}</span>
-              </Link>
-              <PaperButton variant="secondary" onClick={() => setSaddleOpen(true)}>
-                <Icon name="book-open" size={14} />
-                <span>{searchCopy.openSaddleStitchTool}</span>
-              </PaperButton>
-            </div>
-          </div>
-        </aside>
-      ) : null}
-
-      {/* A4 Saddle-Stitch Local PDF Imposition Dialog */}
-      <PaperDialog
-        open={saddleOpen}
-        onClose={() => setSaddleOpen(false)}
-        title={searchCopy.saddleStitchTitle}
-      >
-        <div className="flex flex-col gap-4">
-          <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)]">
-            {searchCopy.saddleStitchDropHint}
-          </p>
-          <label className="flex min-h-[56px] cursor-pointer items-center justify-center gap-2 border border-dashed border-[var(--border-control)] bg-[var(--bg-page)] px-4 py-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)]">
-            <Icon name="upload" size={15} />
-            <span>{imposingPdf ? p3.binderyExporting : p3.saddleStitchButton}</span>
-            <input
-              type="file"
-              accept="application/pdf,.pdf"
-              disabled={imposingPdf}
-              onChange={(e) => void handleSaddlePdfSelect(e)}
-              className="sr-only"
-            />
-          </label>
-        </div>
-      </PaperDialog>
     </div>
   );
 }

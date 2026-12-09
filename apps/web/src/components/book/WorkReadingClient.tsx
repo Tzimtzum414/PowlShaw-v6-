@@ -27,7 +27,17 @@ import {
   type WorkTypographyConfigDto,
 } from "@powlshaw/contracts";
 import { formatSiteCopy, P2_UI_COPY, P5_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
-import { Fleuron, Icon, MarginBubbleDrop, PaperButton, PaperDrawer } from "@/components/primitives";
+import {
+  Fleuron,
+  Icon,
+  MarginBubbleDrop,
+  PaperButton,
+  PaperDialog,
+  PaperDrawer,
+  StatusNotice,
+} from "@/components/primitives";
+import { createSalonPostAction } from "@/app/(editorial)/salon/actions";
+import { mapSalonError } from "@/components/salon/SalonComposer";
 import { BubbleNotesDrawer } from "@/components/reading/BubbleNotesDrawer";
 import { SelectionFloatBar } from "@/components/reading/SelectionFloatBar";
 import { useAuthCookie } from "@/lib/ui/auth-cookie";
@@ -65,9 +75,14 @@ const MEASURE_CSS_MAP: Readonly<Record<WorkTypographyConfigDto["measureWidth"], 
 
 export interface WorkReadingClientProps {
   view: WorkReadingViewDto;
+  /** Strictly true ONLY for publicly published, fully revealed original works (`08 §3.2`, `D75`). */
+  canQuoteToPublicNotes?: boolean;
 }
 
-export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
+export function WorkReadingClient({
+  view,
+  canQuoteToPublicNotes = false,
+}: Readonly<WorkReadingClientProps>) {
   const workCopy = SITE_COPY.pages.work;
   const p2Work = P2_UI_COPY.work;
   const p6Work = P6_UI_COPY.work;
@@ -88,6 +103,14 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
   const [pendingWorkAnchor, setPendingWorkAnchor] = useState<CapturedSelectionAnchor | null>(null);
   const [workComposeMode, setWorkComposeMode] = useState<"quote" | "chapter_note">("quote");
   const [savingQuickPrivate, setSavingQuickPrivate] = useState<boolean>(false);
+  const [pendingNotesAnchor, setPendingNotesAnchor] = useState<CapturedSelectionAnchor | null>(
+    null,
+  );
+  const [notesComment, setNotesComment] = useState<string>("");
+  const [notesAuthorSlug, setNotesAuthorSlug] = useState<string>("");
+  const [submittingNoteQuote, setSubmittingNoteQuote] = useState<boolean>(false);
+  const [noteQuoteError, setNoteQuoteError] = useState<string | null>(null);
+  const [noteQuoteSuccess, setNoteQuoteSuccess] = useState<boolean>(false);
   const [workDropHosts, setWorkDropHosts] = useState<
     readonly {
       readonly paragraphIndex: number;
@@ -237,6 +260,53 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
     const data = await fetchViewerState();
     if (data) setViewerState(data);
   }, [fetchViewerState, isLoggedIn]);
+
+  const canTransferHighlightToNotes =
+    isLoggedIn && canQuoteToPublicNotes && view.bylines.kind === "signed";
+
+  const currentChapterIndex = useMemo(() => {
+    if (!view.currentChapter) return undefined;
+    const chapterItems = view.toc.filter((item) => item.chapterSlug !== null);
+    const idx = chapterItems.findIndex((item) => item.chapterSlug === view.currentChapter?.slug);
+    return idx >= 0 ? idx + 1 : 1;
+  }, [view.currentChapter, view.toc]);
+
+  const handleSubmitQuoteToNotes = async () => {
+    if (!pendingNotesAnchor || submittingNoteQuote || !canTransferHighlightToNotes) return;
+    const trimmed = notesComment.trim().replace(/\/heimu\{([^}]+)\}/g, "%%$1%%");
+    if (!trimmed) {
+      setNoteQuoteError(P6_UI_COPY.salon.errorInvalidInput);
+      return;
+    }
+    setSubmittingNoteQuote(true);
+    setNoteQuoteError(null);
+    try {
+      const res = await createSalonPostAction({
+        channel: "notes",
+        visibility: "public",
+        bodyMarkdown: trimmed,
+        authorSlug: notesAuthorSlug || null,
+        quoteSource: {
+          targetType: view.currentChapter ? "work_chapter" : "work",
+          slug: view.work.slug,
+          ...(view.currentChapter && currentChapterIndex
+            ? { chapterIndex: currentChapterIndex }
+            : {}),
+          quoteText: pendingNotesAnchor.quoteExact.slice(0, 1000),
+        },
+      });
+      if (!res.ok) {
+        setNoteQuoteError(mapSalonError(res.code, res.retryAfterSeconds));
+        return;
+      }
+      setNotesComment("");
+      setNoteQuoteSuccess(true);
+    } catch {
+      setNoteQuoteError(P6_UI_COPY.salon.errorOffline);
+    } finally {
+      setSubmittingNoteQuote(false);
+    }
+  };
 
   const handleQuickPrivateWorkBubble = async (anchor: CapturedSelectionAnchor) => {
     if (!isLoggedIn || savingQuickPrivate) return;
@@ -689,42 +759,152 @@ export function WorkReadingClient({ view }: Readonly<WorkReadingClientProps>) {
           ),
         )}
 
-      {isLoggedIn && workBubblesEnabled ? (
-        <>
-          <SelectionFloatBar
-            proseRef={proseRef}
-            enabled={true}
-            savingQuickPrivate={savingQuickPrivate}
-            onDropBubble={(anchor) => {
-              setPendingWorkAnchor(anchor);
-              setFocusedBubbleParagraph(anchor.paragraphIndex);
-              setWorkComposeMode("quote");
-              setWorkNotesOpen(true);
-            }}
-            onQuickPrivateSave={(anchor) => void handleQuickPrivateWorkBubble(anchor)}
-          />
-
-          <BubbleNotesDrawer
-            open={workNotesOpen}
-            onClose={() => setWorkNotesOpen(false)}
-            title={P5_UI_COPY.reading.workBubbleDrawerTitle}
-            chapterNoteLabel={P5_UI_COPY.reading.workChapterNoteLabel}
-            apiSlug={view.work.slug}
-            targetType={workBubbleTargetType}
-            targetRef={workBubbleTargetRef}
-            bubbles={workBubbles}
-            coReaderOptions={workCoReaderOptions}
-            ownAuthors={effectiveViewerState?.ownAuthors ?? []}
-            canWrite={Boolean(effectiveViewerState)}
-            focusedParagraphIndex={focusedBubbleParagraph}
-            onClearFocusedParagraph={() => setFocusedBubbleParagraph(null)}
-            pendingAnchor={pendingWorkAnchor}
-            onClearPendingAnchor={() => setPendingWorkAnchor(null)}
-            initialComposeMode={workComposeMode}
-            onMutated={refreshWorkViewerState}
-          />
-        </>
+      {isLoggedIn && (workBubblesEnabled || canTransferHighlightToNotes) ? (
+        <SelectionFloatBar
+          proseRef={proseRef}
+          enabled={true}
+          showBubbleActions={workBubblesEnabled}
+          savingQuickPrivate={savingQuickPrivate}
+          onDropBubble={
+            workBubblesEnabled
+              ? (anchor) => {
+                  setPendingWorkAnchor(anchor);
+                  setFocusedBubbleParagraph(anchor.paragraphIndex);
+                  setWorkComposeMode("quote");
+                  setWorkNotesOpen(true);
+                }
+              : undefined
+          }
+          onQuickPrivateSave={
+            workBubblesEnabled ? (anchor) => void handleQuickPrivateWorkBubble(anchor) : undefined
+          }
+          onTransferToNotes={
+            canTransferHighlightToNotes
+              ? (anchor) => {
+                  setPendingNotesAnchor(anchor);
+                  setNotesComment("");
+                  setNoteQuoteError(null);
+                  setNoteQuoteSuccess(false);
+                }
+              : undefined
+          }
+        />
       ) : null}
+
+      {isLoggedIn && workBubblesEnabled ? (
+        <BubbleNotesDrawer
+          open={workNotesOpen}
+          onClose={() => setWorkNotesOpen(false)}
+          title={P5_UI_COPY.reading.workBubbleDrawerTitle}
+          chapterNoteLabel={P5_UI_COPY.reading.workChapterNoteLabel}
+          apiSlug={view.work.slug}
+          targetType={workBubbleTargetType}
+          targetRef={workBubbleTargetRef}
+          bubbles={workBubbles}
+          coReaderOptions={workCoReaderOptions}
+          ownAuthors={effectiveViewerState?.ownAuthors ?? []}
+          canWrite={Boolean(effectiveViewerState)}
+          focusedParagraphIndex={focusedBubbleParagraph}
+          onClearFocusedParagraph={() => setFocusedBubbleParagraph(null)}
+          pendingAnchor={pendingWorkAnchor}
+          onClearPendingAnchor={() => setPendingWorkAnchor(null)}
+          initialComposeMode={workComposeMode}
+          onMutated={refreshWorkViewerState}
+        />
+      ) : null}
+
+      {/* One-Click Public Revealed Original Highlight -> Salon NOTES Dialog (`08 §3.2`, `D75`) */}
+      <PaperDialog
+        open={pendingNotesAnchor !== null}
+        onClose={() => setPendingNotesAnchor(null)}
+        title={P6_UI_COPY.salon.quoteToNotesDialogTitle}
+      >
+        {pendingNotesAnchor ? (
+          <div data-zone="salon" className="flex flex-col gap-4">
+            <blockquote className="m-0 border-l-2 border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-3.5 py-2.5 font-[family-name:var(--font-marginalia)] text-[0.92rem] leading-[1.8] text-[var(--ink-secondary)]">
+              <p className="m-0">「{pendingNotesAnchor.quoteExact}」</p>
+              <footer className="mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                《{view.work.title}》{view.currentChapter ? ` · ${view.currentChapter.title}` : ""}
+              </footer>
+            </blockquote>
+
+            {noteQuoteSuccess ? (
+              <div className="flex flex-col gap-3">
+                <StatusNotice variant="success">
+                  {P6_UI_COPY.salon.quoteToNotesSuccess}
+                </StatusNotice>
+                <div className="flex items-center justify-end gap-3">
+                  <PaperButton variant="secondary" onClick={() => setPendingNotesAnchor(null)}>
+                    {P6_UI_COPY.salon.cancelAction}
+                  </PaperButton>
+                  <Link
+                    href="/salon/notes"
+                    className="inline-flex min-h-[38px] items-center border border-[var(--zone-salon-accent)] px-3.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--zone-salon-ink)] no-underline hover:bg-[var(--bg-whisper)] [@media(pointer:coarse)]:min-h-[44px]"
+                  >
+                    {P6_UI_COPY.salon.quoteToNotesOpenLink}
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                    {P6_UI_COPY.salon.quoteToNotesCommentLabel}
+                  </span>
+                  <textarea
+                    value={notesComment}
+                    onChange={(e) => setNotesComment(e.target.value)}
+                    rows={3}
+                    maxLength={4000}
+                    placeholder={P6_UI_COPY.salon.quoteToNotesCommentPlaceholder}
+                    className="w-full resize-y border border-[var(--border-control)] bg-[var(--bg-page)] px-3 py-2 font-[family-name:var(--font-marginalia)] text-[0.94rem] leading-[1.8] text-[var(--ink-primary)] focus:border-[var(--zone-salon-accent)] focus:outline-none"
+                  />
+                </label>
+
+                {effectiveViewerState && effectiveViewerState.ownAuthors.length > 0 ? (
+                  <label className="flex flex-col gap-1">
+                    <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                      {P6_UI_COPY.salon.authorIdentityLabel}
+                    </span>
+                    <select
+                      value={notesAuthorSlug}
+                      onChange={(e) => setNotesAuthorSlug(e.target.value)}
+                      className="h-[36px] border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] [@media(pointer:coarse)]:h-[44px]"
+                    >
+                      <option value="">{P6_UI_COPY.salon.authorIdentityAccount}</option>
+                      {effectiveViewerState.ownAuthors.map((au) => (
+                        <option key={au.slug} value={au.slug}>
+                          {au.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+
+                {noteQuoteError ? (
+                  <StatusNotice variant="error">{noteQuoteError}</StatusNotice>
+                ) : null}
+
+                <div className="flex items-center justify-end gap-2.5">
+                  <PaperButton variant="secondary" onClick={() => setPendingNotesAnchor(null)}>
+                    {P6_UI_COPY.salon.cancelAction}
+                  </PaperButton>
+                  <button
+                    type="button"
+                    disabled={submittingNoteQuote}
+                    onClick={() => void handleSubmitQuoteToNotes()}
+                    className="inline-flex min-h-[38px] cursor-pointer items-center border border-[var(--zone-salon-accent)] bg-transparent px-4 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--zone-salon-ink)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:opacity-60 [@media(pointer:coarse)]:min-h-[44px]"
+                  >
+                    {submittingNoteQuote
+                      ? P6_UI_COPY.salon.submittingAction
+                      : P6_UI_COPY.salon.quoteToNotesSubmitAction}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+      </PaperDialog>
 
       {/* Chapter TOC Overlay Drawer */}
       <PaperDrawer

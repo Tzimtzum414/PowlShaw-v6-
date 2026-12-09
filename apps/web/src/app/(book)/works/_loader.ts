@@ -34,26 +34,81 @@ async function loadCachedPublicWorkView(
  * - Signed-in sessions resolve via DB-verified `getSessionActor` so `members_only` works,
  *   member-visible salon echoes, and opted-in author `rawCustomCssSource` render accurately.
  */
-export async function resolveWorkReadingPageView(
+export interface WorkReadingPageBundle {
+  readonly view: WorkReadingViewDto;
+  /**
+   * True strictly for publicly visible, fully revealed original works (and published chapters).
+   * Strictly false for `members_only`, blind/unrevealed works, or co-reading books (`08 §3.2`, `D75`).
+   */
+  readonly canQuoteToPublicNotes: boolean;
+}
+
+async function isWorkPublicAndRevealed(slug: string, chapterSlug?: string): Promise<boolean> {
+  const handle = await getDatabase();
+  const workRes = await handle.client.execute({
+    sql: `SELECT w.id, w.visibility,
+                 CASE WHEN EXISTS (
+                   SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.is_revealed <> 1
+                 ) THEN 0 ELSE 1 END AS all_revealed
+            FROM works w
+           WHERE w.slug = ?
+           LIMIT 1`,
+    args: [slug],
+  });
+  const row = workRes.rows[0];
+  if (!row) return false;
+  if (String(row["visibility"] ?? "") !== "published") return false;
+  if (Number(row["all_revealed"] ?? 0) !== 1) return false;
+  if (!chapterSlug) return true;
+
+  const chRes = await handle.client.execute({
+    sql: `SELECT visibility FROM work_chapters WHERE work_id = ? AND slug = ? LIMIT 1`,
+    args: [String(row["id"] ?? ""), chapterSlug],
+  });
+  const chRow = chRes.rows[0];
+  return Boolean(chRow && String(chRow["visibility"] ?? "") === "published");
+}
+
+export async function resolveWorkReadingPageBundle(
   slug: string,
   chapterSlug?: string,
-): Promise<WorkReadingViewDto | null> {
+): Promise<WorkReadingPageBundle | null> {
   await connection();
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value ?? null;
   if (!token) {
-    return loadCachedPublicWorkView(slug, chapterSlug);
+    const view = await loadCachedPublicWorkView(slug, chapterSlug);
+    if (!view) return null;
+    return { view, canQuoteToPublicNotes: view.bylines.kind === "signed" };
   }
   const handle = await getDatabase();
   const actor = await getSessionActor(handle.client, token);
   if (!actor) {
-    return loadCachedPublicWorkView(slug, chapterSlug);
+    const view = await loadCachedPublicWorkView(slug, chapterSlug);
+    if (!view) return null;
+    return { view, canQuoteToPublicNotes: view.bylines.kind === "signed" };
   }
-  return loadWorkReadingView(handle.client, {
-    slug,
-    viewer: { id: actor.id, status: actor.status },
-    ...(chapterSlug ? { chapterSlug } : {}),
-  });
+  const [view, publicAndRevealed] = await Promise.all([
+    loadWorkReadingView(handle.client, {
+      slug,
+      viewer: { id: actor.id, status: actor.status },
+      ...(chapterSlug ? { chapterSlug } : {}),
+    }),
+    isWorkPublicAndRevealed(slug, chapterSlug),
+  ]);
+  if (!view) return null;
+  return {
+    view,
+    canQuoteToPublicNotes: publicAndRevealed && view.bylines.kind === "signed",
+  };
+}
+
+export async function resolveWorkReadingPageView(
+  slug: string,
+  chapterSlug?: string,
+): Promise<WorkReadingViewDto | null> {
+  const bundle = await resolveWorkReadingPageBundle(slug, chapterSlug);
+  return bundle?.view ?? null;
 }
 
 export async function resolveCachedPublicWorkMetadata(slug: string): Promise<{
