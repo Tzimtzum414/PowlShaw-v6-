@@ -1011,6 +1011,7 @@ e2e("production CSP on the real next start runtime", () => {
     frozenHashes = buildFrozenHashes();
     dataDir = await mkdtemp(join(tmpdir(), "powlshaw-csp-e2e-"));
     databasePath = join(dataDir, "local.db");
+    const databaseUrl = `file:${databasePath.replaceAll("\\", "/")}`;
     // `/home` and `/wander` now render per request, so the runtime needs the P1
     // schema (and ideally the seeded rows). Copy the local database when present;
     // otherwise create the schema with the same gate CI runs before `pnpm build`.
@@ -1023,12 +1024,7 @@ e2e("production CSP on the real next start runtime", () => {
     } else {
       const prepared = spawnSync(
         process.execPath,
-        [
-          "scripts/db-fk-check.mjs",
-          "--url",
-          "file:" + databasePath.split(String.fromCharCode(92)).join("/"),
-          "--keep",
-        ],
+        ["scripts/db-fk-check.mjs", "--url", databaseUrl, "--keep"],
         { cwd: process.cwd(), encoding: "utf8" },
       );
       if (prepared.status !== 0) {
@@ -1050,6 +1046,10 @@ e2e("production CSP on the real next start runtime", () => {
           NODE_ENV: "production",
           NEXT_TELEMETRY_DISABLED: "1",
           POWLSHAW_LOCAL_DATA_DIR: dataDir,
+          // Both the renderer and the mutations must use the same disposable DB,
+          // even when the caller has configured a different local or cloud URL.
+          TURSO_DATABASE_URL: databaseUrl,
+          TURSO_AUTH_TOKEN: "",
           INTERNAL_REWRITE_SECRET: E2E_SECRET,
           REVALIDATE_SECRET: E2E_SECRET,
         },

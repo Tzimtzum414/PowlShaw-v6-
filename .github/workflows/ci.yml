@@ -31,6 +31,10 @@ jobs:
       - name: Prepare local database for prerendering
         run: node scripts/db-fk-check.mjs --url "file:${{ github.workspace }}/.local-data/local.db" --keep
       - run: pnpm build
+        env:
+          # Next uses this to size its prerender worker pool. Keep CI bounded
+          # instead of letting native DB workers scale with advertised CPUs.
+          CIRCLE_NODE_TOTAL: "2"
       # AGENTS.md 3.1 wire contract: an unauthorised page is rewritten at the
       # first byte to /_forbidden and must answer a real 403. The suite is
       # opt-in behind R3B_HTTP_E2E=1 and exercises the production build, so it
@@ -41,12 +45,25 @@ jobs:
         run: pnpm exec vitest run tests/r3b-http-forbidden.test.ts
       - name: Production CSP on the final build output
         run: CSP_BUILD_CHECK=1 CSP_E2E=1 pnpm exec vitest run tests/flash-csp-nonce.test.ts
-      - name: Backup script smoke test
+      - name: Verify encrypted backup and restore
+        shell: bash
         run: |
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/powlshaw-backup.XXXXXXXX")"
+          identity="$smoke_dir/identity.txt"
+          trap 'rm -f -- "$identity"' EXIT
+          recipient="$(node --import ./scripts/ts-run.mjs --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            import { generateAgeIdentity } from "./apps/web/src/server/backup/crypto.ts";
+            const { identity, recipient } = generateAgeIdentity();
+            writeFileSync(process.argv[1], identity, { mode: 0o600, flag: "wx" });
+            process.stdout.write(recipient);
+          ' "$identity")"
           node --import ./scripts/ts-run.mjs apps/web/scripts/backup-disaster.ts \
-            --bundle-dir .local-backups/ci \
-            --media-dir .local-storage/ci-media \
-            --date 20260101
+            --database-url "file:$GITHUB_WORKSPACE/.local-data/local.db" \
+            --bundle-dir "$smoke_dir/bundle" \
+            --media-source local --media-dir "$smoke_dir/media" \
+            --recipient "$recipient" --date 20260101 \
+            --artifact "$smoke_dir/disaster.tar.zst.age" --cas-dir "$smoke_dir/cas"
           node --import ./scripts/ts-run.mjs apps/web/scripts/restore-verify.ts \
-            --bundle-dir .local-backups/ci \
-            --work-dir .local-backups/ci-restore
+            --artifact "$smoke_dir/disaster.tar.zst.age" --cas-dir "$smoke_dir/cas" \
+            --work-dir "$smoke_dir/restore" --identity-file "$identity"
