@@ -306,7 +306,9 @@ export async function applyPhase0Csp(dist, vercelAdapter = false) {
   const extraAppShells = discoveredAppHtmls
     .filter((file) => !requiredAppShells.includes(file))
     .sort();
-  const shellFiles = [...requiredAppShells, ...extraAppShells, ...optionalPageShells];
+  const shellFiles = vercelAdapter
+    ? [...requiredAppShells, ...extraAppShells]
+    : [...requiredAppShells, ...extraAppShells, ...optionalPageShells];
 
   const [nextJson, outputJson, ...htmlFiles] = await Promise.all([
     readFile(nextPath, "utf8"),
