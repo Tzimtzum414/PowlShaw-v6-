@@ -1315,6 +1315,72 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     }
   }
 
+  // 同一届次内的跨活动重复归档：历届「冬活/夏活原稿」与「预赛/第 N 轮」常是同一份稿件
+  // 被复制到两个目录，正文 hash 完全一致。此时保留一个 work，把其余作品的投稿改挂到它名下
+  // （event_submissions 允许一稿多活动），跨届（edition 不同）与同名不同正文都不受影响。
+  // 若被合并作品与保留作品在同一活动下已各有投稿，保守跳过，避免丢失评议绑定。
+  const editionContentGroups = new Map<string, BundleWork[]>();
+  for (const work of works) {
+    if (work.eventId === null) continue;
+    const edition = eventById.get(work.eventId)?.editionNumber ?? null;
+    if (edition === null) continue;
+    const contentHash = workVersionMetadata.get(work.legacySourceId)?.contentHash ?? "";
+    if (contentHash.length === 0) continue;
+    const key = `${edition}\u0000${contentHash}`;
+    const bucket = editionContentGroups.get(key) ?? [];
+    bucket.push(work);
+    editionContentGroups.set(key, bucket);
+  }
+  for (const group of editionContentGroups.values()) {
+    if (group.length < 2) continue;
+    const ranked = [...group].sort((left, right) =>
+      compareWorkVersions(left, right, workVersionMetadata),
+    );
+    const canonical = ranked[0];
+    if (canonical === undefined) continue;
+    const mergedMediaSourceIds = new Set(canonical.mediaSourceIds);
+    const removed = new Set<string>();
+    for (const rejected of ranked.slice(1)) {
+      const rejectedSubmissions = submissions.filter((item) => item.workId === rejected.id);
+      const hasEventConflict = rejectedSubmissions.some((item) =>
+        submissions.some(
+          (other) => other.workId === canonical.id && other.eventId === item.eventId,
+        ),
+      );
+      if (hasEventConflict) continue;
+      removed.add(rejected.id);
+      for (const sourceId of rejected.mediaSourceIds) mergedMediaSourceIds.add(sourceId);
+      for (const submission of rejectedSubmissions) {
+        submissionByEventWork.delete(`${submission.eventId}\u0000${rejected.id}`);
+        const index = submissions.indexOf(submission);
+        if (index < 0) continue;
+        submissions[index] = { ...submission, workId: canonical.id };
+        submissionByEventWork.set(
+          `${submission.eventId}\u0000${canonical.id}`,
+          submissions[index]!,
+        );
+      }
+      versionSelections.push({
+        sourceId: rejected.legacySourceId,
+        canonicalSourceId: canonical.legacySourceId,
+        eventId: rejected.eventId,
+        normalizedTitle: normalizeTitle(originalTitleByWorkId.get(rejected.id) ?? rejected.title),
+        contentHash: workVersionMetadata.get(rejected.legacySourceId)?.contentHash ?? "",
+        reason: "duplicate_content_hash",
+      });
+      if (inventorySourceIds.has(rejected.legacySourceId)) {
+        markSkipped(rejected.legacySourceId, "duplicate_work");
+      }
+    }
+    if (removed.size === 0) continue;
+    const canonicalIndex = works.findIndex((work) => work.id === canonical.id);
+    const current = canonicalIndex >= 0 ? works[canonicalIndex] : undefined;
+    if (current !== undefined) {
+      works[canonicalIndex] = { ...current, mediaSourceIds: [...mergedMediaSourceIds] };
+    }
+    removeWorks(removed);
+  }
+
   const contentGroups = new Map<string, BundleWork[]>();
   for (const work of works) {
     if (work.eventId === null) continue;
