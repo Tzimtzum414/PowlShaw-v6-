@@ -23,7 +23,11 @@ import type {
   VerifyMigrationResult,
 } from "../../../tools/legacy-migration/src/types.ts";
 import { countWords } from "../../../tools/legacy-migration/src/text.ts";
-import { normalizeTitle } from "../../../tools/legacy-migration/src/catalog.ts";
+import {
+  normalizeTitle,
+  resolveLongReviewRoundCode,
+  resolveLongReviewRoundCodes,
+} from "../../../tools/legacy-migration/src/catalog.ts";
 import {
   auditPii,
   htmlToPlainText,
@@ -338,6 +342,80 @@ async function checkTenthEditionTrack(
     name: "tenth_edition_literary_track",
     ok: count >= 1,
     detail: count >= 1 ? "10th edition exposes literary track" : "missing literary track",
+  };
+}
+
+async function checkEventRoundMapping(
+  client: LibsqlClient,
+  manifest: BundleManifest,
+): Promise<Check> {
+  const eventById = new Map(manifest.events.map((event) => [event.id, event]));
+  const workTitleById = new Map(manifest.works.map((work) => [work.id, work.title]));
+  const rows = await client.execute("SELECT id, round_code, parent_event_id FROM events");
+  const dbEventById = new Map(rows.rows.map((row) => [String(row.id), row]));
+  const violations: string[] = [];
+  for (const event of manifest.events) {
+    const expectedRound = (event.roundCode ?? "main") || "main";
+    const expectedParent = event.parentEventId ?? null;
+    const row = dbEventById.get(event.id);
+    if (row === undefined) {
+      violations.push(`${event.id}:event_missing`);
+      continue;
+    }
+    if (String(row.round_code ?? "") !== expectedRound) {
+      violations.push(`${event.id}:round_code_mismatch`);
+    }
+    if ((row.parent_event_id === null ? null : String(row.parent_event_id)) !== expectedParent) {
+      violations.push(`${event.id}:parent_event_mismatch`);
+    }
+    if (expectedRound.length > 32) violations.push(`${event.id}:round_code_too_long`);
+    if (expectedParent !== null) {
+      const parent = eventById.get(expectedParent);
+      if (
+        parent === undefined ||
+        parent.editionNumber !== event.editionNumber ||
+        (parent.parentEventId ?? null) !== null
+      ) {
+        violations.push(`${event.id}:invalid_round_parent`);
+      }
+    }
+  }
+  for (const review of manifest.reviews ?? []) {
+    if (review.bodyMarkdown.length <= 10_000) continue;
+    const submission = manifest.submissions.find((row) => row.id === review.submissionId);
+    const workTitle = workTitleById.get(submission?.workId ?? "") ?? "";
+    const sourceRound = resolveLongReviewRoundCode(review.legacySourceId);
+    const titleRound = workTitle.length > 0 ? resolveLongReviewRoundCode(workTitle) : null;
+    const bodyRounds = resolveLongReviewRoundCodes(review.bodyMarkdown);
+    const ambiguousBody = sourceRound === null && workTitle.length === 0 && bodyRounds.length > 1;
+    const expectedRound =
+      sourceRound ??
+      (workTitle.length > 0 ? titleRound : bodyRounds.length === 1 ? bodyRounds[0] : null);
+    const event = eventById.get(review.eventId);
+    if (expectedRound === null) {
+      if (ambiguousBody) {
+        if ((event?.roundCode ?? "main") !== "main") {
+          violations.push(`${review.id}:ambiguous_long_review_round_not_main`);
+        }
+        continue;
+      }
+      violations.push(`${review.id}:long_review_round_unresolved`);
+      continue;
+    }
+    if (event === undefined || (event.roundCode ?? "main") !== expectedRound) {
+      violations.push(`${review.id}:long_review_round_mismatch`);
+    }
+    if (event === undefined || (event.parentEventId ?? null) === null) {
+      violations.push(`${review.id}:long_review_round_parent_missing`);
+    }
+  }
+  return {
+    name: "event_round_mapping",
+    ok: violations.length === 0,
+    detail:
+      violations.length === 0
+        ? `${manifest.events.length} events have stable round/parent mapping; long reviews resolve to round children`
+        : violations.join(", "),
   };
 }
 
@@ -1506,6 +1584,7 @@ export async function runVerifyMigration(deps: VerifyDeps): Promise<VerifyMigrat
   checks.push(await checkWorkContentQuality(deps.client, manifest));
   checks.push(await checkAuthorshipInvariants(deps.client, manifest));
   checks.push(await checkTenthEditionTrack(deps.client, manifest));
+  checks.push(await checkEventRoundMapping(deps.client, manifest));
   checks.push(await checkWordFrequencySkipped(deps.client, manifest));
   checks.push(await checkReviewInvariants(deps.client, manifest));
   checks.push(await checkReviewSubmissionMapping(deps.client, manifest));

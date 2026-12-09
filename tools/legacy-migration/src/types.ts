@@ -53,7 +53,8 @@ export interface BundleEvent {
   readonly title: string;
   readonly category: "powlshaw_main" | "special_event";
   readonly editionNumber: number | null;
-  readonly roundCode: string | null;
+  readonly roundCode: string;
+  readonly parentEventId: string | null;
   readonly status: "archived";
   readonly sortOrder: number;
   readonly manifestoMarkdown: string;

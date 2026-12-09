@@ -190,21 +190,26 @@ async function importEvents(
   manifest: BundleManifest,
   counters: Record<string, InsertCounter>,
 ): Promise<void> {
-  for (const event of manifest.events) {
+  const orderedEvents = [
+    ...manifest.events.filter((event) => (event.parentEventId ?? null) === null),
+    ...manifest.events.filter((event) => (event.parentEventId ?? null) !== null),
+  ];
+  for (const event of orderedEvents) {
     await insertOrSkip(
       deps.client,
       (counters["events"] ??= emptyCounter()),
       `INSERT OR IGNORE INTO events
-         (id, slug, title, category, edition_number, round_code, status, sort_order,
-          manifesto_markdown, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'archived', ?, ?, ?)`,
+         (id, slug, title, category, edition_number, round_code, parent_event_id,
+          status, sort_order, manifesto_markdown, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'archived', ?, ?, ?)`,
       [
         event.id,
         event.slug,
         event.title,
         event.category,
         event.editionNumber,
-        event.roundCode,
+        event.roundCode ?? "main",
+        event.parentEventId ?? null,
         event.sortOrder,
         event.manifestoMarkdown,
         deps.nowIso,

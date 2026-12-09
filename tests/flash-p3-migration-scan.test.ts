@@ -153,10 +153,12 @@ describe("catalog synthesis", () => {
 
   it("builds ten archived events with deterministic tracks and the 10th literary track", () => {
     const catalog = buildCatalog(inventory);
-    expect(catalog.events).toHaveLength(10);
+    expect(catalog.events).toHaveLength(11);
     expect(catalog.events[0]?.slug).toBe("legacy-1");
     expect(catalog.events[0]?.title).toBe("第1届破晓");
     expect(catalog.events[0]?.status).toBe("archived");
+    expect(catalog.events[0]?.roundCode).toBe("main");
+    expect(catalog.events[0]?.parentEventId).toBeNull();
     expect(catalog.events[9]?.tracks.map((track) => track.trackVariant)).toEqual(
       expect.arrayContaining(["literary", "out_of_comp"]),
     );
@@ -164,6 +166,9 @@ describe("catalog synthesis", () => {
     expect(literary?.slug).toBe("legacy-10-literary");
     expect(catalog.trackById.get(literary?.slug ?? "")?.name).toContain("文学");
     expect(catalog.events[0]?.id).toBe(deterministicId("event", "legacy-1"));
+    const tenthRound = catalog.events.find((event) => event.roundCode === "正赛");
+    expect(tenthRound?.parentEventId).toBe(catalog.eventByEdition.get(10)?.id);
+    expect(tenthRound?.tracks.every((track) => track.id !== literary?.id)).toBe(true);
   });
 
   it("extracts titles and authors from legacy filenames", () => {

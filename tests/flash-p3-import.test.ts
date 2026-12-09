@@ -61,6 +61,7 @@ function buildManifest(): BundleManifest {
         category: "powlshaw_main",
         editionNumber: 10,
         roundCode: "第一轮",
+        parentEventId: null,
         status: "archived",
         sortOrder: 10,
         manifestoMarkdown: "",

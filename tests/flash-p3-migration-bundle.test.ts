@@ -157,7 +157,16 @@ describe("bundle assembly", () => {
     const manifest = result.manifest;
 
     expect(manifest.version).toBe(1);
-    expect(manifest.events).toHaveLength(10);
+    // 10 个届次父事件 + 1 个按轮次目录派生的子事件（t24 赛事层级）。
+    expect(manifest.events).toHaveLength(11);
+    const roundChildren = manifest.events.filter((event) => event.parentEventId !== null);
+    expect(roundChildren).toHaveLength(1);
+    expect(roundChildren[0]?.roundCode).not.toBe("main");
+    expect(
+      manifest.events
+        .filter((event) => event.parentEventId === null)
+        .every((event) => event.roundCode === "main"),
+    ).toBe(true);
     expect(manifest.inventory).toHaveLength(4);
     expect(manifest.pii.highRiskFindings).toBe(0);
     expect(manifest.works).toHaveLength(3);

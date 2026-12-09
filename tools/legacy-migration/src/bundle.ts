@@ -14,12 +14,14 @@ import {
   buildCatalog,
   buildOfficialAuthor,
   buildOwnerAuthor,
+  buildRoundChildEvent,
   editionPublishedYearMonth,
   editionSubmittedAt,
   extractWorkTitle,
   guessAuthorName,
   normalizeTitle,
   resolveEventForSource,
+  resolveLongReviewRoundCode,
   resolveTrackForSource,
   titleSimilarity,
 } from "./catalog.js";
@@ -467,6 +469,9 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const overrides = await loadLegacyOverrides(options.overridesPath ?? DEFAULT_OVERRIDES_PATH);
   const catalog = buildCatalog(inventory);
   const events: BundleEvent[] = [...catalog.events];
+  const eventById = new Map(catalog.events.map((event) => [event.id, event]));
+  const trackById = new Map(catalog.trackById);
+  const roundChildByKey = new Map<string, BundleEvent>();
   const authors: BundleAuthor[] = [];
   const authorIds = new Set<string>();
   const officialAuthors = new Map<number, BundleAuthor>();
@@ -486,6 +491,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   const works: BundleWork[] = [];
   const workAuthors: BundleWorkAuthor[] = [];
   const submissions: BundleSubmission[] = [];
+  const submissionByEventWork = new Map<string, BundleSubmission>();
   const media: BundleMedia[] = [];
   const comments: BundleComment[] = [];
   const salonPosts: BundleSalonPost[] = [];
@@ -620,6 +626,10 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       advancementStatus: "none",
       sortOrder: submissions.length,
     });
+    const submission = submissions[submissions.length - 1];
+    if (submission !== undefined) {
+      submissionByEventWork.set(`${event.id}\u0000${work.id}`, submission);
+    }
   };
 
   const addWork = (input: {
@@ -1519,6 +1529,16 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     reviewTitleKeys(work.title).concat(
       reviewTitleKeys(originalTitleByWorkId.get(work.id) ?? work.title),
     );
+  /** 届次事件族：同一 root（父事件）下的父事件与全部轮次子事件共享作品标题空间。 */
+  const eventFamily = (eventId: string): string[] => {
+    const event = eventById.get(eventId);
+    const root = event?.parentEventId ?? eventId;
+    const ids = [root];
+    for (const [id, candidate] of eventById) {
+      if (candidate.parentEventId === root) ids.push(id);
+    }
+    return ids;
+  };
   const findWorkByTitle = (
     title: string,
     eventId: string,
@@ -1526,7 +1546,10 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
   ): BundleWork | null => {
     const keys = reviewTitleKeys(title);
     if (keys.length === 0) return null;
-    const exact = uniqueWorks(keys.map((key) => worksByEventTitle.get(`${eventId}:${key}`) ?? []));
+    const family = eventFamily(eventId);
+    const exact = uniqueWorks(
+      keys.flatMap((key) => family.map((id) => worksByEventTitle.get(`${id}:${key}`) ?? [])),
+    );
     if (exact.length === 1) return exact[0] ?? null;
     if (exact.length > 1) {
       if (trackHint === undefined || trackHint === null) return null;
@@ -1544,7 +1567,7 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       return byHint.length === 1 ? (byHint[0] ?? null) : null;
     }
     if (keys.some((key) => key.length < 4)) return null;
-    let candidates = works.filter((work) => work.eventId === eventId);
+    let candidates = works.filter((work) => work.eventId !== null && family.includes(work.eventId));
     if (trackHint !== undefined && trackHint !== null) {
       const event = catalog.eventById.get(eventId);
       const hinted = candidates.filter((work) => {
@@ -1585,15 +1608,16 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     eventId: string,
   ): { exactEvent: BundleWork[]; exactGlobal: BundleWork[]; substring: BundleWork[] } => {
     const keys = reviewTitleKeys(title);
+    const family = eventFamily(eventId);
     const exactEvent = uniqueWorks(
-      keys.map((key) => worksByEventTitle.get(`${eventId}:${key}`) ?? []),
+      keys.flatMap((key) => family.map((id) => worksByEventTitle.get(`${id}:${key}`) ?? [])),
     );
     const exactGlobal = uniqueWorks(keys.map((key) => worksByTitle.get(key) ?? []));
     const substring = uniqueWorks(
       keys.length === 0
         ? []
         : works
-            .filter((work) => work.eventId === eventId)
+            .filter((work) => work.eventId !== null && family.includes(work.eventId))
             .filter((work) =>
               workTitleKeys(work).some((candidate) =>
                 keys.some(
@@ -1607,9 +1631,6 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     );
     return { exactEvent, exactGlobal, substring };
   };
-  const submissionByWorkId = new Map(
-    submissions.map((submission) => [submission.workId, submission]),
-  );
   const judgeFor = (
     event: BundleEvent,
     label: string,
@@ -1647,6 +1668,44 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     eventJudges.push(judge);
     eventJudgeByKey.set(mapKey, judge);
     return judge;
+  };
+  const ensureRoundChild = (baseEvent: BundleEvent, roundCode: string): BundleEvent => {
+    const key = `${baseEvent.id}\u0000${roundCode}`;
+    const existing = roundChildByKey.get(key);
+    if (existing !== undefined) return existing;
+    const roundOrder: Readonly<Record<string, number>> = { hard_sf: 1, soft_sf: 2, fantasy: 3 };
+    const child = buildRoundChildEvent(
+      baseEvent,
+      roundCode,
+      baseEvent.sortOrder + 1000 + (roundOrder[roundCode] ?? 99),
+    );
+    events.push(child);
+    eventById.set(child.id, child);
+    roundChildByKey.set(key, child);
+    for (const track of child.tracks) trackById.set(track.slug, track);
+    return child;
+  };
+  const ensureRoundSubmission = (
+    event: BundleEvent,
+    track: BundleEventTrack,
+    work: BundleWork,
+    edition: number,
+  ): BundleSubmission => {
+    const key = `${event.id}\u0000${work.id}`;
+    const existing = submissionByEventWork.get(key);
+    if (existing !== undefined) return existing;
+    const submission: BundleSubmission = {
+      id: deterministicId("submission", key),
+      eventId: event.id,
+      trackId: track.slug,
+      workId: work.id,
+      initialSubmittedAt: editionSubmittedAt(edition),
+      advancementStatus: "none",
+      sortOrder: submissions.length,
+    };
+    submissions.push(submission);
+    submissionByEventWork.set(key, submission);
+    return submission;
   };
   for (const raw of rawReviewSheets) {
     if (raw.edition === null) continue;
@@ -1690,10 +1749,13 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
           detail: `event_exact=${audit.exactEvent.length};global_exact=${audit.exactGlobal.length};event_substring=${audit.substring.length};keys=${reviewTitleKeys(entry.workTitle).join("|")}`,
         });
       }
+      const sourceRoundEvent = localEvent.parentEventId !== null ? localEvent : null;
       const event =
+        sourceRoundEvent ??
         (work?.eventId !== null && work?.eventId !== undefined
           ? catalog.eventById.get(work.eventId)
-          : null) ?? localEvent;
+          : null) ??
+        localEvent;
       const workTrack =
         work?.trackId !== null && work?.trackId !== undefined
           ? (catalog.trackById.get(work.trackId) ?? null)
@@ -1710,33 +1772,58 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
       }
       const split = splitReviewPostscripts(entry.text);
       const reviewerLabel = entry.reviewerLabel.trim();
+      const titleRoundCode =
+        resolveLongReviewRoundCode(entry.workTitle) ??
+        resolveLongReviewRoundCode(work?.title ?? "");
+      const thematicRoundCode =
+        sourceRoundEvent === null &&
+        event.category === "powlshaw_main" &&
+        event.parentEventId === null &&
+        split.body.length > 10_000
+          ? work === null
+            ? resolveLongReviewRoundCode(split.body)
+            : titleRoundCode
+          : null;
+      const reviewEvent =
+        sourceRoundEvent ??
+        (thematicRoundCode === null ? event : ensureRoundChild(event, thematicRoundCode));
+      const isRoundReview = reviewEvent.parentEventId !== null;
+      const reviewTrack = !isRoundReview
+        ? track
+        : (reviewEvent.tracks.find((candidate) => candidate.slug === track.slug) ??
+          reviewEvent.tracks[0] ??
+          track);
       const freeSignature = /^(?:原作者|作者|原作)评议$/u.test(reviewerLabel);
       const noiseLabel = isNonJudgeNoiseLabel(reviewerLabel);
       const bindJudge =
         !freeSignature &&
         !noiseLabel &&
-        ((event.editionNumber ?? 0) <= 3 || isGenericJudgeLabel(reviewerLabel));
+        ((reviewEvent.editionNumber ?? 0) <= 3 || isGenericJudgeLabel(reviewerLabel));
       const judge = bindJudge
-        ? judgeFor(event, reviewerLabel, true, raw.sourceId, entry.sheetName, entry.cellKey)
+        ? judgeFor(reviewEvent, reviewerLabel, true, raw.sourceId, entry.sheetName, entry.cellKey)
         : null;
       const reviewId = deterministicId(
         "review",
         `${raw.sourceId}:${entry.sheetName}:${entry.cellKey}`,
       );
       const legacySourceId = `${raw.sourceId}::${entry.sheetName}::${entry.cellKey}`;
-      const submissionId = work ? (submissionByWorkId.get(work.id)?.id ?? null) : null;
+      const submissionId = work
+        ? isRoundReview
+          ? ensureRoundSubmission(reviewEvent, reviewTrack, work, reviewEvent.editionNumber ?? 0).id
+          : (submissionByEventWork.get(`${event.id}\u0000${work.id}`)?.id ?? null)
+        : null;
       const judgeKey = judge?.id ?? `free:${entry.reviewerLabel.trim()}`;
       const importDedupHash = sha256Hex(
         submissionId !== null
-          ? `${event.id}\u0000${track.slug}\u0000${work?.id ?? ""}\u0000${judgeKey}\u0000${judge === null ? split.body : ""}`
-          : `${event.id}\u0000${track.slug}\u0000${judgeKey}\u0000${split.body}`,
+          ? `${reviewEvent.id}\u0000${reviewTrack.slug}\u0000${work?.id ?? ""}\u0000${judgeKey}\u0000${judge === null ? split.body : ""}`
+          : `${reviewEvent.id}\u0000${reviewTrack.slug}\u0000${judgeKey}\u0000${split.body}`,
       );
-      const publishedDateLabel = `${2016 + (event.editionNumber ?? 0)}-01-01`;
+      const publishedDateLabel = `${2016 + (reviewEvent.editionNumber ?? 0)}-01-01`;
       reviewRows.push({
         id: reviewId,
         legacySourceId,
-        eventId: event.id,
-        trackId: track.slug,
+        eventId: reviewEvent.id,
+        trackId: reviewTrack.slug,
         submissionId,
         judgeId: judge?.id ?? null,
         judgeDisplayName:
@@ -1802,14 +1889,23 @@ export async function buildBundle(options: BuildBundleOptions): Promise<BundleBu
     reviewsBySubmission.set(review.submissionId, bucket);
   }
   for (const pending of pendingAuthorReplies) {
-    const submissionId = submissionByWorkId.get(pending.work.id)?.id ?? null;
-    const candidates = submissionId === null ? [] : (reviewsBySubmission.get(submissionId) ?? []);
+    const rootEventId = pending.event.parentEventId ?? pending.event.id;
+    const candidateSubmissions = submissions.filter((submission) => {
+      if (submission.workId !== pending.work.id) return false;
+      const submissionEvent = eventById.get(submission.eventId);
+      return (submissionEvent?.parentEventId ?? submission.eventId) === rootEventId;
+    });
+    const candidates = candidateSubmissions.flatMap(
+      (submission) => reviewsBySubmission.get(submission.id) ?? [],
+    );
     const target = [...candidates].sort(
       (left, right) =>
         right.bodyMarkdown.length - left.bodyMarkdown.length ||
         left.legacySourceId.localeCompare(right.legacySourceId, "en"),
     )[0];
     const publishedDateLabel = `${2016 + (pending.event.editionNumber ?? 0)}-01-01`;
+    const submissionId =
+      submissionByEventWork.get(`${pending.event.id}\u0000${pending.work.id}`)?.id ?? null;
     if (target === undefined) {
       const reviewId = deterministicId(
         "review",
