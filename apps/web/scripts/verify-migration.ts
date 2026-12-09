@@ -710,16 +710,25 @@ async function checkLiteraryClock(client: LibsqlClient, manifest: BundleManifest
     if (!row.rows[0] || row.rows[0].visibility !== "published") missing.push(entry.workId);
   }
   const requiresShippedCorpus = manifest.literaryClock.length >= 100;
-  if (
-    requiresShippedCorpus &&
-    shipped.length > 0 &&
-    shipped.length !== manifest.literaryClock.length
-  ) {
+  if (requiresShippedCorpus && shipped.length !== manifest.literaryClock.length) {
     return {
       name: "literary_clock_workids_valid",
       ok: false,
       detail: `shipped=${shipped.length} manifest=${manifest.literaryClock.length}`,
     };
+  }
+  if (requiresShippedCorpus) {
+    const shippedIds = new Set(
+      shipped.map((entry) => (typeof entry.workId === "string" ? entry.workId : "")),
+    );
+    const drifted = manifest.literaryClock.filter((entry) => !shippedIds.has(entry.workId));
+    if (drifted.length > 0) {
+      return {
+        name: "literary_clock_workids_valid",
+        ok: false,
+        detail: `shipped corpus does not match bundle: ${drifted.length} workIds absent from apps/web/src/lib/server/literary-clock.json`,
+      };
+    }
   }
   for (const entry of shipped) {
     if (typeof entry.workId !== "string" || entry.workId.length !== 26) {

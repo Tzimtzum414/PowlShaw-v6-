@@ -170,9 +170,11 @@ async function assertPhaseNotFrozen(
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return;
+    // IR-04: a corrupt gate must not fail open — refuse the import instead.
+    throw new Error("migration_frozen_phases_invalid");
   }
-  if (Array.isArray(parsed) && parsed.includes(phase)) {
+  if (!Array.isArray(parsed)) throw new Error("migration_frozen_phases_invalid");
+  if (parsed.includes(phase)) {
     throw new Error(`migration_phase_frozen:${phase}`);
   }
 }
@@ -903,6 +905,7 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
   }
   const judgeRows = await deps.client.execute("SELECT id FROM event_judges");
   const judgeIds = new Set(judgeRows.rows.map((row) => String(row.id)));
+  const insertedReviewIds = new Set<string>();
 
   for (const review of manifest.reviews ?? []) {
     const resolvedTrackId =
@@ -933,7 +936,7 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
       review.publishedDateLabel !== null && /^\d{4}-\d{2}-\d{2}$/u.test(review.publishedDateLabel)
         ? `${review.publishedDateLabel}T00:00:00.000Z`
         : nowIso;
-    await insertOrSkip(
+    const insertedReview = await insertOrSkip(
       deps.client,
       (counters["reviews"] ??= emptyCounter()),
       `INSERT OR IGNORE INTO reviews
@@ -957,14 +960,24 @@ export async function runImportReviews(deps: ImportDeps): Promise<ImportPhaseRes
         createdAt,
       ],
     );
+    if (insertedReview) insertedReviewIds.add(review.id);
   }
 
   const reviewRows = await deps.client.execute("SELECT id FROM reviews");
   const reviewIds = new Set(reviewRows.rows.map((row) => String(row.id)));
-  // R7: every imported review owns a `review` search document. The producer converges
-  // both a fresh row and a row left unindexed by an older import, so a re-run (or a
-  // resumed half-finished import) is idempotent.
-  for (const reviewId of reviewIds) {
+  // R7: every imported review owns a `review` search document. Only rows that are new
+  // in this run or still missing a document are rewritten, so a re-run (IR-03) never
+  // bumps `updated_at` on unrelated, already-indexed reviews.
+  const unindexed = await deps.client.execute(
+    `SELECT r.id FROM reviews r
+      WHERE NOT EXISTS (
+        SELECT 1 FROM search_documents d WHERE d.doc_type = 'review' AND d.entity_id = r.id
+      )`,
+  );
+  const pendingSearch = new Set(unindexed.rows.map((row) => String(row.id)));
+  for (const reviewId of insertedReviewIds) pendingSearch.add(reviewId);
+  for (const reviewId of pendingSearch) {
+    if (!reviewIds.has(reviewId)) continue;
     await rebuildReviewSearchDocument(deps.client, reviewId, deps.nowIso);
   }
   for (const postscript of manifest.reviewPostscripts ?? []) {

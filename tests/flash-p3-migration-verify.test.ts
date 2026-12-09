@@ -280,6 +280,22 @@ function check(result: Awaited<ReturnType<typeof runVerifyMigration>>, name: str
 }
 
 describe("verify-migration historical gates", () => {
+  it("keeps already-indexed review documents byte-identical on a re-run", async () => {
+    const context = await setup();
+    const before = await context.client.execute(
+      "SELECT entity_id, updated_at FROM search_documents WHERE doc_type = 'review' ORDER BY entity_id",
+    );
+    expect(before.rows.length).toBeGreaterThan(0);
+
+    await runImportReviews(context.deps);
+    const after = await context.client.execute(
+      "SELECT entity_id, updated_at FROM search_documents WHERE doc_type = 'review' ORDER BY entity_id",
+    );
+    expect(after.rows.map((row) => String(row.updated_at))).toEqual(
+      before.rows.map((row) => String(row.updated_at)),
+    );
+  });
+
   it("accepts consistent submission, review identity, media, search and claimable rows", async () => {
     const context = await setup();
     const result = await verify(context);

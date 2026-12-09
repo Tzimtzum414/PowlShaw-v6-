@@ -1409,6 +1409,29 @@ describe("P3 import-bundle --phase=works", () => {
     expect(Number(works.rows[0]?.count ?? 0)).toBe(0);
   });
 
+  it("fails closed when migration.frozen_phases is corrupt JSON", async () => {
+    const manifest = buildManifest();
+    const fixture = await createFixture(manifest);
+    cleanup.push(fixture.root);
+    const { client } = await createP2Database();
+    await client.execute({
+      sql: `INSERT INTO site_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+      args: ["migration.frozen_phases", "{not-json", P2_NOW],
+    });
+
+    await expect(
+      runImportWorks({
+        client,
+        storage: fixture.storage,
+        bundleDir: fixture.bundleDir,
+        nowIso: P2_NOW,
+      }),
+    ).rejects.toThrow("migration_frozen_phases_invalid");
+
+    const works = await client.execute("SELECT COUNT(*) AS count FROM works");
+    expect(Number(works.rows[0]?.count ?? 0)).toBe(0);
+  });
+
   it("rejects bundle paths that escape the bundle directory", async () => {
     const manifest = buildManifest();
     const escaping = {
