@@ -306,7 +306,22 @@ export async function applyPhase0Csp(dist, vercelAdapter = false) {
   const extraAppShells = discoveredAppHtmls
     .filter((file) => !requiredAppShells.includes(file))
     .sort();
-  const shellFiles = [...requiredAppShells, ...extraAppShells, ...optionalPageShells];
+  const discoveredVercelStaticHtmls = vercelAdapter
+    ? [
+        ...(await listAppHtmlFiles(join(dist, "output", "static"))).map((file) =>
+          file.replace(/^server\/app\//, "output/static/"),
+        ),
+        ...(await listAppHtmlFiles(join(dist, "..", ".vercel", "output", "static"))).map((file) =>
+          file.replace(/^server\/app\//, "../.vercel/output/static/"),
+        ),
+      ].sort()
+    : [];
+  const shellFiles = [
+    ...requiredAppShells,
+    ...extraAppShells,
+    ...discoveredVercelStaticHtmls,
+    ...optionalPageShells,
+  ];
 
   const [nextJson, outputJson, ...htmlFiles] = await Promise.all([
     readFile(nextPath, "utf8"),
@@ -343,13 +358,18 @@ export async function applyPhase0Csp(dist, vercelAdapter = false) {
       // A route that Next renders per request (e.g. `/` under ruling A) emits an
       // empty or missing `server/app/index.html`: the shell carries no Flight
       // scripts and contributes no hashes, so a blank index shell is allowed.
-      // `_not-found.html` stays mandatory — blank or missing there means Next's
-      // default not-found HTML vanished, not that the route turned dynamic.
+      // `_not-found.html` stays mandatory for standard builds — on Vercel's
+      // Build Output adapter, Next may relocate/omit `server/app/_not-found.html`.
       const blankDynamicIndexShell =
         shellFiles[index] === "server/app/index.html" && (html ?? "").trim().length === 0;
+      const missingVercelAdapterNotFound =
+        vercelAdapter &&
+        shellFiles[index] === "server/app/_not-found.html" &&
+        (html ?? "").trim().length === 0;
       if (
         index < requiredAppShells.length &&
         !blankDynamicIndexShell &&
+        !missingVercelAdapterNotFound &&
         !blocks.some((block) => flight.test(block.trim()))
       ) {
         throw new Error("Missing prerendered Next Flight scripts in " + shellFiles[index]);
