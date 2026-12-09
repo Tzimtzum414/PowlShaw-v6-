@@ -203,7 +203,7 @@ UI 侧应收口为「无轮次」：删掉渲染分支与 key 里的 round 维�
 5. **导入侧漏项**：`apps/web/scripts/import-bundle.ts:213` 与 `verify-migration.ts:358/397/405` 仍有 `?? "main"` 兜底；若重跑导入，新库可能再造 `main` 哨兵，读取端不可假设 NULL。
 6. **数据源固定**：本轮一切结论只对 `optiona2-final/powlshaw-final.db` 成立；不得对 `final-v3` / `t33` 重跑验证。
 
-7. **`/events/<slug>` 软 404（并行会话 smoke 实测，A 之后不会自愈）**：`/events/legacy-1` 返回 **200 但正文是 404 壳**（`__next_error__`、4×404、未 redirect 到 `/powlshaw/1`），`/events/nonexistent` 同为 200 软 404。归因在 `apps/web/src/app/(editorial)/events/[slug]` 的路由解析（含 `notFound()` 与 redirect 分支），属 B 的范围；验收方式：`curl -s -o /dev/null -w '%{http_code}' /events/legacy-1` 得 **308**（或 200 且正文含届次标题、无 `__next_error__`），`/events/nonexistent` 得 **404**。
+7. **`/events/<slug>` 软 404（并行会话 smoke 实测，A 之后不会自愈）**：`/events/legacy-1` 返回 **200 但正文是 404 壳**（`__next_error__`、4×404、未 redirect 到 `/powlshaw/1`），`/events/nonexistent` 同为 200 软 404。归因在 `apps/web/src/app/(editorial)/events/[slug]` 的路由解析（含 `notFound()` 与 redirect 分支），属 B 的范围；验收方式：`curl -s -o /dev/null -w '%{http_code}' "${BASE:-http://localhost:3000}/events/legacy-1"` 得 **308**（改用 `permanentRedirect()`）或 **307**（保留现有 `redirect()`）——两者都算通过，但**不得是 200 + `__next_error__`**；`/events/nonexistent` 得 **404**（现状 200 软 404）。注：若响应已开始流式输出，`redirect()`/`permanentRedirect()` 会退化为 meta 刷新且 HTTP 仍 200，故该断言依赖渲染时序，B 阶段需按真实响应实测确认。`BASE` 默认 `http://localhost:3000`。（HTTP 状态数值来自并行会话 smoke，不是本报告作者本地复跑）
 
 ---
 
