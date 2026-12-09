@@ -306,22 +306,7 @@ export async function applyPhase0Csp(dist, vercelAdapter = false) {
   const extraAppShells = discoveredAppHtmls
     .filter((file) => !requiredAppShells.includes(file))
     .sort();
-  const discoveredVercelStaticHtmls = vercelAdapter
-    ? [
-        ...(await listAppHtmlFiles(join(dist, "output", "static"))).map((file) =>
-          file.replace(/^server\/app\//, "output/static/"),
-        ),
-        ...(await listAppHtmlFiles(join(dist, "..", ".vercel", "output", "static"))).map((file) =>
-          file.replace(/^server\/app\//, "../.vercel/output/static/"),
-        ),
-      ].sort()
-    : [];
-  const shellFiles = [
-    ...requiredAppShells,
-    ...extraAppShells,
-    ...discoveredVercelStaticHtmls,
-    ...optionalPageShells,
-  ];
+  const shellFiles = [...requiredAppShells, ...extraAppShells, ...optionalPageShells];
 
   const [nextJson, outputJson, ...htmlFiles] = await Promise.all([
     readFile(nextPath, "utf8"),
