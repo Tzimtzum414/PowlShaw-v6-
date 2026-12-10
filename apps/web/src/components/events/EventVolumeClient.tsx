@@ -13,6 +13,7 @@ import Link from "next/link";
 import type { EventCategory, EventStatus, SiteCopyCatalog } from "@powlshaw/contracts";
 import type { EventPublicAskboxEntry } from "@/app/(editorial)/_lib/events-data";
 import { WashiAskbox, type WashiAskboxWorkOption } from "@/components/askbox/WashiAskbox";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
 import {
   ArictiaButton,
@@ -222,6 +223,17 @@ export function EventVolumeClient({
   return (
     <div data-zone="core" className="flex min-w-0 flex-col gap-6">
       <RouteHeadingFocus targetId="event-volume-heading" />
+
+      <BreadcrumbBar
+        items={[
+          { label: "首页", href: "/home" },
+          {
+            label: isMain ? powlshawCopy.title : eventsCopy.title,
+            href: isMain ? "/powlshaw" : "/events",
+          },
+          { label: event.title },
+        ]}
+      />
 
       {/* `< 1024px` Independent Horizontal Scrollable EditionStrip (unmounts cleanly on desktop) */}
       <EditionStrip

@@ -45,6 +45,7 @@ function subscribeDesktopQuery(onChange: () => void) {
   const mq = window.matchMedia("(min-width: 1024px)");
   mq.addEventListener("change", onChange);
   window.addEventListener("resize", onChange);
+
   return () => {
     mq.removeEventListener("change", onChange);
     window.removeEventListener("resize", onChange);
@@ -60,6 +61,7 @@ function subscribeReducedMotion(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
   const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
   mq.addEventListener("change", onChange);
+
   return () => mq.removeEventListener("change", onChange);
 }
 
@@ -74,6 +76,7 @@ function wrapIndex(index: number, length: number): number {
 
 function isWrapSeam(prevIdx: number, currIdx: number, length: number): boolean {
   if (length < 2) return false;
+
   return (prevIdx === length - 1 && currIdx === 0) || (prevIdx === 0 && currIdx === length - 1);
 }
 
@@ -183,17 +186,22 @@ export function CycleWheel({
       ? "font-[family-name:var(--font-display-serif)]"
       : "font-[family-name:var(--font-en)] tabular-nums";
 
+  const glyphClass =
+    mode === "season"
+      ? "mr-[0.12em] inline-block origin-left scale-x-[1.12] scale-y-[0.9] font-[family-name:var(--font-display-serif)]"
+      : "";
+
   return (
     <nav
       aria-label={ariaLabel}
       data-component="cycle-wheel"
       data-mode={mode}
-      className={`sticky top-[calc(var(--shell-total-h)+2rem)] hidden w-full min-w-0 max-w-[184px] flex-col select-none lg:flex ${className}`.trim()}
+      className={`sticky top-[calc(var(--shell-total-h)+2rem)] hidden min-w-0 flex-col items-start select-none lg:flex ${className}`.trim()}
     >
       <ol
         ref={listRef}
         onKeyDown={handleKeyDown}
-        className="m-0 flex w-full list-none flex-col gap-2 p-0"
+        className="m-0 flex w-full list-none flex-col items-start gap-4 p-0"
       >
         {slots.map((slot, slotIdx) => {
           const prevSlot = slotIdx > 0 ? (slots[slotIdx - 1] ?? null) : null;
@@ -210,11 +218,11 @@ export function CycleWheel({
               lang={mode === "edition" ? "en" : "zh-CN"}
               className={`inline-flex w-fit items-start tracking-[-0.02em] ${fontClass} ${typoClass}`}
             >
-              <span>{slot.item.label}</span>
+              <span className={glyphClass}>{slot.item.label}</span>
               {slot.item.sup ? (
                 <sup
                   lang="en"
-                  className={`ml-0.5 font-[family-name:var(--font-mono)] font-medium leading-none tabular-nums ${
+                  className={`ml-0.5 font-[family-name:var(--font-edition-numeral)] font-medium leading-none tracking-[0.04em] tabular-nums ${
                     isFocus
                       ? "mt-2 text-[13px] text-[var(--accent-vermilion-ink)]"
                       : "mt-0.5 text-[11px] text-[var(--ink-muted)]"
@@ -242,14 +250,18 @@ export function CycleWheel({
           return (
             <li
               key={slot.offset}
-              className={`relative flex w-full items-center ${slot.offset === 0 ? "h-[136px]" : Math.abs(slot.offset) === 1 ? "h-[56px]" : "h-[48px]"}`}
+              className={`relative flex w-full shrink-0 flex-col items-start justify-center ${slot.offset === 0 ? "h-[136px]" : Math.abs(slot.offset) === 1 ? "h-[56px]" : "h-[48px]"}`}
             >
               {showSeam ? (
                 <div
                   aria-hidden="true"
                   data-wheel-seam="true"
-                  className="pointer-events-none absolute -top-1 right-[12px] left-[18.5px] h-0 border-t border-dashed border-[var(--border-hair)]"
-                />
+                  className="pointer-events-none absolute -top-2 right-0 left-0 ml-[calc(1rem+2.5px)] flex h-0 items-center gap-1.5 before:flex-1 before:border-t before:border-dashed before:border-[var(--border-control)]"
+                >
+                  <span className="font-[family-name:var(--font-mono)] text-[10px] leading-none tracking-[0.08em] text-[var(--ink-muted)]">
+                    CYCLE
+                  </span>
+                </div>
               ) : null}
 
               <Link
@@ -264,15 +276,12 @@ export function CycleWheel({
                       },
                     }
                   : {})}
-                className="group relative flex h-full w-full items-center pr-[12px] pl-[18.5px] no-underline [@media(pointer:coarse)]:min-h-[44px]"
+                className={`group relative inline-flex items-center justify-start border-l-[2.5px] py-0.5 pr-2 pl-4 no-underline transition-opacity duration-[140ms] hover:opacity-100 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] ${
+                  isFocus
+                    ? "border-l-[var(--accent-vermilion)]"
+                    : "border-l-transparent hover:border-l-[var(--border-control)]"
+                }`}
               >
-                {isFocus && (
-                  <span
-                    aria-hidden="true"
-                    data-wheel-focus-mark=""
-                    className="absolute top-1/2 right-0 h-[96px] w-[2.5px] -translate-y-1/2 bg-[var(--accent-vermilion)]"
-                  />
-                )}
                 {renderedLabel}
                 {mode === "season" && slot.item.editionNumber !== undefined && (
                   <span
