@@ -109,14 +109,21 @@ export const upsertAuthorProfileInputSchema = z.object({
 });
 export type UpsertAuthorProfileInput = z.input<typeof upsertAuthorProfileInputSchema>;
 
-export const submitPenNameClaimInputSchema = z.object({
-  authorSlug: z.string().min(1).max(64),
-  targetWorkSlugs: z.array(z.string().min(1)).max(100),
-  requestedLinkVisibility: z
-    .enum(["public_grouped", "strictly_isolated"])
-    .default("public_grouped"),
-  proofNote: z.string().min(1).max(2000),
-});
+export const submitPenNameClaimInputSchema = z
+  .object({
+    authorSlug: z.string().min(1).max(64).optional(),
+    targetWorkSlugs: z.array(z.string().min(1).max(200)).max(100).default([]),
+    requestedLinkVisibility: z
+      .enum(["public_grouped", "strictly_isolated"])
+      .default("public_grouped"),
+    preferredPenName: z.string().trim().min(1).max(64).optional(),
+    targetAuthorSlug: z.string().trim().min(1).max(64).optional(),
+    proofNote: z.string().max(2000).optional().default(""),
+  })
+  .refine((value) => value.authorSlug !== undefined || value.targetWorkSlugs.length > 0, {
+    message: "Provide a pen-name slug or at least one work to claim.",
+    path: ["targetWorkSlugs"],
+  });
 export type SubmitPenNameClaimInput = z.input<typeof submitPenNameClaimInputSchema>;
 
 export const adminIssueInviteInputSchema = z.object({
@@ -370,6 +377,7 @@ export const syncReadingProgressInputSchema = z.object({
   lastChapterIndex: z.number().int().min(1),
   lastScrollParagraph: z.number().int().min(0),
   completedChapterIndices: z.array(z.number().int().min(1)).max(2000),
+  replaceCompleted: z.boolean().optional(),
   spoilerLockEnabled: z.boolean().optional(),
   clientRecordedAt: z.iso.datetime({ precision: 3 }).optional(),
 });
