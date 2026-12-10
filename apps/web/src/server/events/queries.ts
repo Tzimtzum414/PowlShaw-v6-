@@ -172,10 +172,17 @@ export function selectEditionEntry<T extends EditionSelectorRow>(
   rows: readonly T[],
   editionNumber: number,
 ): T | undefined {
-  const candidates = rows.filter((row) => row.editionNumber === editionNumber && row.workCount > 0);
+  const candidates = rows.filter((row) => row.editionNumber === editionNumber);
   const canonical = candidates.find((row) => row.slug === `legacy-${editionNumber}`);
   if (canonical !== undefined) return canonical;
-  return [...candidates].sort(
+  // Direct numeric URLs must resolve even when the edition has not published a
+  // work yet (a freshly opened or demo edition). Callers that build the wheel
+  // pre-filter `workCount > 0`, so this fallback never adds empty editions to
+  // navigation; it only keeps `/powlshaw/<n>` from 404ing while the site itself
+  // links to it.
+  const withWorks = candidates.filter((row) => row.workCount > 0);
+  const pool = withWorks.length > 0 ? withWorks : candidates;
+  return [...pool].sort(
     (a, b) =>
       b.workCount - a.workCount ||
       b.createdAt.localeCompare(a.createdAt) ||
