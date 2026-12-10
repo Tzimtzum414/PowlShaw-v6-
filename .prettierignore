@@ -25,6 +25,7 @@ apps/web/CLAUDE.md
 docs/superpowers/**
 docs/handoff/**
 .local-data/
+.localdata/
 .local-storage/
 .shared-local-data/
 .shared-local-storage/
