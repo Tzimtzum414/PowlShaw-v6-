@@ -13,23 +13,58 @@
 import { CACHE_TAGS, type CacheTag } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
+import { buildSegmentedColumns, type SegmentedColumns } from "../../lib/server/search-segmenter.ts";
+import { buildSearchExcerpt, searchBodyText } from "../../lib/server/search-text.ts";
 import { rebuildReviewSearchDocument } from "../search/documents.ts";
 
 type Executor = Pick<LibsqlClient, "execute">;
 
 /**
- * Spec 01 §R7 — a sealed review document carries only the shared stage alias, so
- * the same transaction that flips the work to `published` must rebuild each of its
- * review documents with the real title. Chapters and the work doc converge through
- * `needs_search_reindex` + the cron drain; review titles would otherwise stay
- * alias-only forever because the work reindex does not touch `review` docs.
+ * Multi-row batches stay far below SQLite's 32766-variable ceiling
+ * (8 parameters per document row, 5 per FTS row). 1000 rows covers the largest
+ * real event (667 reviews) in one statement per table, so a whole reveal is a
+ * fixed handful of statements instead of one block per review.
  */
-async function rebuildWorkReviewDocuments(
-  tx: Executor,
-  workIds: readonly string[],
-  nowIso: string,
-): Promise<void> {
-  if (workIds.length === 0) return;
+const REVIEW_DOC_BATCH_ROWS = 1000;
+const REVIEW_FTS_BATCH_ROWS = 1000;
+const REVIEW_ID_CHUNK = 3000;
+
+interface ReviewDocumentRow {
+  readonly id: string;
+  readonly body_markdown: string | null;
+  readonly judge_display_name: string | null;
+  readonly work_id: string | null;
+  readonly work_title: string | null;
+  readonly work_visibility: string | null;
+}
+
+interface PreparedReviewDocument {
+  readonly rowid: number;
+  readonly entityId: string;
+  readonly relatedWorkId: string;
+  readonly excerpt: string;
+  readonly title: SegmentedColumns;
+  readonly body: SegmentedColumns;
+}
+
+function chunked<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function textValue(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * The pre-batching loop selected ids with exactly this statement; keeping it
+ * byte-identical preserves the insertion order (and therefore the rowids) of
+ * documents that did not exist while the work was sealed.
+ */
+async function selectReviewIds(tx: Executor, workIds: readonly string[]): Promise<string[]> {
   const placeholders = workIds.map(() => "?").join(", ");
   const reviews = await tx.execute({
     sql: `SELECT r.id
@@ -38,8 +73,165 @@ async function rebuildWorkReviewDocuments(
            WHERE es.work_id IN (${placeholders}) AND r.deleted_at IS NULL`,
     args: [...workIds],
   });
-  for (const row of reviews.rows) {
-    await rebuildReviewSearchDocument(tx, String(row["id"]), nowIso);
+  return reviews.rows.map((row) => String(row["id"]));
+}
+
+async function loadReviewRows(
+  tx: Executor,
+  reviewIds: readonly string[],
+): Promise<Map<string, ReviewDocumentRow>> {
+  const rows = new Map<string, ReviewDocumentRow>();
+  for (const chunk of chunked(reviewIds, REVIEW_ID_CHUNK)) {
+    const placeholders = chunk.map(() => "?").join(", ");
+    const result = await tx.execute({
+      sql: `SELECT r.id, r.body_markdown, r.judge_display_name,
+                   w.id AS work_id, w.title AS work_title, w.visibility AS work_visibility
+              FROM reviews r
+              LEFT JOIN event_submissions es ON es.id = r.submission_id
+              LEFT JOIN works w ON w.id = es.work_id
+             WHERE r.id IN (${placeholders})`,
+      args: [...chunk],
+    });
+    for (const row of result.rows) {
+      rows.set(textValue(row["id"]), {
+        id: textValue(row["id"]),
+        body_markdown: row["body_markdown"] as string | null,
+        judge_display_name: row["judge_display_name"] as string | null,
+        work_id: row["work_id"] as string | null,
+        work_title: row["work_title"] as string | null,
+        work_visibility: row["work_visibility"] as string | null,
+      });
+    }
+  }
+  return rows;
+}
+
+async function loadExistingRowids(
+  tx: Executor,
+  reviewIds: readonly string[],
+): Promise<Map<string, number>> {
+  const existing = new Map<string, number>();
+  for (const chunk of chunked(reviewIds, REVIEW_ID_CHUNK)) {
+    const placeholders = chunk.map(() => "?").join(", ");
+    const result = await tx.execute({
+      sql: `SELECT rowid, entity_id FROM search_documents
+             WHERE doc_type = 'review' AND entity_id IN (${placeholders})`,
+      args: [...chunk],
+    });
+    for (const row of result.rows) {
+      existing.set(textValue(row["entity_id"]), Number(row["rowid"] ?? 0));
+    }
+  }
+  return existing;
+}
+
+/**
+ * 05 §R4 / D22 — rewritten as a bounded set of multi-row statements so a 667-review
+ * reveal no longer executes one SELECT/DELETE/INSERT block per review while the
+ * write transaction holds the Turso lock. Output is byte-identical to the former
+ * per-row `rebuildReviewSearchDocument` loop for the reveal state (work published):
+ * same rowids (existing documents keep theirs; new ones receive max(rowid)+1 in the
+ * original id order), same excerpt, same segmented/FTS columns, same `nowIso`.
+ * Any row whose work is not `published` (or has no work) keeps the canonical
+ * per-row writer, so sealed aliases and narrowed scopes still converge exactly.
+ */
+async function rebuildWorkReviewDocuments(
+  tx: Executor,
+  workIds: readonly string[],
+  nowIso: string,
+): Promise<void> {
+  if (workIds.length === 0) return;
+  const reviewIds = await selectReviewIds(tx, workIds);
+  if (reviewIds.length === 0) return;
+  const reviewRows = await loadReviewRows(tx, reviewIds);
+  const existingRowids = await loadExistingRowids(tx, reviewIds);
+  const maxRowResult = await tx.execute(
+    "SELECT COALESCE(MAX(rowid), 0) AS max_rowid FROM search_documents",
+  );
+  let nextRowid = Number(maxRowResult.rows[0]?.["max_rowid"] ?? 0);
+
+  const prepared: PreparedReviewDocument[] = [];
+  const fallback: string[] = [];
+  for (const reviewId of reviewIds) {
+    const row = reviewRows.get(reviewId);
+    if (row === undefined || row.work_id === null || row.work_visibility !== "published") {
+      fallback.push(reviewId);
+      continue;
+    }
+    let rowid = existingRowids.get(reviewId);
+    if (rowid === undefined) {
+      nextRowid += 1;
+      rowid = nextRowid;
+    }
+    const bodyPlain = searchBodyText(textValue(row.body_markdown));
+    prepared.push({
+      rowid,
+      entityId: reviewId,
+      relatedWorkId: row.work_id,
+      excerpt: buildSearchExcerpt(bodyPlain),
+      title: buildSegmentedColumns(
+        `${textValue(row.work_title)} ${textValue(row.judge_display_name)}`.trim(),
+      ),
+      body: buildSegmentedColumns(bodyPlain),
+    });
+  }
+
+  for (const batch of chunked(prepared, REVIEW_DOC_BATCH_ROWS)) {
+    const values = batch.map(() => "(?, 'review', ?, ?, 'public', 0, ?, ?)").join(", ");
+    const args: (string | number)[] = [];
+    for (const document of batch) {
+      args.push(
+        document.rowid,
+        document.entityId,
+        document.relatedWorkId,
+        document.excerpt,
+        nowIso,
+      );
+    }
+    await tx.execute({
+      sql: `INSERT INTO search_documents
+              (rowid, doc_type, entity_id, related_work_id, visibility_scope,
+               is_spoiler_zone, plain_excerpt_text, updated_at)
+            VALUES ${values}
+            ON CONFLICT(rowid) DO UPDATE SET
+              related_work_id = excluded.related_work_id,
+              visibility_scope = excluded.visibility_scope,
+              is_spoiler_zone = excluded.is_spoiler_zone,
+              plain_excerpt_text = excluded.plain_excerpt_text,
+              updated_at = excluded.updated_at`,
+      args,
+    });
+  }
+
+  const rowids = prepared.map((document) => document.rowid);
+  for (const chunk of chunked(rowids, REVIEW_FTS_BATCH_ROWS)) {
+    await tx.execute({
+      sql: `DELETE FROM search_documents_fts WHERE rowid IN (${chunk.map(() => "?").join(", ")})`,
+      args: [...chunk],
+    });
+  }
+  for (const batch of chunked(prepared, REVIEW_FTS_BATCH_ROWS)) {
+    const values = batch.map(() => "(?, ?, ?, ?, ?)").join(", ");
+    const args: (string | number)[] = [];
+    for (const document of batch) {
+      args.push(
+        document.rowid,
+        document.title.segTokens,
+        document.title.bigramTokens,
+        document.body.segTokens,
+        document.body.bigramTokens,
+      );
+    }
+    await tx.execute({
+      sql: `INSERT INTO search_documents_fts
+              (rowid, title_seg_tokens, title_bigram_tokens, body_seg_tokens, body_bigram_tokens)
+            VALUES ${values}`,
+      args,
+    });
+  }
+
+  for (const reviewId of fallback) {
+    await rebuildReviewSearchDocument(tx, reviewId, nowIso);
   }
 }
 

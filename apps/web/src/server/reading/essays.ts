@@ -164,6 +164,15 @@ export async function loadMyBookEssayWorkspace(
   };
 }
 
+/**
+ * One essay's full body for a signed-in reader.
+ *
+ * `07 §4 R4`: `members_only` means "any authenticated member", exactly like a
+ * members-only work or salon post. The caller already required a session, so
+ * both visible states resolve here; only `taken_down` and unknown ids deny.
+ * Restricting this to the author alone made the writer option a write-only row
+ * (search returned the hit, the reader answered 404 for every member).
+ */
 export async function loadExpandedReadingEssay(
   client: Reader,
   actorId: string,
@@ -185,7 +194,8 @@ export async function loadExpandedReadingEssay(
             FROM reading_essays e
             JOIN reading_books b ON b.id = e.book_id AND b.status <> 'taken_down'
             JOIN authors a ON a.id = e.author_id
-           WHERE b.slug = ? AND e.id = ? AND (e.visibility = 'public' OR a.claimed_by_user_id = ?)
+           WHERE b.slug = ? AND e.id = ?
+             AND (e.visibility IN ('public', 'members_only') OR a.claimed_by_user_id = ?)
            LIMIT 1`,
     args: [bookSlug, essayRef, actorId],
   });

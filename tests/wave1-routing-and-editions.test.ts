@@ -151,6 +151,16 @@ describe("Wave 1 · edition aggregation", () => {
       status: "archived",
     });
     await setEdition(summer, 4);
+    // The edition volume is the main round plus its companions: a friendship round
+    // is read as part of the volume, while a summer/winter special is not, even
+    // though it reuses `edition_number`.
+    const friendship = await seedEvent(db.client, {
+      slug: "legacy-4-friendship",
+      title: "第4届友谊赛",
+      category: "special_event",
+      status: "archived",
+    });
+    await setEdition(friendship, 4);
 
     const fictionMain = await seedTrack(db.client, {
       eventId: main,
@@ -173,6 +183,13 @@ describe("Wave 1 · edition aggregation", () => {
       trackVariant: "special",
       sortOrder: 1,
     });
+    const fictionFriendship = await seedTrack(db.client, {
+      eventId: friendship,
+      slug: "fiction",
+      name: "虚构",
+      trackVariant: "fantasy",
+      sortOrder: 0,
+    });
 
     const work = async (slug: string) => {
       const id = await seedWork(db.client, { slug, title: slug, visibility: "published" });
@@ -183,6 +200,7 @@ describe("Wave 1 · edition aggregation", () => {
     const winterWork = await work("winter-work");
     const sharedWork = await work("shared-work");
     const summerWork = await work("summer-work");
+    const friendshipWork = await work("friendship-work");
     await seedSubmission(db.client, { eventId: main, trackId: fictionMain, workId: mainWork });
     await seedSubmission(db.client, {
       eventId: winter,
@@ -196,6 +214,11 @@ describe("Wave 1 · edition aggregation", () => {
       workId: sharedWork,
     });
     await seedSubmission(db.client, { eventId: summer, trackId: poetrySummer, workId: summerWork });
+    await seedSubmission(db.client, {
+      eventId: friendship,
+      trackId: fictionFriendship,
+      workId: friendshipWork,
+    });
 
     await seedReview(db.client, {
       id: "review-main",
@@ -215,6 +238,12 @@ describe("Wave 1 · edition aggregation", () => {
       trackId: poetrySummer,
       judgeDisplayName: "夏评议",
     });
+    await seedReview(db.client, {
+      id: "review-friendship",
+      eventId: friendship,
+      trackId: fictionFriendship,
+      judgeDisplayName: "友谊评议",
+    });
 
     const edition = await getEventVolumeView(db.client, {
       eventSlug: "legacy-4",
@@ -225,13 +254,10 @@ describe("Wave 1 · edition aggregation", () => {
     const slugs = edition.sections.flatMap((section) =>
       section.entries.flatMap((entry) => ("slug" in entry ? [entry.slug] : [])),
     );
-    expect(slugs.sort()).toEqual(["main-work", "shared-work", "summer-work", "winter-work"]);
-    expect(edition.sections.map((section) => section.sectionKey).sort()).toEqual([
-      "fiction",
-      "poetry",
-    ]);
+    expect(slugs.sort()).toEqual(["friendship-work", "main-work", "shared-work"]);
+    expect(edition.sections.map((section) => section.sectionKey).sort()).toEqual(["fiction"]);
     expect(edition.sections.every((section) => section.roundCode === null)).toBe(true);
-    expect(edition.reviewCount).toBe(3);
+    expect(edition.reviewCount).toBe(2);
 
     const winterOnly = await getEventVolumeView(db.client, {
       eventSlug: "legacy-4-winter-2021",
@@ -253,8 +279,8 @@ describe("Wave 1 · edition aggregation", () => {
     expect(reviewMain).not.toBeNull();
     if (!reviewMain) return;
     expect(reviewMain.teaRoomReviews.map((entry) => entry.reviewRef).sort()).toEqual([
+      "review-friendship",
       "review-main",
-      "review-winter",
     ]);
 
     const reviewWinter = await getReviewEventView(db.client, {
@@ -313,8 +339,8 @@ describe("Wave 1 · edition aggregation", () => {
     });
     await setEdition(main, 4);
     const blindSub = await seedEvent(db.client, {
-      slug: "legacy-4-blind",
-      title: "第四届盲审活动",
+      slug: "legacy-4-friendship",
+      title: "第4届友谊赛",
       category: "special_event",
       status: "review",
     });

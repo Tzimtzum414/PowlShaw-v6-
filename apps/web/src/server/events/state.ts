@@ -59,6 +59,20 @@ interface StaffRow {
   readonly role: "member" | "curator" | "admin";
 }
 
+/**
+ * SQL mirror of `isEditionCompanionEvent` in `./queries.ts`. An edition volume
+ * holds only the competitive main round plus the friendship (友谊赛) and off-site
+ * (外场) rounds; winter/summer specials, crisis contracts and exchange-writing
+ * rounds reuse `edition_number` but are separate volumes and must not be
+ * counted into the main volume. Change both sides together.
+ */
+const EDITION_COMPANION_EVENT_SQL = `(
+    e.category = 'powlshaw_main'
+    OR e.slug LIKE '%-friendship'
+    OR e.title LIKE '%友谊赛%'
+    OR e.title LIKE '%外场%'
+  )`;
+
 type EventStateRow = {
   readonly id: string;
   readonly slug: string;
@@ -131,7 +145,8 @@ async function countSubmissions(
           sql: `SELECT COUNT(DISTINCT es.work_id) AS n
                   FROM event_submissions es
                   JOIN events e ON e.id = es.event_id
-                 WHERE e.edition_number = ? AND es.advancement_status <> 'withdrawn'`,
+                 WHERE e.edition_number = ? AND es.advancement_status <> 'withdrawn'
+                   AND ${EDITION_COMPANION_EVENT_SQL}`,
           args: [event.edition_number],
         });
   return Number(result.rows[0]?.["n"] ?? 0);

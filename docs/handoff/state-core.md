@@ -31,7 +31,8 @@
 | `/bindery/print` | 每请求 nonce | 动态打印层，无构建期哈希依赖 |
 | `/_forbidden`、`/_global-error`、`/_not-found`、`/specimen-book` | hash-only 静态壳 | 不随数据重生成；继续由 phase0-csp 授权 |
 | `/robots.txt`、`/sitemap.xml` | hash-only 非 HTML | 无内联脚本；CSP 仍按静态产物处理 |
-| `/api/feed/salon`、`/api/feed/works` | hash-only JSON | 完整非 HTML 响应；无内联脚本 |
+| `/api/feed/salon`、`/api/feed/works` | 每请求非 HTML | `await connection()` 后读 `'use cache'` 数据；不写入 `prerender-manifest.json`，故不在 finalizer 冻结清单内；无内联脚本，非 HTML 不需 nonce |
+| `/feed.xml` | 冻结清单内的重写别名 | finalizer 固定追加（`phase0-csp.mjs:138-141`）；重写目标 `/api/feed/works` 已转请求时动态，该条目仅为 XML 兜底 hash-only，已无静态壳可保护 |
 | 非 HTML API/RSC 响应 | 不适用 nonce | 仅 HTML 文档需要 nonce CSP |
 
 ### 仍为 hash-only 的 16 条 UI 静态 / ISR 壳（精确清单）
@@ -271,3 +272,15 @@ UI 例外仅三行：`apps/web/src/app/(prologue)/page.tsx`、`apps/web/src/app/
 | 主控 / 运维 | GitHub Actions 与上线环境 | 已读到 [main CI](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48300913114) 缺备份 recipient，以及 [Core CI](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48300912734) 构建 `WorkerError`；修复后未推送，远端仍待复验。 [cache-drain](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48291676600) 与 [disaster-backup](https://github.com/Tzimtzum414/PowlShaw-v6-/actions/runs/48224798012) 有环境配置缺项；不改预览/生产凭据或调度。上线另需 Preview 冻结、Turso PITR 锚点及恢复和 R2 清退实演。 |
 
 下一棒在发布前先用当前提交跑 GitHub CI；UI/Core 联调单独按[交接说明](option-a-delivery-and-ui-report.md)验收方案 B。工作树、旧迁移原件、远端分支与标签均保留。
+
+## 15. 第六轮修正库的搜索、评议与访问对应收口（2026-12-11）
+
+> **来源与复核（2026-12-11）**：本节最初由并发会话写入；本轮已独立复核数据哈希、`pnpm verify` / `build` / CSP 31-31，并在修复副本上完成浏览器抽检。UI 修复位于 `powlshaw-ui` 工作树（未提交）；Core 侧验证数据与读模型。
+
+- **两代数据库不可混用。** `E:/Tzimtzum/powlshaw/.shared-local-data/final-v7/powlshaw-final.db`（`sha256 105665518dbb23829dd4e8504966ee58efc6c5c50faba6b496c6bbc6e7e53734`，50 赛道 / 682 作品 / 690 投稿）是 12-09 方案 A 交付；第六轮评议补正副本 `.../round6-review-align/review-aligned.db`（`sha256 74620afd20aa4773c7072fd2795864f7e85842dbcee1cb39895a9c66e8f51b67`，128 赛道 / 680 作品 / 687 投稿）是 UI 第六轮实机验收所用的「阶段·题材」新模型。第六轮的 1687 则改轨是旧候选 `candidate.db`（`sha256 10edb82b…`）的塌缩重放，**不得回放到 final-v7**；final-v7 已是 50 赛道、0 错轨。
+- **搜索索引缺口已闭环。** 修正库原件有 3 条死 `work` 文档（`5w4r1wra…` / `4jtdf0nkn…` / `42a2rwvw…`）与 1 篇缺文档的《命のシェイプ》`legacy-3-996728ab`；`pnpm search:repair --url <libsql-url>` 删除 3 条死行并重建 1 篇，文档 4220→4218、FTS 4218，二次运行 0 变更。修复副本 `.../round7-search-repair/review-aligned.db`，`sha256 43ace7ed6cd8b252204b7ecc659de07bb8b440db9e9e149ace794bbfb1cb3207`（含媒体行清理）；原件保留不动。全站检索实测「命のシェイプ」命中 `/works/legacy-3-996728ab`。
+- **评议读模型。** 去掉 `PAGE_SIZE=30` 对 `matrixRows` / `workGroups` / `teaRoomReviews` 的截断，`nextCursor` 恒为 `null`；裸 `/reviews/{event}` 默认打开首个「有可见作品」的轮次（题材根轨 0 投稿不再成为首屏），显式 `?track=` 指向空赛道时回落到默认；`tracks` DTO 过滤 0 作品且 0 自由评议的 17 条空赛道，有自由评议的根轨保留；`tracks[].workCount` 改按 track id 统计，题材根轨与轮次共用 `track_variant` 不再串数。`/reviews` 目录把旧 `legacy-[2-7]-friendship` 事件移出（直达保留，正赛行已含其评议），届码徽标只在标题未含该届阿拉伯/中文数字时显示（UI `reviews/page.tsx`）。回归 `tests/core-reviews-readmodel-pagination.test.ts` 8 项、`tests/core-reviews-index.test.ts` 1 项。
+- **访问与索引批处理。** `members_only` 书评对任意已登录成员可读（客人 401、`taken_down` 404、公开投影仍排除）；揭面事务的评议文档改为 ≤10 条批量语句，与旧逐条写入逐字节等价（`tests/core-reveal-search-batch.test.ts`）；相邻作品只取 `id/slug/title/visibility` 四列，避免每次渲染拉全量正文。
+- **CSP 与构建。** `/api/feed/salon`、`/api/feed/works` 已是请求时读取，`prerender-manifest` 无 `complete` 条目；`CSP_BUILD_CHECK=1 CSP_E2E=1` 31/31。Windows 下 31 worker 会在 `next build` 末尾 `0xC0000005`，按 CI 的 `CIRCLE_NODE_TOTAL=2` 重跑退出 0、25 个哈希。
+- **门禁、构建与浏览器抽检。** `pnpm verify` 2114 通过 / 31 跳过 / 0 失败，50 表、FK 0、`integrity_check=ok`；`CIRCLE_NODE_TOTAL=2 pnpm build` 退出 0、25 个哈希。修复副本上实测：`legacy-5` 默认 `一轮·科幻` 12 篇、友谊赛 4 篇/22 则、选中《故事空间操作台》2 则；`legacy-6` 科幻组自由评议 128 则未截断；390×844 无横向溢出。**UI 空态已修并复验：** `legacy-2?track=legacy-2-prelim-scifi` 的 10 篇作品全部出现在目录，tablist 与读本入口可见，不再以「本轮评议尚无落笔」遮住整页；有作品但 0 评议时默认 `reader`。UI 修复位于 `powlshaw-ui` 工作树的 `ReviewWorkspaceClient.tsx`，未提交。
+- **仍属 UI/主控：** 修复副本暂不晋升 `final-v8`/Turso（按主控决定）；UI 工作树的 `server/reviews/queries.ts` 仍是合并前版本，空赛道过滤、友谊赛退出目录与默认赛道以 Core 合并后为准；13 条 UI 改动未提交。

@@ -135,6 +135,26 @@ export function isMainEditionSlug(slug: string): boolean {
   return /^legacy-\d+$/u.test(slug);
 }
 
+/**
+ * Whether an event belongs to its edition's volume closure. The volume is the
+ * competitive main round plus the rounds that are read as part of it: the
+ * archived friendship (友谊赛) round and the off-site (外场) round. Winter/summer
+ * specials, crisis contracts and exchange-writing activities share
+ * `edition_number` but are independent volumes and must never be folded in.
+ *
+ * Keep every SQL mirror of this predicate in sync with these rules (see
+ * `countSubmissions` in `./state.ts`).
+ */
+export function isEditionCompanionEvent(event: {
+  readonly slug: string;
+  readonly title: string;
+  readonly category: string;
+}): boolean {
+  if (event.category === "powlshaw_main") return true;
+  if (event.slug.endsWith("-friendship")) return true;
+  return event.title.includes("友谊赛") || event.title.includes("外场");
+}
+
 export interface EditionSelectorRow {
   readonly id: string;
   readonly slug: string;
@@ -169,14 +189,25 @@ export async function loadEditionEventIds(
   event: Pick<EventRow, "id" | "slug" | "edition_number">,
 ): Promise<string[]> {
   if (!isMainEditionSlug(event.slug) || event.edition_number === null) return [event.id];
-  // Cross-category aggregation is intentional: the delivery report counts
-  // ed2=64 and ed4=128 only when main + special_event activities are combined.
-  // Each source event's own visibility is enforced by the callers.
+  // The edition closure is not "every event with this edition_number": winter and
+  // summer specials, crisis contracts and exchange-writing rounds reuse the
+  // number without belonging to the competitive volume. `isEditionCompanionEvent`
+  // is the single place that decides membership; each source event's own
+  // visibility is still enforced by the callers.
   const result = await client.execute({
-    sql: "SELECT id FROM events WHERE edition_number = ? ORDER BY id ASC",
+    sql: "SELECT id, slug, title, category FROM events WHERE edition_number = ? ORDER BY id ASC",
     args: [event.edition_number],
   });
-  const ids = result.rows.map((row) => String(row["id"]));
+  const ids: string[] = [];
+  for (const row of result.rows) {
+    const candidate = {
+      slug: String(row["slug"] ?? ""),
+      title: String(row["title"] ?? ""),
+      category: String(row["category"] ?? ""),
+    };
+    if (!isEditionCompanionEvent(candidate)) continue;
+    ids.push(String(row["id"]));
+  }
   return ids.length > 0 ? ids : [event.id];
 }
 

@@ -19,7 +19,7 @@ afterAll(async () => {
   await new Promise((resolve) => setTimeout(resolve, 100));
   await Promise.all(
     tempDirs.map((dir) =>
-      rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => {
+      rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {
         // Temp-directory cleanup is best effort; a locked handle must not fail the suite.
       }),
     ),
