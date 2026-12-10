@@ -33,7 +33,7 @@ import {
 } from "@powlshaw/contracts";
 
 import type { LibsqlClient } from "../db/index.ts";
-import { isMainEditionSlug, loadEventCountsById } from "../events/queries.ts";
+import { loadEditionEventIds, loadEventCountsById } from "../events/queries.ts";
 import { blindOrderKey, isBlindEvent } from "../works/adjacent.ts";
 import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
 
@@ -151,6 +151,7 @@ interface TrackRow {
 
 interface ReviewJoinRow {
   readonly id: string;
+  readonly event_id: string;
   readonly judge_id: string | null;
   readonly judge_display_name: string;
   readonly body_markdown: string;
@@ -189,7 +190,7 @@ async function loadReviewRows(
   eventIds: readonly string[],
 ): Promise<ReviewJoinRow[]> {
   const result = await client.execute({
-    sql: `SELECT r.id, r.judge_id, r.judge_display_name,
+    sql: `SELECT r.id, r.event_id, r.judge_id, r.judge_display_name,
                  r.body_markdown, r.body_html, r.pass_vote, r.is_long_review, r.created_at,
                  r.track_id, et.slug AS track_slug, r.submission_id,
                  w.id AS work_id, w.slug AS work_slug, w.title AS work_title,
@@ -435,16 +436,10 @@ export async function getReviewEventView(
   const nowIso = now.toISOString();
   const isBeforeReviewDeadline =
     eventRow.review_deadline_at !== null && nowIso < eventRow.review_deadline_at;
-  const eventIds =
-    isMainEditionSlug(eventRow.slug) && eventRow.edition_number !== null
-      ? (
-          await client.execute({
-            sql: "SELECT id FROM events WHERE edition_number = ? ORDER BY id ASC",
-            args: [eventRow.edition_number],
-          })
-        ).rows.map((row) => s(row["id"]))
-      : [eventRow.id];
-  const scopedEventIds = eventIds.length > 0 ? eventIds : [eventRow.id];
+  // The edition envelope is resolved by the shared closure helper: only the main
+  // round and its companions (friendship / 外场) belong to the volume, never the
+  // winter, summer or crisis rounds that happen to share `edition_number`.
+  const scopedEventIds = await loadEditionEventIds(client, eventRow);
   const tracksResult = await client.execute({
     sql: `SELECT * FROM event_tracks
            WHERE event_id IN (${sqlPlaceholders(scopedEventIds.length)})
@@ -564,14 +559,26 @@ export async function getReviewEventView(
   const teaRoomReviews: ReviewEntryViewDto[] = [];
   // 06 §3.1 / D71 anti-conformity: before the review deadline a member who has
   // not written any review for this edition must not read peer bodies, including
-  // submission-less entries that have no work scope to check. Guests stay
-  // unfolded by spec; judges and the explicit reveal override bypass the fold.
-  const foldTeaRoomReviews =
+  // submission-less entries that have no work scope to check. The fold is decided
+  // per row by the *source* event, not by the page event: a volume that carries a
+  // friendship round must not fold that round's tea-room bodies (it is a
+  // non-competitive special event), while the competitive round keeps folding.
+  const foldPrecondition =
     isBeforeReviewDeadline &&
     options.revealFolded !== true &&
     viewer !== null &&
     !viewer.isEventJudge &&
     viewer.myEditableReviewRefs.length === 0;
+  const mainRoundEventIds = new Set<string>();
+  if (foldPrecondition) {
+    const competitive = await client.execute({
+      sql: `SELECT id FROM events
+             WHERE id IN (${sqlPlaceholders(scopedEventIds.length)})
+               AND category = 'powlshaw_main'`,
+      args: scopedEventIds,
+    });
+    for (const row of competitive.rows) mainRoundEventIds.add(s(row["id"]));
+  }
   const reviewerTrailMap = new Map<
     string,
     { judgeDisplayName: string; authorLink: PublicAuthorLinkDto | null; reviewCount: number }
@@ -581,7 +588,7 @@ export async function getReviewEventView(
   for (const row of reviews) {
     if (row.submission_id === null) {
       if (row.track_slug !== activeTrack.slug) continue;
-      if (foldTeaRoomReviews) continue;
+      if (mainRoundEventIds.has(row.event_id)) continue;
       const entry = buildEntry(row, [], [], []);
       if (entry !== null) teaRoomReviews.push(entry);
       continue;

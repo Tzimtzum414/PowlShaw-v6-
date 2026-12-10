@@ -341,7 +341,19 @@ export async function loadAuthorProfile(
                            t.name AS track_name,
                            ROW_NUMBER() OVER (
                              PARTITION BY es.work_id
-                             ORDER BY e.created_at DESC, e.id DESC
+                             ORDER BY CASE
+                               -- Display attribution prefers the competitive volume:
+                               -- the main round first, then its edition companions
+                               -- (friendship 友谊赛 / off-site 外场), and only then
+                               -- the loose specials. Mirrors
+                               -- isEditionCompanionEvent in ../events/queries.ts.
+                               WHEN e.category = 'powlshaw_main' THEN 0
+                               WHEN e.slug LIKE '%-friendship'
+                                 OR e.title LIKE '%友谊赛%'
+                                 OR e.title LIKE '%外场%' THEN 1
+                               ELSE 2
+                             END ASC,
+                             e.created_at DESC, e.id DESC
                            ) AS row_number
                       FROM event_submissions es
                       JOIN events e ON e.id = es.event_id
