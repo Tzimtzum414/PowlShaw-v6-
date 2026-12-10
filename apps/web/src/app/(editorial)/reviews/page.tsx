@@ -20,8 +20,7 @@ function titleNamesEdition(title: string, displayCode: string): boolean {
   const arabic = index >= 0 ? index + 1 : Number(chinese);
   if (!Number.isFinite(arabic)) return false;
   return (
-    title.includes(`第${arabic}届`) ||
-    (chinese.length > 0 && title.includes(`第${chinese}届`))
+    title.includes(`第${arabic}届`) || (chinese.length > 0 && title.includes(`第${chinese}届`))
   );
 }
 
