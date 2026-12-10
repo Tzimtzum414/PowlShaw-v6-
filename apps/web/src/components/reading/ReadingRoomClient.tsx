@@ -78,6 +78,7 @@ export function ReadingRoomClient({
   const [advancingChapter, setAdvancingChapter] = useState<boolean>(false);
   const [savingQuickPrivate, setSavingQuickPrivate] = useState<boolean>(false);
   const [markingDone, setMarkingDone] = useState<boolean>(false);
+  const [publishToWall, setPublishToWall] = useState<boolean>(false);
   const [bannerNotice, setBannerNotice] = useState<{
     readonly variant: "success" | "error" | "info";
     readonly text: string;
@@ -375,7 +376,39 @@ export function ReadingRoomClient({
           ch.chapterIndex === finalIndex ? { ...ch, isCompleted: true } : ch,
         ),
       }));
-      setBannerNotice({ variant: "success", text: p5.finishBookMarkedNotice });
+      let publishError = false;
+      if (publishToWall) {
+        // Only this explicit opt-in publishes. `preserveMarkMetadata` keeps any
+        // tags, memo, like or pen-name attribution the reader already saved.
+        try {
+          const res = await fetch(`/api/works/${encodeURIComponent(book.slug)}/mark`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              targetType: "reading_book",
+              targetSlug: book.slug,
+              authorSlug: ownAuthors[0]?.slug ?? null,
+              liked: false,
+              readStatus: "done",
+              tags: [],
+              shortMemo: "",
+              isPublic: true,
+              preserveMarkMetadata: true,
+            }),
+          });
+          publishError = !res.ok;
+        } catch {
+          publishError = true;
+        }
+      }
+      setBannerNotice(
+        publishError
+          ? { variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription }
+          : {
+              variant: "success",
+              text: publishToWall ? p5.finishBookMarkedNotice : p5.finishChapterRecorded,
+            },
+      );
     } finally {
       setMarkingDone(false);
     }
@@ -607,6 +640,22 @@ export function ReadingRoomClient({
               {readingCopy.finishBookMarkPrompt}
             </p>
           )}
+          {viewerEnrollment.isEnrolled && !markedDone ? (
+            <label className="mt-4 flex items-start gap-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium leading-[1.7] text-[var(--ink-secondary)]">
+              <input
+                type="checkbox"
+                checked={publishToWall}
+                onChange={(event) => setPublishToWall(event.target.checked)}
+                className="mt-[3px] size-4 shrink-0 accent-[var(--accent-vermilion)]"
+              />
+              <span>
+                {p5.finishPublishToWallLabel}
+                <span className="mt-1 block text-[12px] text-[var(--ink-muted)]">
+                  {p5.finishPublishToWallHint}
+                </span>
+              </span>
+            </label>
+          ) : null}
           <div className="mt-4 flex flex-wrap items-center gap-3">
             {viewerEnrollment.isEnrolled && (
               <PaperButton
