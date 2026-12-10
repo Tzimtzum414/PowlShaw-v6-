@@ -57,7 +57,8 @@ export default async function ReadingChapterRoomPage(props: {
           action={
             <Link
               href={`/reading/${encodeURIComponent(slug)}`}
-              className="inline-flex min-h-[44px] items-center border border-[var(--ink-primary)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] no-underline hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)]"
+              data-tone="core"
+              className="ps-action-btn min-h-[44px] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline"
             >
               {P5_UI_COPY.reading.backToBookLink}
             </Link>

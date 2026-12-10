@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { loadEventVolumePageBundle } from "@/app/(editorial)/_lib/events-data";
 import { EventVolumeClient } from "@/components/events/EventVolumeClient";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
@@ -27,6 +28,7 @@ export async function generateMetadata({
 export default async function PowlshawEditionPage({
   params,
 }: Readonly<{ params: Promise<{ edition: string }> }>) {
+  await connection();
   const { edition } = await params;
   const [siteCopy, bundle] = await Promise.all([
     getResolvedSiteCopyCached(),

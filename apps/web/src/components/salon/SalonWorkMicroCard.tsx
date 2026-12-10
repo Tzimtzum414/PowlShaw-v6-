@@ -12,34 +12,37 @@ export interface SalonWorkMicroCardProps {
 }
 
 /**
- * Single-work Douban-style vermilion micro-card (`08 §3.1, §3.3`, `D71`, `D75`).
- * Pure white/whisper hairline slip with 2px vermilion left bar (never green fill).
+ * Quiet single-work citation slip (`08 §3.1, §3.3`, `D71`, `D75`).
+ * Low-chroma neutral mist with a restrained celadon hairline so the human
+ * message always remains the primary visual surface.
  */
-export function SalonWorkMicroCard({ card, compact = false }: Readonly<SalonWorkMicroCardProps>) {
+export function SalonWorkMicroCard({ card }: Readonly<SalonWorkMicroCardProps>) {
   const salonCopy = SITE_COPY.pages.salon;
   const p6 = P6_UI_COPY.salon;
 
   return (
     <Link
       href={`/works/${encodeURIComponent(card.slug)}`}
-      className={`group flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-y border-r border-l-2 border-[var(--border-hair)] border-l-[var(--accent-vermilion)] bg-[var(--bg-whisper)] no-underline transition-colors duration-[140ms] hover:bg-[var(--bg-panel-hover)] ${
-        compact ? "px-3 py-2" : "px-4 py-3"
-      }`}
+      className="group inline-flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[6px] border border-[var(--border-hair)] border-l-2 border-l-[var(--border-salon-cite)] bg-[var(--surface-salon-cite)] px-2.5 py-1 no-underline transition-colors duration-[140ms] hover:bg-[var(--bg-panel-hover)] [@media(pointer:coarse)]:min-h-[44px]"
     >
-      <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-        <span className="shrink-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
-          {salonCopy.workMicroCardPrefix}
-        </span>
-        <span className="font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)] group-hover:text-[var(--accent-vermilion-ink)]">
-          《{card.title}》
-        </span>
-        {card.bylineText ? (
-          <span className="font-[family-name:var(--font-marginalia)] text-[0.86rem] text-[var(--ink-muted)]">
-            {card.bylineText}
+      <span className="shrink-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+        {salonCopy.workMicroCardPrefix}
+      </span>
+      <span className="min-w-0 break-words font-[family-name:var(--font-body-serif)] text-[0.82rem] leading-[1.4] text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]">
+        《{card.title}》
+      </span>
+      {card.bylineText ? (
+        <span className="min-w-0 break-words font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+          <span aria-hidden="true" className="mr-1.5">
+            ·
           </span>
-        ) : null}
-      </div>
-      <span className="shrink-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+          {card.bylineText}
+        </span>
+      ) : null}
+      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+        <span aria-hidden="true" className="mr-1.5">
+          ·
+        </span>
         {formatSiteCopy(p6.microCardStatsTemplate, {
           done: card.doneCount,
           wish: card.wishCount,
@@ -94,7 +97,7 @@ export function SalonThreadBibliography({
           <button
             type="button"
             onClick={handleAddBundle}
-            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--accent-vermilion)] bg-transparent px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] transition-colors duration-[140ms] hover:bg-[var(--bg-whisper)] [@media(pointer:coarse)]:min-h-[44px]"
+            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--border-salon-cite)] bg-[var(--surface-salon-cite)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--zone-accent-ink)] transition-colors duration-[140ms] hover:bg-[var(--bg-panel-hover)] [@media(pointer:coarse)]:min-h-[44px]"
           >
             {formatSiteCopy(salonCopy.anthologyAutoTriggerTemplate, {
               count: anthologyWorks.length,
@@ -108,7 +111,7 @@ export function SalonThreadBibliography({
           <span>{addedNotice}</span>
           <Link
             href="/search"
-            className="text-[var(--accent-vermilion-ink)] underline underline-offset-[0.2em]"
+            className="text-[var(--zone-accent-ink)] underline underline-offset-[0.2em]"
           >
             {p6.openBinderyLink}
           </Link>
@@ -120,7 +123,7 @@ export function SalonThreadBibliography({
           <li key={work.slug}>
             <Link
               href={`/works/${encodeURIComponent(work.slug)}`}
-              className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:text-[var(--accent-vermilion-ink)]"
+              className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5 text-[var(--ink-secondary)] no-underline transition-colors duration-[120ms] hover:text-[var(--ink-primary)]"
             >
               <span className="flex items-baseline gap-2.5">
                 <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">

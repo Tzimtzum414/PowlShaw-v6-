@@ -42,7 +42,7 @@ export function Colophon({ className = "", colophonCopy }: Readonly<ColophonProp
             <div className="shrink-0 pt-0.5">
               <BrandMark variant="ink" size={32} interactiveHover={false} />
             </div>
-            <p className="m-0 max-w-[44ch] font-[family-name:var(--font-body-serif)] text-[0.875rem] leading-[1.85] text-[var(--ink-secondary)]">
+            <p className="ps-colophon-balanced m-0 max-w-[44ch] font-[family-name:var(--font-body-serif)] text-[0.875rem] leading-[1.85] text-[var(--ink-secondary)]">
               {colophon.line2}
             </p>
           </div>
@@ -70,12 +70,6 @@ export function Colophon({ className = "", colophonCopy }: Readonly<ColophonProp
                 >
                   {p3.emailAddress}
                 </a>
-              </dd>
-            </div>
-            <div className="flex flex-wrap items-baseline gap-x-1.5">
-              <dt className="font-normal text-[var(--ink-primary)]">{p3.qqGroupLabel}：</dt>
-              <dd className="m-0 font-[family-name:var(--font-mono)] text-[0.84rem] tracking-[0.03em] text-[var(--ink-secondary)] tabular-nums">
-                {p3.qqGroupNumber}
               </dd>
             </div>
           </dl>

@@ -159,17 +159,15 @@ export function PaperSchemePopover({
         data-anchored={supportsAnchor ? "true" : "false"}
         style={popoverStyle}
         aria-label={prologue.paperSelectorTitle}
-        className="ps-paper-popover w-[276px] max-w-[calc(100vw-24px)]"
+        className="ps-paper-popover w-auto min-w-[164px] max-w-[calc(100vw-24px)]"
       >
         <p className="m-0 mb-2.5 border-b border-[var(--border-hair)] pb-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--ink-muted)]">
           {prologue.paperSelectorTitle}
         </p>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-4 gap-1.5">
           {V6_PAPERS.map((p) => {
             const active = paper === p.key;
             const groundHex = effectiveTheme === "dark" ? p.nightHex : p.dayHex;
-            const sheetHex = effectiveTheme === "dark" ? "#1E1D1B" : "#FFFFFF";
-            const strokeHex = effectiveTheme === "dark" ? "#989084" : "#716D65";
             return (
               <button
                 key={p.key}
@@ -178,55 +176,17 @@ export function PaperSchemePopover({
                 aria-label={p.label}
                 title={p.label}
                 onClick={() => applyPaperToDom(p.key, true)}
-                className={`group flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 border px-2 py-1.5 text-left transition-colors duration-[140ms] ${
-                  active
-                    ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
-                    : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
-                }`}
+                className="flex h-[36px] w-[30px] cursor-pointer items-center justify-center border-0 bg-transparent p-0 [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px]"
               >
-                <svg aria-hidden="true" viewBox="0 0 28 28" className="h-[26px] w-[26px] shrink-0">
-                  <rect
-                    x="0.5"
-                    y="0.5"
-                    width="27"
-                    height="27"
-                    fill={groundHex}
-                    stroke={strokeHex}
-                    strokeOpacity="0.45"
-                    strokeWidth="1"
-                  />
-                  <rect
-                    x="5"
-                    y="5"
-                    width="18"
-                    height="18"
-                    fill={sheetHex}
-                    stroke={strokeHex}
-                    strokeOpacity="0.32"
-                    strokeWidth="0.75"
-                  />
-                  <line
-                    x1="8"
-                    y1="11.5"
-                    x2="20"
-                    y2="11.5"
-                    stroke={strokeHex}
-                    strokeOpacity="0.6"
-                    strokeWidth="1.15"
-                  />
-                  <line
-                    x1="8"
-                    y1="15.5"
-                    x2="17"
-                    y2="15.5"
-                    stroke={strokeHex}
-                    strokeOpacity="0.42"
-                    strokeWidth="1.15"
-                  />
-                </svg>
-                <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                  {p.label}
-                </span>
+                <span
+                  aria-hidden="true"
+                  style={{ backgroundColor: groundHex }}
+                  className={`block h-[26px] w-[26px] border transition-colors duration-[140ms] ${
+                    active
+                      ? "border-[var(--zone-accent)] ring-1 ring-[var(--zone-accent)] ring-offset-1 ring-offset-[var(--bg-sheet)]"
+                      : "border-[var(--border-control)] hover:border-[var(--ink-primary)]"
+                  }`}
+                />
               </button>
             );
           })}

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { BackToTopButton } from "@/components/editorial/BackToTopButton";
 import { Colophon } from "@/components/editorial/Colophon";
 import { EditorialHeader } from "@/components/editorial/EditorialHeader";
 import { EditorialZoneScope } from "@/components/editorial/EditorialZoneScope";
@@ -20,6 +21,7 @@ export default async function EditorialLayout({ children }: Readonly<{ children:
         {children}
       </main>
       <Colophon colophonCopy={siteCopy.chrome.colophon} />
+      <BackToTopButton />
     </EditorialZoneScope>
   );
 }

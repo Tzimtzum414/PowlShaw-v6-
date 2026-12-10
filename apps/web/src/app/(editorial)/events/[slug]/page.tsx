@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
-import { loadEventVolumePageBundle } from "@/app/(editorial)/_lib/events-data";
+import { notFound, permanentRedirect } from "next/navigation";
+import { connection } from "next/server";
+import {
+  loadEventVolumePageBundle,
+  loadMainEditionEntry,
+} from "@/app/(editorial)/_lib/events-data";
 import { EventVolumeClient } from "@/components/events/EventVolumeClient";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 import { getDatabase } from "@/server/db";
@@ -29,6 +33,7 @@ export async function generateMetadata({
 export default async function EventSlugPage({
   params,
 }: Readonly<{ params: Promise<{ slug: string }> }>) {
+  await connection();
   const { slug } = await params;
   const [siteCopy, bundle] = await Promise.all([
     getResolvedSiteCopyCached(),
@@ -39,9 +44,12 @@ export default async function EventSlugPage({
     const handle = await getDatabase();
     const fallbackRow = await loadEventRowBySlug(handle.client, slug);
     if (fallbackRow && fallbackRow.category === "powlshaw_main") {
-      const target =
-        fallbackRow.edition_number !== null ? String(fallbackRow.edition_number) : fallbackRow.slug;
-      redirect(`/powlshaw/${encodeURIComponent(target)}`);
+      let target = fallbackRow.slug;
+      if (fallbackRow.edition_number !== null) {
+        const editionEntry = await loadMainEditionEntry(fallbackRow.edition_number);
+        target = editionEntry === null ? fallbackRow.slug : String(fallbackRow.edition_number);
+      }
+      permanentRedirect(`/powlshaw/${encodeURIComponent(target)}`);
     }
     notFound();
   }

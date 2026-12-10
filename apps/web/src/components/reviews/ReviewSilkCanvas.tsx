@@ -1,18 +1,9 @@
 "use client";
 
-/**
- * Refactoring UI Workflow B Constraint Brief (`06 §3.1`, `D74`, `D75`):
- * - Primary content: Frameless staggered 12-col review clusters on pure-white sheet (`--bg-sheet`), alternating semi-transparent `46px font-light` vermilion `Newsreader` work indices (`01/02/03`), heavy review `60–85` char excerpts (`15px`), optional same-serif vertical short reviews (`<= 36` chars), driven by P1-signed-off pure `<svg>` `SilkLayer`.
- * - Secondary content: Top reviewer constellation trail rail (`全览丝络` + `◇` display-name/bound-judge chips), `[ 混排短竖 / 全部横排 ]` toggle, full-review `PaperDrawer`, paginated `继续展卷` button.
- * - Tertiary content: Narrow `< 1024px` degradation to single-column cluster stream with intra-cluster silk threads.
- */
-
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
-import Link from "next/link";
+import { useId, useMemo, useState, type CSSProperties } from "react";
 import type { ReviewEntryViewDto, ReviewWorkGroupDto, SiteCopyCatalog } from "@powlshaw/contracts";
-import { EmptyState, Icon, PaperDrawer } from "@/components/primitives";
-import { SilkLayer, type SilkTrail } from "@/components/reviews/SilkLayer";
-import { formatSiteCopy, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { SITE_COPY } from "@/config/site-copy";
+import { resolveDisplayTrailId, reviewParagraphs, voteLabel } from "./review-silk-helpers";
 
 export interface DisplayReviewerTrail {
   readonly trailId: string;
@@ -29,554 +20,891 @@ export interface ReviewSilkCanvasProps {
   readonly onLoadMore: () => void;
   readonly onJumpToReaderWork: (workSlug: string) => void;
   readonly siteCopy?: SiteCopyCatalog;
+  readonly onJumpToReaderReview?: (workSlug: string, reviewRef: string) => void;
 }
 
-function subscribeDesktop(onChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const mq = window.matchMedia("(min-width: 1024px)");
-  mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
+const MAX_WORKS = 16;
+const MAX_REVIEWERS = 18;
+const WIDTH = 1000;
+const HEIGHT = 620;
+const MIN_X = 92;
+const MAX_X = 908;
+const MIN_Y = 68;
+const MAX_Y = 536;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+const ACTION =
+  "ps-action-btn ps-action-btn--compact min-h-[28px] px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]";
+const FOCUS_RING =
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-vermilion-ink)]";
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
 }
 
-function getDesktopSnapshot(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.matchMedia("(min-width: 1024px)").matches;
+interface WorkNode {
+  readonly kind: "work";
+  readonly id: string;
+  readonly workSlug: string;
+  readonly label: string;
 }
 
-/**
- * Groups reviews for constellation highlighting strictly on public data:
- * - Bound judges keep their opaque Core `reviewerTrailKey`;
- * - Unbound/historical free-alias reviews aggregate by normalized public `judgeDisplayName`
- *   (NEVER touches `reviewer_user_id`), enabling real cross-work red silk constellations across all 5,133 historical reviews.
- */
-function resolveDisplayTrailId(review: ReviewEntryViewDto): string {
-  if (review.isBoundJudge) {
-    return review.reviewerTrailKey;
+interface ReviewerNode {
+  readonly kind: "reviewer";
+  readonly id: string;
+  readonly label: string;
+  readonly trail: DisplayReviewerTrail;
+}
+
+type SilkNode = WorkNode | ReviewerNode;
+
+interface SilkThread {
+  readonly review: ReviewEntryViewDto;
+  readonly work: WorkNode;
+  readonly reviewerId: string;
+  readonly pairIndex: number;
+  readonly pairCount: number;
+}
+
+interface SilkGraph {
+  readonly nodes: readonly SilkNode[];
+  readonly threads: readonly SilkThread[];
+  readonly byNode: ReadonlyMap<string, readonly SilkThread[]>;
+  readonly byRef: ReadonlyMap<string, SilkThread>;
+}
+
+interface StageNode {
+  readonly node: SilkNode;
+  readonly point: Point;
+  readonly column: number;
+}
+
+interface StageSlot extends Point {
+  readonly column: number;
+}
+
+type Preview =
+  { readonly kind: "node"; readonly id: string } | { readonly kind: "thread"; readonly id: string };
+
+function buildGraph(groups: readonly ReviewWorkGroupDto[]): SilkGraph {
+  const works = new Map<string, WorkNode>();
+  const trails = new Map<string, DisplayReviewerTrail>();
+  const pairsByWork = new Map<string, Map<string, ReviewEntryViewDto[]>>();
+  const pending: {
+    readonly work: WorkNode;
+    readonly trailId: string;
+    readonly review: ReviewEntryViewDto;
+    readonly pair: ReviewEntryViewDto[];
+    readonly pairIndex: number;
+  }[] = [];
+  const seenRefs = new Set<string>();
+
+  for (const group of groups) {
+    if (group.work.kind !== "work") continue;
+
+    const { workSlug, title } = group.work;
+    let work = works.get(workSlug);
+
+    if (!work) {
+      if (works.size >= MAX_WORKS) continue;
+      work = { kind: "work", id: `work:${workSlug}`, workSlug, label: title };
+      works.set(workSlug, work);
+    }
+
+    let pairs = pairsByWork.get(workSlug);
+    if (!pairs) {
+      pairs = new Map();
+      pairsByWork.set(workSlug, pairs);
+    }
+
+    for (const review of group.reviews) {
+      if (seenRefs.has(review.reviewRef)) continue;
+
+      const trailId = resolveDisplayTrailId(review);
+      if (!trailId) continue;
+
+      const trail = trails.get(trailId);
+      if (!trail && trails.size >= MAX_REVIEWERS) continue;
+
+      trails.set(trailId, {
+        trailId,
+        judgeDisplayName: trail?.judgeDisplayName ?? review.judgeDisplayName,
+        reviewCount: (trail?.reviewCount ?? 0) + 1,
+      });
+
+      let pair = pairs.get(trailId);
+      if (!pair) {
+        pair = [];
+        pairs.set(trailId, pair);
+      }
+
+      pending.push({ work, trailId, review, pair, pairIndex: pair.length });
+      pair.push(review);
+      seenRefs.add(review.reviewRef);
+    }
   }
-  const normalized = review.judgeDisplayName.trim().toLowerCase() || review.reviewRef;
-  return `alias:${normalized}`;
+
+  const reviewers: ReviewerNode[] = Array.from(trails.values(), (trail) => ({
+    kind: "reviewer",
+    id: `reviewer:${trail.trailId}`,
+    label: trail.judgeDisplayName,
+    trail,
+  }));
+  const threads: SilkThread[] = pending.map(({ work, trailId, review, pair, pairIndex }) => ({
+    work,
+    reviewerId: `reviewer:${trailId}`,
+    review,
+    pairIndex,
+    pairCount: pair.length,
+  }));
+  const byRef = new Map<string, SilkThread>();
+  const byNode = new Map<string, SilkThread[]>();
+
+  for (const thread of threads) {
+    byRef.set(thread.review.reviewRef, thread);
+    for (const nodeId of [thread.work.id, thread.reviewerId]) {
+      const connected = byNode.get(nodeId);
+      if (connected) connected.push(thread);
+      else byNode.set(nodeId, [thread]);
+    }
+  }
+
+  return { nodes: [...works.values(), ...reviewers], threads, byNode, byRef };
 }
 
-function workBylineLabel(group: ReviewWorkGroupDto): string {
-  if (group.work.kind !== "work") return "";
-  if (group.work.byline.kind === "anonymous") return group.work.byline.stageAliasCode;
-  return group.work.byline.authors.map((a) => a.displayName).join(" · ");
+function hash(value: string): number {
+  let result = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    result = Math.imul(result ^ value.charCodeAt(index), 16777619);
+  }
+  return result >>> 0;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function preferredPoint(node: SilkNode, index: number, count: number, columns: number): Point {
+  const radius = Math.sqrt((index + 0.5) / Math.max(1, count));
+  const angle = index * GOLDEN_ANGLE + (node.kind === "work" ? 0.35 : 2.4);
+  const bias = columns === 1 ? 0 : node.kind === "work" ? -38 : 38;
+
+  return {
+    x: WIDTH / 2 + bias + Math.cos(angle) * radius * 410,
+    y: (MIN_Y + MAX_Y) / 2 + Math.sin(angle) * radius * 237,
+  };
+}
+
+function distanceSquared(first: Point, second: Point): number {
+  return (first.x - second.x) ** 2 + (first.y - second.y) ** 2;
+}
+
+function placeNodes(nodes: readonly SilkNode[], columns: number): StageNode[] {
+  const rows = Math.max(2, Math.ceil(nodes.length / columns));
+  const slots: StageSlot[] = [];
+
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      const fraction = columns === 1 ? 0.5 : column / (columns - 1);
+      const stagger = columns === 1 ? 0 : (row % 2 === 0 ? -1 : 1) * (1 - 2 * fraction) * 16;
+
+      slots.push({
+        x: clamp(MIN_X + (MAX_X - MIN_X) * fraction + stagger, MIN_X, MAX_X),
+        y: MIN_Y + ((MAX_Y - MIN_Y) * row) / (rows - 1),
+        column,
+      });
+    }
+  }
+
+  const workCount = nodes.filter((node) => node.kind === "work").length;
+  const reviewerCount = nodes.length - workCount;
+  let workIndex = 0;
+  let reviewerIndex = 0;
+  const entries = nodes.map((node) => ({
+    node,
+    preferred:
+      node.kind === "work"
+        ? preferredPoint(node, workIndex++, workCount, columns)
+        : preferredPoint(node, reviewerIndex++, reviewerCount, columns),
+  }));
+  entries.sort((first, second) => hash(first.node.id) - hash(second.node.id));
+
+  const assigned = entries.flatMap(({ node, preferred }) => {
+    let bestIndex = 0;
+    let bestCost = Infinity;
+
+    for (const [index, slot] of slots.entries()) {
+      const cost = distanceSquared(preferred, slot);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestIndex = index;
+      }
+    }
+
+    const [slot] = slots.splice(bestIndex, 1);
+    return slot ? [{ node, preferred, slot }] : [];
+  });
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const [index, first] of assigned.entries()) {
+      for (let otherIndex = index + 1; otherIndex < assigned.length; otherIndex += 1) {
+        const second = assigned[otherIndex];
+        if (!second) continue;
+
+        const current =
+          distanceSquared(first.preferred, first.slot) +
+          distanceSquared(second.preferred, second.slot);
+        const swapped =
+          distanceSquared(first.preferred, second.slot) +
+          distanceSquared(second.preferred, first.slot);
+
+        if (swapped < current) {
+          const firstSlot = first.slot;
+          first.slot = second.slot;
+          second.slot = firstSlot;
+        }
+      }
+    }
+  }
+
+  const placements = new Map(
+    assigned.map(({ node, slot }) => {
+      const seed = hash(node.id);
+      return [
+        node.id,
+        {
+          node,
+          column: slot.column,
+          point: {
+            x: clamp(slot.x + (seed % 17) - 8, MIN_X, MAX_X),
+            y: clamp(slot.y + (Math.floor(seed / 17) % 13) - 6, MIN_Y, MAX_Y),
+          },
+        },
+      ] as const;
+    }),
+  );
+
+  return nodes.flatMap((node) => {
+    const placement = placements.get(node.id);
+    return placement ? [placement] : [];
+  });
+}
+
+function threadPath(thread: SilkThread, start: Point, end: Point): string {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy) || 1;
+  const direction = hash(`${thread.work.id}:${thread.reviewerId}`) % 2 ? 1 : -1;
+  const bow = direction * Math.min(72, Math.max(24, length * 0.17));
+  const separation = Math.min(15, 112 / Math.max(1, thread.pairCount - 1));
+  const parallel = (thread.pairIndex - (thread.pairCount - 1) / 2) * separation;
+  const controlX = (start.x + end.x) / 2 - (dy / length) * (bow + parallel);
+  const controlY = (start.y + end.y) / 2 + (dx / length) * (bow + parallel);
+
+  return `M ${start.x} ${start.y} Q ${controlX} ${controlY} ${end.x} ${end.y}`;
+}
+
+function buildStage(graph: SilkGraph, columns: number) {
+  const nodes = placeNodes(graph.nodes, columns);
+  const points = new Map(nodes.map(({ node, point }) => [node.id, point]));
+  const threads = graph.threads.flatMap((thread) => {
+    const start = points.get(thread.work.id);
+    const end = points.get(thread.reviewerId);
+    return start && end ? [{ thread, path: threadPath(thread, start, end) }] : [];
+  });
+
+  return { nodes, threads };
+}
+
+function Astrolabe() {
+  return (
+    <g fill="none" stroke="var(--border-hair)" strokeWidth="1" opacity="0.55">
+      <ellipse cx="500" cy="302" rx="410" ry="232" vectorEffect="non-scaling-stroke" />
+      <ellipse cx="500" cy="302" rx="328" ry="184" vectorEffect="non-scaling-stroke" />
+      <ellipse
+        cx="500"
+        cy="302"
+        rx="242"
+        ry="133"
+        strokeDasharray="2 7"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path d="M 66 302 H 934 M 500 50 V 554" vectorEffect="non-scaling-stroke" />
+      <path
+        d="M 98 297 v 10 m 50 -7 v 4 m 50 -7 v 10 m 50 -7 v 4 m 50 -7 v 10 m 50 -7 v 4 m 50 -7 v 10 m 50 -7 v 4 m 104 -4 v 4 m 50 -7 v 10 m 50 -7 v 4 m 50 -7 v 10 m 50 -7 v 4 m 50 -7 v 10 m 50 -7 v 4 m 50 -7 v 10"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M 495 82 h 10 m -7 44 h 4 m -7 44 h 10 m -7 44 h 4 m -7 44 h 10 m -10 88 h 10 m -7 44 h 4 m -7 44 h 10 m -7 44 h 4 m -7 44 h 10"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M 70 105 V 72 H 105 M 895 72 H 930 V 105 M 70 499 V 532 H 105 M 895 532 H 930 V 499"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M 77 88 V 79 H 86 M 914 79 H 923 V 88 M 77 516 V 525 H 86 M 914 525 H 923 V 516"
+        vectorEffect="non-scaling-stroke"
+      />
+    </g>
+  );
+}
+
+function NodeGlyph({
+  kind,
+  highlighted = false,
+  delay = 0,
+}: {
+  readonly kind: SilkNode["kind"];
+  readonly highlighted?: boolean;
+  readonly delay?: number;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      width="26"
+      height="26"
+      viewBox="0 0 26 26"
+      className={
+        kind === "work"
+          ? "shrink-0 overflow-visible text-[var(--accent-vermilion)]"
+          : `shrink-0 overflow-visible ${highlighted ? "text-[var(--accent-vermilion)]" : "text-[var(--accent-indigo-ink)]"}`
+      }
+    >
+      {kind === "work" ? (
+        <>
+          <circle
+            cx="13"
+            cy="13"
+            r="8"
+            fill="color-mix(in oklab, var(--accent-vermilion) 12%, transparent)"
+            stroke="currentColor"
+            strokeWidth="0.85"
+            opacity="0.65"
+            className="origin-center motion-safe:animate-[ps-halo-breathe_3.6s_ease-in-out_infinite]"
+            style={{ animationDelay: `${delay}s` }}
+          />
+          {highlighted && (
+            <circle
+              cx="13"
+              cy="13"
+              r="8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1"
+              className="origin-center motion-safe:animate-[ps-ripple-out_2.6s_ease-out_infinite] motion-reduce:hidden"
+            />
+          )}
+          <circle cx="13" cy="13" r="3.6" fill="currentColor" />
+        </>
+      ) : (
+        <g stroke="currentColor" strokeWidth="1.35">
+          <circle cx="13" cy="13" r="4.6" fill="var(--bg-page)" />
+          <path d="M 13 3.5 V 6.1 M 13 19.9 V 22.5 M 3.5 13 H 6.1 M 19.9 13 H 22.5" fill="none" />
+        </g>
+      )}
+    </svg>
+  );
+}
+
+function ReviewMeta({ review }: { readonly review: ReviewEntryViewDto }) {
+  const label = voteLabel(review.passVote);
+
+  return (
+    <>
+      {review.publishedDateLabel && (
+        <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+          {review.publishedDateLabel}
+        </span>
+      )}
+      {label && (
+        <span className="rounded-[4px] bg-[var(--surface-mark-reading)] px-1.5 py-0.5 text-[var(--accent-vermilion-ink)]">
+          {label}
+        </span>
+      )}
+    </>
+  );
+}
+
+function ReviewParagraphs({ bodyHtml }: { readonly bodyHtml: string }) {
+  const paragraphs = useMemo(() => reviewParagraphs(bodyHtml), [bodyHtml]);
+
+  return (
+    <div className="space-y-1.5 [overflow-wrap:anywhere] font-[family-name:var(--font-body-serif)] text-[0.92rem] leading-[1.82] text-[var(--ink-primary)]">
+      {paragraphs.map((paragraph, index) => (
+        <p key={index} className="m-0 whitespace-pre-line">
+          {paragraph}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function SilkStage({
+  stage,
+  columns,
+  selectedRefs,
+  highlightedRefs,
+  highlightedNodes,
+  preview,
+  onlySelectedThreads,
+  onPreview,
+  onEndPreview,
+  onToggleThread,
+  onToggleNode,
+}: {
+  readonly stage: ReturnType<typeof buildStage>;
+  readonly columns: number;
+  readonly selectedRefs: ReadonlySet<string>;
+  readonly highlightedRefs: ReadonlySet<string>;
+  readonly highlightedNodes: ReadonlySet<string>;
+  readonly preview: Preview | null;
+  readonly onlySelectedThreads: boolean;
+  readonly onPreview: (preview: Preview) => void;
+  readonly onEndPreview: (preview: Preview) => void;
+  readonly onToggleThread: (thread: SilkThread) => void;
+  readonly onToggleNode: (node: SilkNode) => void;
+}) {
+  const hasHighlight = highlightedRefs.size > 0;
+  const hasContext = hasHighlight || preview !== null;
+  const visibleThreads = stage.threads.filter(
+    ({ thread }) =>
+      !onlySelectedThreads || !hasHighlight || highlightedRefs.has(thread.review.reviewRef),
+  );
+
+  return (
+    <div className="relative isolate h-full overflow-hidden">
+      <svg
+        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+        preserveAspectRatio="none"
+        aria-label="作品与评委评议丝线"
+        className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+      >
+        <Astrolabe />
+        <g aria-hidden="true" fill="none" pointerEvents="none">
+          {visibleThreads.map(({ thread, path }) => {
+            const ref = thread.review.reviewRef;
+            const highlighted = highlightedRefs.has(ref);
+
+            return (
+              <path
+                key={ref}
+                d={path}
+                vectorEffect="non-scaling-stroke"
+                stroke={highlighted ? "var(--accent-vermilion)" : "var(--accent-indigo-ink)"}
+                strokeWidth={highlighted ? "1.85" : "0.95"}
+                opacity={highlighted ? 0.95 : hasHighlight ? 0.1 : 0.26}
+              />
+            );
+          })}
+          {visibleThreads.map(({ thread, path }) => {
+            const ref = thread.review.reviewRef;
+            if (!highlightedRefs.has(ref)) return null;
+
+            return (
+              <g key={ref} className="motion-reduce:hidden">
+                <path
+                  d={path}
+                  vectorEffect="non-scaling-stroke"
+                  stroke="color-mix(in oklab, var(--bg-sheet) 72%, var(--accent-vermilion))"
+                  strokeWidth="1.25"
+                  strokeDasharray="4 12"
+                  strokeLinecap="round"
+                  className="motion-safe:animate-[ps-silk-flow_1.8s_linear_infinite]"
+                />
+                <circle
+                  r="3"
+                  fill="var(--bg-sheet)"
+                  stroke="var(--accent-vermilion)"
+                  strokeWidth="1.4"
+                >
+                  <animateMotion dur="2.8s" repeatCount="indefinite" path={path} />
+                </circle>
+              </g>
+            );
+          })}
+        </g>
+        {visibleThreads.map(({ thread, path }) => {
+          const ref = thread.review.reviewRef;
+          const interaction: Preview = { kind: "thread", id: ref };
+          const selected = selectedRefs.has(ref);
+
+          return (
+            <path
+              key={ref}
+              d={path}
+              role="button"
+              tabIndex={0}
+              aria-label={`《${thread.work.label}》 · ${thread.review.judgeDisplayName}的评议`}
+              aria-pressed={selected}
+              fill="none"
+              stroke="transparent"
+              strokeWidth="14"
+              vectorEffect="non-scaling-stroke"
+              className="pointer-events-auto cursor-pointer outline-none focus-visible:stroke-[color-mix(in_oklab,var(--accent-vermilion)_20%,transparent)]"
+              style={{ pointerEvents: "stroke" }}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") onPreview(interaction);
+              }}
+              onPointerLeave={() => onEndPreview(interaction)}
+              onFocus={() => onPreview(interaction)}
+              onBlur={() => onEndPreview(interaction)}
+              onClick={() => onToggleThread(thread)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                if (!event.repeat) onToggleThread(thread);
+              }}
+            />
+          );
+        })}
+      </svg>
+      <div className="pointer-events-none absolute inset-0">
+        {stage.nodes.map(({ node, point, column }) => {
+          const interaction: Preview = { kind: "node", id: node.id };
+          const highlighted = highlightedNodes.has(node.id);
+          const edge =
+            columns === 1
+              ? "justify-center"
+              : column === 0
+                ? "justify-start"
+                : column === columns - 1
+                  ? "justify-end"
+                  : "justify-center";
+          const edgeShift =
+            columns === 1 || (column > 0 && column < columns - 1)
+              ? "left-1/2 -translate-x-1/2"
+              : column === 0
+                ? "left-[calc(50%_-_8px)]"
+                : "right-[calc(50%_-_8px)]";
+          const style: CSSProperties = {
+            left: `${(point.x / WIDTH) * 100}%`,
+            top: `${(point.y / HEIGHT) * 100}%`,
+          };
+
+          return (
+            <button
+              key={node.id}
+              type="button"
+              style={style}
+              title={node.label}
+              aria-label={
+                node.kind === "work"
+                  ? `《${node.label}》`
+                  : `${node.label} · ${node.trail.reviewCount} 则评议`
+              }
+              data-silk-node={node.id}
+              className={`pointer-events-auto absolute flex h-[44px] min-w-[44px] -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[4px] border-0 bg-transparent p-0 motion-safe:transition-opacity [@media(pointer:coarse)]:min-h-[44px] ${FOCUS_RING} ${highlighted ? "z-20 opacity-100" : `z-10 ${hasContext ? "opacity-45" : "opacity-100"}`}`}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") onPreview(interaction);
+              }}
+              onPointerLeave={() => onEndPreview(interaction)}
+              onFocus={() => onPreview(interaction)}
+              onBlur={() => onEndPreview(interaction)}
+              onClick={() => onToggleNode(node)}
+            >
+              <NodeGlyph
+                kind={node.kind}
+                highlighted={highlighted}
+                delay={-((hash(node.id) % 360) / 100)}
+              />
+              <span
+                className={`absolute top-[calc(50%_+_12px)] flex w-max items-center ${edge} ${edgeShift}`}
+              >
+                <span
+                  className={`max-w-[min(144px,18cqw)] truncate rounded-[4px] bg-[color-mix(in_oklab,var(--bg-page)_88%,transparent)] px-1.5 py-0.5 text-[12px] leading-[1.35] backdrop-blur-[1px] ${node.kind === "work" ? "font-[family-name:var(--font-display-serif)]" : "font-[family-name:var(--font-ui)] font-medium"} ${highlighted ? "text-[var(--accent-vermilion-ink)] underline decoration-[var(--accent-vermilion-ink)] underline-offset-[3px]" : "text-[var(--ink-primary)]"}`}
+                >
+                  {node.kind === "work" ? `《${node.label}》` : node.label}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function ReviewSilkCanvas({
   workGroups,
-  teaRoomReviews = [],
+  teaRoomReviews,
   totalWorksInTrack,
   hasMoreGroups,
   loadingMore,
   onLoadMore,
   onJumpToReaderWork,
   siteCopy = SITE_COPY,
-}: Readonly<ReviewSilkCanvasProps>) {
-  const revCopy = siteCopy.pages.reviews;
-  const p4 = P4_UI_COPY.reviews;
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const isDesktop = useSyncExternalStore(subscribeDesktop, getDesktopSnapshot, () => true);
+  onJumpToReaderReview,
+}: ReviewSilkCanvasProps) {
+  const readerTitleId = useId();
+  const teaRoomTitleId = useId();
+  const graph = useMemo(() => buildGraph(workGroups), [workGroups]);
+  const stageColumns = graph.nodes.length > 24 ? 6 : graph.nodes.length > 14 ? 5 : 4;
+  const stage = useMemo(() => buildStage(graph, stageColumns), [graph, stageColumns]);
+  const [selection, setSelection] = useState<readonly string[] | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [onlySelectedThreads, setOnlySelectedThreads] = useState(false);
+  const firstRef = graph.threads[0]?.review.reviewRef;
+  const requestedRefs = selection ?? (firstRef === undefined ? [] : [firstRef]);
+  const selectedThreads = requestedRefs.flatMap((ref) => {
+    const thread = graph.byRef.get(ref);
+    return thread ? [thread] : [];
+  });
+  const selectedRefs = new Set(selectedThreads.map(({ review }) => review.reviewRef));
+  const highlightedRefs = new Set(selectedRefs);
+  const highlightedNodes = new Set<string>();
+  const activePreview =
+    preview?.kind === "node" && !graph.nodes.some(({ id }) => id === preview.id)
+      ? null
+      : preview?.kind === "thread" && !graph.byRef.has(preview.id)
+        ? null
+        : preview;
 
-  const [selectedTrailId, setSelectedTrailId] = useState<string | null>(null);
-  const [selectedWorkKey, setSelectedWorkKey] = useState<string | null>(null);
-  const [allowVerticalShort, setAllowVerticalShort] = useState(true);
-  const [drawerReview, setDrawerReview] = useState<{
-    readonly workTitle: string;
-    readonly workSlug: string;
-    readonly review: ReviewEntryViewDto;
-  } | null>(null);
-
-  const visibleGroups = useMemo(
-    () => workGroups.filter((g) => g.work.kind === "work" && g.reviews.length > 0),
-    [workGroups],
-  );
-
-  // Build reviewer constellation directory + SilkLayer trails (desktop cross-work vs narrow intra-cluster)
-  const { reviewerDirectory, silkTrails, workTrailIdsMap } = useMemo(() => {
-    const dirMap = new Map<string, { judgeDisplayName: string; anchorIds: string[] }>();
-    const intraClusterTrails: SilkTrail[] = [];
-    const workTrailMap = new Map<string, Set<string>>();
-
-    for (const group of visibleGroups) {
-      if (group.work.kind !== "work") continue;
-      const clusterAnchors: string[] = [];
-      const workTrails = new Set<string>();
-
-      for (const review of group.reviews) {
-        const anchorId = `rev:${review.reviewRef}`;
-        clusterAnchors.push(anchorId);
-        const tId = resolveDisplayTrailId(review);
-        workTrails.add(tId);
-
-        const existing = dirMap.get(tId);
-        if (existing) {
-          existing.anchorIds.push(anchorId);
-        } else {
-          dirMap.set(tId, {
-            judgeDisplayName: review.judgeDisplayName || p4.freeAliasBadge,
-            anchorIds: [anchorId],
-          });
-        }
-      }
-
-      workTrailMap.set(group.groupKey, workTrails);
-      if (clusterAnchors.length >= 2) {
-        intraClusterTrails.push({
-          id: `cluster:${group.groupKey}`,
-          label: group.work.title,
-          anchorIds: clusterAnchors,
-        });
-      }
+  if (activePreview?.kind === "node") {
+    highlightedNodes.add(activePreview.id);
+    for (const thread of graph.byNode.get(activePreview.id) ?? []) {
+      highlightedRefs.add(thread.review.reviewRef);
     }
+  } else if (activePreview?.kind === "thread") {
+    highlightedRefs.add(activePreview.id);
+  }
 
-    const directory: DisplayReviewerTrail[] = [...dirMap.entries()]
-      .map(([trailId, meta]) => ({
-        trailId,
-        judgeDisplayName: meta.judgeDisplayName,
-        reviewCount: meta.anchorIds.length,
-      }))
-      .sort(
-        (a, b) =>
-          b.reviewCount - a.reviewCount || a.judgeDisplayName.localeCompare(b.judgeDisplayName),
+  for (const ref of highlightedRefs) {
+    const thread = graph.byRef.get(ref);
+    if (!thread) continue;
+    highlightedNodes.add(thread.work.id);
+    highlightedNodes.add(thread.reviewerId);
+  }
+
+  function updateSelection(refs: readonly string[]) {
+    if (refs.length === 0) return;
+
+    setSelection((previous) => {
+      const current = new Set(
+        (previous ?? (firstRef === undefined ? [] : [firstRef])).filter((ref) =>
+          graph.byRef.has(ref),
+        ),
       );
 
-    const desktopTrails: SilkTrail[] = [];
-    for (const [trailId, meta] of dirMap.entries()) {
-      if (meta.anchorIds.length >= 2) {
-        desktopTrails.push({
-          id: trailId,
-          label: meta.judgeDisplayName,
-          anchorIds: meta.anchorIds,
-        });
+      if (refs.every((ref) => current.has(ref))) {
+        for (const ref of refs) current.delete(ref);
+      } else {
+        for (const ref of refs) current.add(ref);
       }
-    }
-    // Always also include subtle intra-cluster threads for works with single-review judges so no cluster looks orphaned
-    const combinedDesktopTrails = desktopTrails.length > 0 ? desktopTrails : intraClusterTrails;
 
-    return {
-      reviewerDirectory: directory,
-      silkTrails: isDesktop ? combinedDesktopTrails : intraClusterTrails,
-      workTrailIdsMap: workTrailMap,
-    };
-  }, [isDesktop, p4.freeAliasBadge, visibleGroups]);
+      return Array.from(current);
+    });
+  }
 
-  const activeTrailIds = useMemo(() => {
-    if (selectedTrailId) {
-      return new Set<string>([selectedTrailId]);
-    }
-    if (selectedWorkKey) {
-      if (!isDesktop) return new Set<string>([`cluster:${selectedWorkKey}`]);
-      return workTrailIdsMap.get(selectedWorkKey) ?? new Set<string>();
-    }
-    return undefined;
-  }, [isDesktop, selectedTrailId, selectedWorkKey, workTrailIdsMap]);
+  function clearSelection() {
+    setSelection([]);
+    setPreview(null);
+  }
 
-  if (visibleGroups.length === 0) {
-    if (teaRoomReviews.length > 0) {
-      return (
-        <div className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-8">
-          <h3 className="m-0 mb-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
-            {p4.teaRoomHeading}
-          </h3>
-          <div className="flex flex-col divide-y divide-[var(--border-hair)]">
-            {teaRoomReviews.map((review) => (
-              <article key={review.reviewRef} className="py-5 first:pt-1">
-                <div className="mb-1.5 flex items-baseline justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                  <span className="text-[var(--ink-primary)]">{review.judgeDisplayName}</span>
-                  <span className="font-[family-name:var(--font-mono)] text-[var(--ink-muted)] tabular-nums">
-                    {review.publishedDateLabel}
-                  </span>
-                </div>
-                <div
-                  className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
-                  dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
-                />
+  function endPreview(interaction: Preview) {
+    setPreview((current) =>
+      current?.kind === interaction.kind && current.id === interaction.id ? null : current,
+    );
+  }
+
+  const displayedWorkCount = graph.nodes.filter(({ kind }) => kind === "work").length;
+
+  return (
+    <div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
+        <section
+          aria-label="评议丝线图"
+          className="flex min-w-0 flex-col border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] lg:col-span-7 xl:col-span-8"
+        >
+          <div className="flex min-h-[49px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[var(--border-hair)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+            <div className="flex min-h-[28px] flex-wrap items-center gap-x-3">
+              <span className="inline-flex items-center gap-0.5">
+                <NodeGlyph kind="work" />
+                作品 {displayedWorkCount}/{totalWorksInTrack}
+              </span>
+              <span className="inline-flex items-center gap-0.5">
+                <NodeGlyph kind="reviewer" />
+                评委
+              </span>
+              <span role="status" aria-live="polite" aria-atomic="true">
+                已选 {selectedThreads.length} 则评议
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={onlySelectedThreads}
+                data-tone="core"
+                className={`${FOCUS_RING} cursor-pointer ${
+                  onlySelectedThreads
+                    ? "min-h-[28px] border border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] px-2 text-[12px] font-medium text-[var(--accent-vermilion-ink)] transition-colors hover:bg-[var(--bg-whisper)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                    : ACTION
+                }`}
+                onClick={() => setOnlySelectedThreads((current) => !current)}
+              >
+                仅看已选丝线
+              </button>
+              <button
+                type="button"
+                className={`${ACTION} ${FOCUS_RING}`}
+                data-tone="core"
+                disabled={selectedRefs.size === 0 && activePreview === null}
+                onClick={clearSelection}
+              >
+                清除选择
+              </button>
+              {(hasMoreGroups || loadingMore) && (
+                <button
+                  type="button"
+                  className={`${ACTION} ${FOCUS_RING}`}
+                  data-tone="core"
+                  disabled={loadingMore}
+                  aria-busy={loadingMore}
+                  onClick={onLoadMore}
+                >
+                  {loadingMore ? "加载中…" : "加载更多"}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="relative h-[560px] flex-1 bg-[var(--bg-page)] [container-type:inline-size] sm:h-[620px]">
+            <SilkStage
+              stage={stage}
+              columns={stageColumns}
+              selectedRefs={selectedRefs}
+              highlightedRefs={highlightedRefs}
+              highlightedNodes={highlightedNodes}
+              preview={activePreview}
+              onlySelectedThreads={onlySelectedThreads}
+              onPreview={setPreview}
+              onEndPreview={endPreview}
+              onToggleThread={(thread) => updateSelection([thread.review.reviewRef])}
+              onToggleNode={(node) =>
+                updateSelection(
+                  (graph.byNode.get(node.id) ?? []).map(({ review }) => review.reviewRef),
+                )
+              }
+            />
+          </div>
+        </section>
+
+        <section
+          aria-labelledby={readerTitleId}
+          className="flex h-[611px] min-w-0 flex-col border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] sm:h-[671px] lg:col-span-5 xl:col-span-4"
+        >
+          <header className="flex min-h-[49px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hair)] px-4 py-1">
+            <h2
+              id={readerTitleId}
+              className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-normal tracking-[0.04em] text-[var(--ink-primary)]"
+            >
+              展读评议 · {selectedThreads.length} 则
+            </h2>
+            <button
+              type="button"
+              className={`${ACTION} ${FOCUS_RING}`}
+              data-tone="core"
+              disabled={selectedRefs.size === 0}
+              onClick={clearSelection}
+            >
+              清空
+            </button>
+          </header>
+
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3.5">
+            {selectedThreads.length === 0 && (
+              <p className="grid min-h-full place-items-center px-2 py-4 text-center font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.82] text-[var(--ink-muted)]">
+                {graph.threads.length > 0
+                  ? "轻点左侧作品墨晕、评委线轴或丝线，在此依次展读对应评议。"
+                  : "暂无可展读的评议。"}
+              </p>
+            )}
+
+            {selectedThreads.map(({ work, review }) => (
+              <article
+                key={review.reviewRef}
+                className="space-y-2.5 rounded-[12px] border border-[var(--border-hair)] bg-[var(--bg-page)] px-4 py-3.5 transition-colors hover:border-[var(--border-control)]"
+              >
+                <header className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
+                  <div className="min-w-0 flex-1 basis-32">
+                    <h3 className="m-0 flex items-baseline gap-1.5 font-[family-name:var(--font-display-serif)] text-[0.86rem] font-medium text-[var(--ink-primary)]">
+                      <span
+                        aria-hidden="true"
+                        className="size-[5px] shrink-0 self-center rounded-full bg-[var(--accent-vermilion)]"
+                      />
+                      <span className="[overflow-wrap:anywhere]">《{work.label}》</span>
+                    </h3>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:anywhere] font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                      <span className="text-[var(--accent-vermilion-ink)]">
+                        {review.judgeDisplayName}
+                      </span>
+                      <ReviewMeta review={review} />
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      className={`${ACTION} ${FOCUS_RING}`}
+                      data-tone="core"
+                      onClick={() => {
+                        if (onJumpToReaderReview) {
+                          onJumpToReaderReview(work.workSlug, review.reviewRef);
+                        } else {
+                          onJumpToReaderWork(work.workSlug);
+                        }
+                      }}
+                    >
+                      工作台 ↗
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="移出展读"
+                      title="移出展读"
+                      data-tone="core"
+                      className={`${ACTION} ${FOCUS_RING} min-w-[28px]`}
+                      onClick={() => updateSelection([review.reviewRef])}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </header>
+                <ReviewParagraphs bodyHtml={review.bodyHtml} />
               </article>
             ))}
           </div>
-        </div>
-      );
-    }
-    return <EmptyState message={siteCopy.empty.reviewsEventEmpty} />;
-  }
-
-  const activeTrailMeta = selectedTrailId
-    ? (reviewerDirectory.find((d) => d.trailId === selectedTrailId) ?? null)
-    : null;
-
-  return (
-    <div className="flex flex-col gap-5">
-      {/* Top Control Header: Reviewer Constellation Rail + Vertical Short Review Toggle */}
-      <div className="flex flex-col justify-between gap-3 border-b border-[var(--border-hair)] pb-3 lg:flex-row lg:items-center">
-        <div
-          role="region"
-          aria-label={revCopy.allTrailsLabel}
-          className="ps-thin-scroll flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0"
-        >
-          <button
-            type="button"
-            aria-pressed={selectedTrailId === null && selectedWorkKey === null}
-            onClick={() => {
-              setSelectedTrailId(null);
-              setSelectedWorkKey(null);
-            }}
-            className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] lg:min-h-[34px] ${
-              selectedTrailId === null && selectedWorkKey === null
-                ? "border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
-                : "border-[var(--border-hair)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <span aria-hidden="true">◇</span>
-            <span>{revCopy.allTrailsLabel}</span>
-          </button>
-
-          {reviewerDirectory.slice(0, 36).map((item) => {
-            const active = selectedTrailId === item.trailId;
-            return (
-              <button
-                key={item.trailId}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setSelectedWorkKey(null);
-                  setSelectedTrailId(active ? null : item.trailId);
-                }}
-                className={`inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] lg:min-h-[34px] ${
-                  active
-                    ? "border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] text-[var(--accent-vermilion-ink)]"
-                    : "border-[var(--border-hair)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <span aria-hidden="true">◇</span>
-                <span>{item.judgeDisplayName}</span>
-                <span className="font-[family-name:var(--font-mono)] text-[11px] opacity-80 tabular-nums">
-                  {item.reviewCount}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          aria-pressed={!allowVerticalShort}
-          title={p4.silkShortVerticalTitle}
-          onClick={() => setAllowVerticalShort((prev) => !prev)}
-          className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 self-end border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] transition-colors duration-[140ms] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)] lg:min-h-[36px] lg:self-auto"
-        >
-          <Icon name="type" size={13} />
-          <span>
-            {allowVerticalShort ? revCopy.toggleVerticalShortOn : revCopy.toggleVerticalShortOff}
-          </span>
-        </button>
+        </section>
       </div>
 
-      {activeTrailMeta ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-whisper)] px-4 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
-          <span>
-            {formatSiteCopy(p4.silkActiveFilterTemplate, {
-              name: activeTrailMeta.judgeDisplayName,
-            })}
-          </span>
-          <button
-            type="button"
-            onClick={() => setSelectedTrailId(null)}
-            className="inline-flex min-h-[44px] cursor-pointer items-center border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] underline hover:text-[var(--ink-primary)] lg:min-h-[34px]"
+      {teaRoomReviews && teaRoomReviews.length > 0 && (
+        <section
+          aria-labelledby={teaRoomTitleId}
+          className="mt-5 border-t border-[var(--border-hair)] pt-5"
+        >
+          <h2
+            id={teaRoomTitleId}
+            className="m-0 font-[family-name:var(--font-display-serif)] text-[0.98rem] font-normal tracking-[0.04em] text-[var(--ink-primary)]"
           >
-            {p4.silkResetTrail}
-          </button>
-        </div>
-      ) : null}
-
-      {/* Main 2D Pure-SVG Silk Canvas (`outer 4rem > inner 1.25rem` per `refactoring-ui §3.6`) */}
-      <div
-        ref={canvasRef}
-        data-component="review-silk-canvas"
-        data-vertical-short={allowVerticalShort ? "on" : "off"}
-        className="relative overflow-x-clip border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-8 sm:px-8 sm:py-10"
-      >
-        <SilkLayer
-          containerRef={canvasRef}
-          trails={silkTrails}
-          {...(activeTrailIds ? { activeTrailIds } : {})}
-        />
-
-        <div className="relative z-[2] flex flex-col gap-16">
-          {visibleGroups.map((group, gIdx) => {
-            if (group.work.kind !== "work") return null;
-            const paddedIdx = String(group.work.indexLabel).padStart(2, "0");
-            const isWorkHighlighted = selectedWorkKey === group.groupKey;
-            const alignRight = isDesktop && gIdx % 2 === 1;
-            const byline = workBylineLabel(group);
-
-            return (
-              <section
-                key={group.groupKey}
-                aria-label={formatSiteCopy(p4.silkWorkClusterAriaTemplate, {
-                  index: paddedIdx,
-                  title: group.work.title,
-                })}
-                className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start"
-              >
-                {/* Work Core Header (`46px font-light Newsreader` semi-transparent vermilion numeral) */}
-                <div
-                  className={`flex flex-col gap-1.5 lg:col-span-3 ${
-                    alignRight ? "lg:order-2 lg:items-end lg:text-right" : "lg:order-1"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={isWorkHighlighted}
-                    onClick={() => {
-                      setSelectedTrailId(null);
-                      setSelectedWorkKey(isWorkHighlighted ? null : group.groupKey);
-                    }}
-                    className={`w-fit cursor-pointer border-0 bg-transparent p-0 font-[family-name:var(--font-en)] text-[46px] leading-[0.95] font-light tracking-[-0.03em] text-[var(--accent-vermilion)] tabular-nums transition-opacity duration-[160ms] ${
-                      isWorkHighlighted ? "opacity-95" : "opacity-40 hover:opacity-85"
-                    }`}
-                  >
-                    {paddedIdx}
-                  </button>
-
-                  <h3 className="m-0 font-[family-name:var(--font-display-serif)] text-[1.1rem] leading-[1.35] font-normal text-[var(--ink-primary)]">
-                    <Link
-                      href={`/works/${encodeURIComponent(group.work.workSlug)}`}
-                      className="text-[var(--ink-primary)] no-underline hover:text-[var(--accent-vermilion-ink)] hover:underline"
-                    >
-                      《{group.work.title}》
-                    </Link>
-                  </h3>
-
-                  {byline ? (
-                    <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                      {byline}
-                    </p>
-                  ) : null}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (group.work.kind === "work") {
-                        onJumpToReaderWork(group.work.workSlug);
-                      }
-                    }}
-                    className="mt-1 inline-flex min-h-[44px] w-fit cursor-pointer items-center border-0 bg-transparent px-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] underline-offset-[0.2em] hover:text-[var(--accent-vermilion-ink)] hover:underline lg:min-h-[36px]"
-                  >
-                    {revCopy.modeBookReader} →
-                  </button>
+            评委闲谈 · 自由评议
+          </h2>
+          <ul
+            className="m-0 mt-3.5 list-none space-y-4 p-0"
+            lang={siteCopy === SITE_COPY ? "zh-CN" : undefined}
+          >
+            {teaRoomReviews.map((review) => (
+              <li key={review.reviewRef}>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:anywhere] font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                  <span className="text-[var(--ink-primary)]">{review.judgeDisplayName}</span>
+                  <ReviewMeta review={review} />
                 </div>
-
-                {/* Frameless Staggered Review Constellation Stream */}
-                <div
-                  className={`grid grid-cols-1 gap-x-6 gap-y-5 lg:col-span-9 lg:grid-cols-9 ${
-                    alignRight ? "lg:order-1" : "lg:order-2"
-                  }`}
-                >
-                  {group.reviews.map((review, rIdx) => {
-                    const trailId = resolveDisplayTrailId(review);
-                    const isHighlighted =
-                      selectedTrailId === trailId ||
-                      (selectedWorkKey === group.groupKey && selectedTrailId === null);
-                    const isDimmed =
-                      (selectedTrailId !== null && selectedTrailId !== trailId) ||
-                      (selectedWorkKey !== null && selectedWorkKey !== group.groupKey);
-
-                    const useVertical =
-                      allowVerticalShort &&
-                      review.canVerticalShort &&
-                      !review.isLongReview &&
-                      rIdx % 2 === 1;
-
-                    // Desktop 9-col staggered span geometry (heavy reviews claim wider measure, short vertical sits compact)
-                    const colSpanClass = useVertical
-                      ? "lg:col-span-2"
-                      : review.isLongReview
-                        ? "lg:col-span-5"
-                        : "lg:col-span-4";
-
-                    const staggerClass =
-                      isDesktop && rIdx % 3 === 1
-                        ? "lg:pt-5"
-                        : isDesktop && rIdx % 3 === 2
-                          ? "lg:pt-2"
-                          : "";
-
-                    return (
-                      <article
-                        key={review.reviewRef}
-                        data-review-ref={review.reviewRef}
-                        data-vertical-layout={useVertical ? "true" : "false"}
-                        className={`flex flex-col gap-1.5 transition-opacity duration-[160ms] ${colSpanClass} ${staggerClass} ${
-                          isDimmed ? "opacity-35" : "opacity-100"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            data-silk-anchor={`rev:${review.reviewRef}`}
-                            aria-hidden="true"
-                            className={`inline-block h-2 w-2 shrink-0 border transition-colors duration-[140ms] ${
-                              isHighlighted
-                                ? "border-[var(--accent-vermilion)] bg-[var(--accent-vermilion)]"
-                                : "border-[var(--accent-vermilion)] bg-[var(--bg-sheet)]"
-                            }`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedWorkKey(null);
-                              setSelectedTrailId(selectedTrailId === trailId ? null : trailId);
-                            }}
-                            className={`cursor-pointer border-0 bg-transparent p-0 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] ${
-                              isHighlighted || review.isLongReview
-                                ? "text-[var(--accent-vermilion-ink)]"
-                                : "text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion-ink)]"
-                            }`}
-                          >
-                            {review.judgeDisplayName}
-                          </button>
-                          {review.isLongReview ? (
-                            <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
-                              ◉
-                            </span>
-                          ) : null}
-                        </div>
-
-                        {review.isLongReview ? (
-                          <div className="font-[family-name:var(--font-body-serif)] text-[15px] leading-[1.82] text-[var(--ink-primary)]">
-                            <p className="m-0">{review.excerpt60To85}</p>
-                          </div>
-                        ) : useVertical ? (
-                          <div className="ps-vertical-short-review text-[0.94rem] text-[var(--ink-primary)]">
-                            <p className="m-0">{review.excerpt60To85}</p>
-                          </div>
-                        ) : (
-                          <div
-                            className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.92rem] leading-[1.78] text-[var(--ink-secondary)] [&_p]:my-1"
-                            dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
-                          />
-                        )}
-
-                        {review.isLongReview ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (group.work.kind === "work") {
-                                setDrawerReview({
-                                  workTitle: group.work.title,
-                                  workSlug: group.work.workSlug,
-                                  review,
-                                });
-                              }
-                            }}
-                            className="inline-flex min-h-[44px] w-fit cursor-pointer items-center border-0 bg-transparent px-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] underline-offset-[0.2em] hover:text-[var(--accent-vermilion-ink)] hover:underline lg:min-h-[36px]"
-                          >
-                            {p4.silkOpenFullAction} →
-                          </button>
-                        ) : null}
-                      </article>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
-        </div>
-
-        {/* Paginated Load More for Large Historical Rounds */}
-        {hasMoreGroups ? (
-          <div className="relative z-[2] mt-10 flex justify-center border-t border-[var(--border-hair)] pt-6">
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={onLoadMore}
-              className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors duration-[140ms] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <span>
-                {loadingMore
-                  ? siteCopy.chrome.status.loadingDelayed
-                  : formatSiteCopy(p4.silkLoadMoreTemplate, {
-                      loaded: workGroups.length,
-                      total: totalWorksInTrack,
-                    })}
-              </span>
-            </button>
-          </div>
-        ) : null}
-      </div>
-
-      {/* Full Review Drawer (when clicking any heavy review excerpt on the Silk Canvas) */}
-      <PaperDrawer
-        open={drawerReview !== null}
-        onClose={() => setDrawerReview(null)}
-        title={
-          drawerReview
-            ? formatSiteCopy(p4.silkDrawerTitleTemplate, {
-                judge: drawerReview.review.judgeDisplayName,
-                work: drawerReview.workTitle,
-              })
-            : ""
-        }
-        side="right"
-      >
-        {drawerReview ? (
-          <div className="flex flex-col gap-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-hair)] pb-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-              <span>{drawerReview.review.judgeDisplayName}</span>
-              <span className="inline-flex items-baseline gap-1">
-                <span className="font-[family-name:var(--font-mono)] tabular-nums">
-                  {drawerReview.review.publishedDateLabel} · {drawerReview.review.netWordCount}
-                </span>
-                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                  字
-                </span>
-              </span>
-            </div>
-
-            <div
-              className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.96rem] leading-[1.9] text-[var(--ink-primary)]"
-              dangerouslySetInnerHTML={{ __html: drawerReview.review.bodyHtml }}
-            />
-
-            {drawerReview.review.postscripts.length > 0 ? (
-              <div className="border-t border-[var(--border-hair)] pt-4">
-                <p className="m-0 mb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                  {p4.readerPostscriptHeading}
-                </p>
-                <div className="flex flex-col gap-2">
-                  {drawerReview.review.postscripts.map((ps) => (
-                    <div
-                      key={ps.postscriptRef}
-                      className="border-l-2 border-[var(--border-hair)] pl-3 text-[0.88rem] leading-[1.75] text-[var(--ink-secondary)]"
-                    >
-                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
-                        {ps.postscript.displayAlias}：
-                      </span>
-                      <span className="font-[family-name:var(--font-body-serif)]">
-                        {ps.postscript.contentText}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="border-t border-[var(--border-hair)] pt-4">
-              <button
-                type="button"
-                onClick={() => {
-                  const slug = drawerReview.workSlug;
-                  setDrawerReview(null);
-                  onJumpToReaderWork(slug);
-                }}
-                className="inline-flex min-h-[44px] cursor-pointer items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
-              >
-                {revCopy.modeBookReader} →
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </PaperDrawer>
+                <article className="mt-1.5 inline-block w-fit max-w-[92%] space-y-1.5 rounded-[16px] rounded-tl-[4px] border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-2.5">
+                  <ReviewParagraphs bodyHtml={review.bodyHtml} />
+                </article>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

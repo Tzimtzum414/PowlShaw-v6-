@@ -41,8 +41,6 @@ import {
 } from "@/lib/ui/custom-highlight";
 import type { ReviewDraftCitation } from "@/lib/ui/review-draft-idb";
 
-type ReaderFilterKey = "all" | "long" | "cited_or_seconded" | "unreviewed";
-
 export interface ReviewBookReaderProps {
   readonly eventSlug: string;
   readonly activeTrackSlug: string;
@@ -55,7 +53,11 @@ export interface ReviewBookReaderProps {
   readonly hasMoreGroups: boolean;
   readonly loadingMore: boolean;
   readonly selectedWorkSlug: string | null;
+  readonly focusedReviewRef?: string | null;
+  readonly matrixOpen?: boolean;
+  readonly onMatrixOpenChange?: (open: boolean) => void;
   readonly onSelectWorkSlug: (workSlug: string) => void;
+  readonly onSelectReview?: (workSlug: string, reviewRef: string) => void;
   readonly onLoadMore: () => void;
   readonly viewerState: {
     readonly canWriteReview: boolean;
@@ -83,8 +85,11 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function workBylineLabel(group: ReviewWorkGroupDto): string {
   if (group.work.kind !== "work") return "";
-  if (group.work.byline.kind === "anonymous") return group.work.byline.stageAliasCode;
-  return group.work.byline.authors.map((a) => a.displayName).join(" · ");
+  if (group.work.byline.kind === "anonymous") return group.work.byline.stageAliasCode.trim();
+  return group.work.byline.authors
+    .map((a) => a.displayName.trim())
+    .filter((name) => name.length > 0)
+    .join(" · ");
 }
 
 export function ReviewBookReader({
@@ -99,7 +104,11 @@ export function ReviewBookReader({
   hasMoreGroups,
   loadingMore,
   selectedWorkSlug,
+  focusedReviewRef,
+  matrixOpen: controlledMatrixOpen,
+  onMatrixOpenChange,
   onSelectWorkSlug,
+  onSelectReview,
   onLoadMore,
   viewerState,
   viewerRole,
@@ -115,8 +124,9 @@ export function ReviewBookReader({
   const revCopy = siteCopy.pages.reviews;
   const p4 = P4_UI_COPY.reviews;
 
-  const [filter, setFilter] = useState<ReaderFilterKey>("all");
-  const [matrixOpen, setMatrixOpen] = useState(false);
+  const [localMatrixOpen, setLocalMatrixOpen] = useState(false);
+  const matrixOpen = controlledMatrixOpen ?? localMatrixOpen;
+  const setMatrixOpen = onMatrixOpenChange ?? setLocalMatrixOpen;
   const [originalDrawerOpen, setOriginalDrawerOpen] = useState(false);
   const [originalData, setOriginalData] = useState<{
     slug: string;
@@ -396,19 +406,16 @@ export function ReviewBookReader({
     activeGroup.reviews.length === 0,
   );
 
-  const filteredReviews = useMemo(() => {
-    if (!activeGroup) return [];
-    const list = activeGroup.reviews;
-    if (filter === "long") return list.filter((r) => r.isLongReview);
-    if (filter === "cited_or_seconded") {
-      return list.filter((r) => r.incomingCitations.length > 0 || r.seconds.length > 0);
-    }
-    if (filter === "unreviewed") {
-      if (activeWorkSlug && viewerReviewedWorkSlugs.includes(activeWorkSlug)) return [];
-      return list;
-    }
-    return list;
-  }, [activeGroup, activeWorkSlug, filter, viewerReviewedWorkSlugs]);
+  useEffect(() => {
+    if (!focusedReviewRef) return;
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "instant"
+      : "smooth";
+    document.getElementById(`review-${focusedReviewRef}`)?.scrollIntoView({
+      behavior,
+      block: "start",
+    });
+  }, [activeGroup, focusedReviewRef, teaRoomReviews]);
 
   const isSelfActiveWork =
     activeWorkSlug !== null && Boolean(viewerState?.mySelfWorkSlugs.includes(activeWorkSlug));
@@ -424,6 +431,7 @@ export function ReviewBookReader({
           matrixRows={matrixRows}
           workGroups={workGroups}
           enablePassTicket={enablePassTicket}
+          onSelectReview={onSelectReview}
           onSelectWorkSlug={(slug) => {
             onSelectWorkSlug(slug);
             setMatrixOpen(false);
@@ -436,11 +444,13 @@ export function ReviewBookReader({
         {/* Left 3 Cols Work Rail on `--bg-page` (`2px` vermilion active rule + `J/K` hint + Matrix & Export triggers) */}
         <aside
           aria-label={p4.readerWorksRailAria}
-          className="flex flex-col gap-4 lg:sticky lg:top-[calc(var(--shell-total-h)+1.5rem)] lg:col-span-3"
+          className="flex flex-col gap-3 border border-[var(--border-hair)] bg-[var(--surface-admin-sidebar)] p-3 lg:sticky lg:top-[calc(var(--shell-total-h)+1.5rem)] lg:col-span-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
             <span>{p4.readerWorksRailAria}</span>
-            <span className="hidden lg:inline">{p4.readerShortcutsHint}</span>
+            <span className="hidden lg:inline" title={p4.readerShortcutsHint}>
+              J / K
+            </span>
           </div>
 
           {selectableWorks.length === 0 ? (
@@ -465,7 +475,7 @@ export function ReviewBookReader({
                       }}
                       className={`flex min-h-[44px] w-full cursor-pointer items-baseline justify-between gap-2 border-0 border-l-2 px-3 py-2 text-left transition-colors duration-[120ms] ${
                         isSelected
-                          ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] text-[var(--ink-primary)]"
+                          ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] font-medium text-[var(--ink-primary)]"
                           : "border-l-transparent bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
@@ -483,7 +493,7 @@ export function ReviewBookReader({
                           {group.work.title}
                         </span>
                       </span>
-                      <span className="shrink-0 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      <span className="shrink-0 border border-[var(--border-hair)] bg-[var(--bg-page)] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
                         {isReviewedByMe ? "✓ " : ""}
                         {group.work.reviewCount}
                       </span>
@@ -514,7 +524,7 @@ export function ReviewBookReader({
             <button
               type="button"
               aria-expanded={matrixOpen}
-              onClick={() => setMatrixOpen((prev) => !prev)}
+              onClick={() => setMatrixOpen(!matrixOpen)}
               className="inline-flex min-h-[44px] cursor-pointer items-center justify-between gap-2 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
             >
               <span className="inline-flex items-center gap-1.5">
@@ -552,11 +562,15 @@ export function ReviewBookReader({
                   <h3 className="m-0 mb-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
                     {p4.teaRoomHeading}
                   </h3>
-                  <div className="flex flex-col divide-y divide-[var(--border-hair)]">
+                  <div className="flex flex-col gap-4">
                     {teaRoomReviews.map((review) => (
-                      <article key={review.reviewRef} className="py-5 first:pt-1">
-                        <div className="mb-1.5 flex items-baseline justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                          <span className="text-[var(--ink-primary)]">
+                      <article
+                        key={review.reviewRef}
+                        id={`review-${review.reviewRef}`}
+                        className="py-5 first:pt-1"
+                      >
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                          <span className="text-[var(--ink-secondary)]">
                             {review.judgeDisplayName}
                           </span>
                           <span className="font-[family-name:var(--font-mono)] text-[var(--ink-muted)] tabular-nums">
@@ -564,7 +578,7 @@ export function ReviewBookReader({
                           </span>
                         </div>
                         <div
-                          className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
+                          className="ps-prose mt-1 inline-block w-fit max-w-[92%] rounded-[16px] rounded-tl-[4px] border border-[var(--border-hair)] bg-[var(--bg-page)] px-4 py-2.5 font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
                           dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
                         />
                       </article>
@@ -576,7 +590,7 @@ export function ReviewBookReader({
           ) : (
             <WorkHoverPreviewScope className="mx-auto flex w-full max-w-[650px] flex-col gap-6">
               {/* Work Magazine Masthead */}
-              <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-[var(--border-hair)] pb-5">
+              <header className="flex flex-wrap items-baseline justify-between gap-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-4">
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-3">
                     <span className="font-[family-name:var(--font-en)] text-[2rem] leading-none font-light text-[var(--accent-vermilion)] opacity-75 tabular-nums">
@@ -592,17 +606,18 @@ export function ReviewBookReader({
                     </h2>
                   </div>
                   <p className="mt-1.5 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                    {workBylineLabel(activeGroup)} · {activeGroup.work.reviewCount} 则评议
+                    {workBylineLabel(activeGroup) ? `${workBylineLabel(activeGroup)} · ` : ""}
+                    {activeGroup.work.reviewCount} 则评议
                   </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setOriginalDrawerOpen(true)}
-                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
+                  className="ps-btn-editorial-rule inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium [@media(pointer:coarse)]:min-h-[44px]"
                 >
                   <Icon name="book-open" size={13} />
-                  <span>{p4.readerParallelOriginalAction}</span>
+                  <span>对照原文</span>
                 </button>
               </header>
 
@@ -666,39 +681,6 @@ export function ReviewBookReader({
                 </div>
               ) : null}
 
-              {/* Non-Scoring Filter Strip (Hidden when zero reviews per `refactoring-ui §8.4`) */}
-              {!isFoldedActiveGroup && activeGroup.reviews.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hair)] pb-3">
-                  {(
-                    [
-                      { key: "all", label: revCopy.filterAll },
-                      { key: "long", label: revCopy.filterLongOnly },
-                      { key: "cited_or_seconded", label: revCopy.filterCitedOrSeconded },
-                      ...(viewerState
-                        ? [{ key: "unreviewed" as const, label: revCopy.filterUnreviewedByMe }]
-                        : []),
-                    ] as const
-                  ).map((opt) => {
-                    const active = filter === opt.key;
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setFilter(opt.key)}
-                        className={`inline-flex min-h-[44px] cursor-pointer items-center border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] lg:min-h-[38px] ${
-                          active
-                            ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                            : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-
               {/* Floating Text-Selection Citation Bar (Member-Only, zero DOM mutation) */}
               {activeSelection && viewerState?.canWriteReview && activeWorkSlug ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-4 py-2.5">
@@ -750,18 +732,11 @@ export function ReviewBookReader({
               ) : null}
 
               {/* Frameless Magazine Review Stream */}
-              {!isFoldedActiveGroup && filteredReviews.length === 0 ? (
-                <EmptyState
-                  message={
-                    activeGroup.reviews.length > 0
-                      ? siteCopy.empty.reviewsFiltered
-                      : siteCopy.empty.reviewsEventEmpty
-                  }
-                  showWatermark={false}
-                />
+              {!isFoldedActiveGroup && activeGroup.reviews.length === 0 ? (
+                <EmptyState message={siteCopy.empty.reviewsEventEmpty} showWatermark={false} />
               ) : !isFoldedActiveGroup ? (
-                <div className="flex flex-col divide-y divide-[var(--border-hair)]">
-                  {filteredReviews.map((review) => {
+                <div className="divide-y divide-[var(--border-hair)] bg-[var(--bg-sheet)]">
+                  {activeGroup.reviews.map((review) => {
                     const isSeconded = secondedSet.has(review.reviewRef);
                     const totalSeconds = secondDeltaMap[review.reviewRef] ?? review.seconds.length;
                     const psExpanded = Boolean(expandedPostscripts[review.reviewRef]);
@@ -770,82 +745,17 @@ export function ReviewBookReader({
                       : review.postscripts.slice(0, 3);
                     const hiddenPsCount = Math.max(0, review.postscripts.length - 3);
                     const isEditingPostscript = openPostscriptComposerRef === review.reviewRef;
+                    const isFocused = focusedReviewRef === review.reviewRef;
 
-                    return (
-                      <article
-                        key={review.reviewRef}
-                        data-review-id={review.reviewRef}
-                        className={`py-7 first:pt-2 ${
-                          review.isLongReview
-                            ? "border-l-2 border-l-[var(--accent-vermilion)] pl-4 sm:pl-5"
-                            : ""
-                        }`}
-                      >
-                        {/* Review Byline Row */}
-                        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-                          <div className="flex flex-wrap items-baseline gap-2">
-                            {review.judgeAuthorLink ? (
-                              <Link
-                                href={`/authors/${encodeURIComponent(review.judgeAuthorLink.slug)}`}
-                                className={`font-[family-name:var(--font-display-serif)] text-[1rem] font-medium no-underline hover:underline ${
-                                  review.isLongReview
-                                    ? "text-[var(--accent-vermilion-ink)]"
-                                    : "text-[var(--ink-primary)]"
-                                }`}
-                              >
-                                {review.judgeDisplayName}
-                              </Link>
-                            ) : (
-                              <span
-                                className={`font-[family-name:var(--font-display-serif)] text-[1rem] font-medium ${
-                                  review.isLongReview
-                                    ? "text-[var(--accent-vermilion-ink)]"
-                                    : "text-[var(--ink-primary)]"
-                                }`}
-                              >
-                                {review.judgeDisplayName}
-                              </span>
-                            )}
-
-                            {review.isLongReview ? (
-                              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
-                                ◉ {p4.readerLongReviewBadge}
-                              </span>
-                            ) : null}
-
-                            {enablePassTicket && review.passVote ? (
-                              <span className="border border-[var(--border-control)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                                {review.passVote === "pass"
-                                  ? revCopy.votePass
-                                  : review.passVote === "fail"
-                                    ? revCopy.voteFail
-                                    : revCopy.voteAbstain}
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <div className="flex items-center gap-3 text-[var(--ink-muted)]">
-                            <span className="inline-flex items-baseline gap-0.5">
-                              <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
-                                {review.netWordCount}
-                              </span>
-                              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                                字
-                              </span>
-                            </span>
-                            <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
-                              {review.publishedDateLabel}
-                            </span>
-                          </div>
-                        </div>
-
+                    const reviewProse = (
+                      <div className="min-w-0">
                         {/* Outgoing Citations */}
                         {review.outgoingCitations.length > 0 ? (
                           <div className="mb-3 flex flex-col gap-1.5">
                             {review.outgoingCitations.map((cit) => (
                               <div
                                 key={cit.citationRef}
-                                className="border-l-2 border-[var(--border-control)] bg-[var(--bg-whisper)] px-3 py-2 font-[family-name:var(--font-body-serif)] text-[0.86rem] text-[var(--ink-secondary)]"
+                                className="rounded-[10px] border-l-2 border-[var(--border-control)] bg-[var(--bg-whisper)] px-3 py-2 font-[family-name:var(--font-body-serif)] text-[0.86rem] text-[var(--ink-secondary)]"
                               >
                                 {cit.citation.kind === "removed" ? (
                                   <span>{cit.citation.label}</span>
@@ -891,7 +801,7 @@ export function ReviewBookReader({
                         />
 
                         {/* Review Interaction Footer (Incoming Citations, Second, Postscript, Edit Own) */}
-                        <div className="mt-4 flex flex-wrap items-center gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                        <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
                           {review.incomingCitations.length > 0 ? (
                             <button
                               type="button"
@@ -1077,6 +987,61 @@ export function ReviewBookReader({
                             </div>
                           </div>
                         ) : null}
+                      </div>
+                    );
+
+                    return (
+                      <article
+                        key={review.reviewRef}
+                        id={`review-${review.reviewRef}`}
+                        data-review-id={review.reviewRef}
+                        data-focused-review={isFocused ? "true" : undefined}
+                        className={`grid scroll-mt-[calc(var(--shell-total-h)+1.5rem)] grid-cols-1 gap-3 py-6 transition-colors duration-[220ms] sm:grid-cols-[136px_minmax(0,1fr)] sm:gap-6 ${
+                          isFocused
+                            ? "-mx-4 rounded-r-lg border-l-2 border-l-[var(--accent-vermilion)] bg-[var(--bg-whisper)] px-4"
+                            : ""
+                        }`}
+                      >
+                        <div className="flex flex-col gap-1.5 sm:border-r sm:border-[var(--border-hair)] sm:pr-4">
+                          <div className="flex items-center gap-1.5 font-[family-name:var(--font-display-serif)] text-[0.96rem] font-medium text-[var(--ink-primary)] [overflow-wrap:anywhere]">
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.35"
+                              strokeLinecap="square"
+                              strokeLinejoin="miter"
+                              className="h-[13px] w-[13px] shrink-0 text-[var(--accent-vermilion-ink)]"
+                            >
+                              <path d="M13 3C10 3.2 7 5.2 5.2 8.6L3.5 13l4.4-1.7C11.3 9.5 13.3 6.5 13.5 3.5Z" />
+                              <path d="M3.5 13L10 6.5" />
+                            </svg>
+                            {review.judgeAuthorLink ? (
+                              <Link
+                                href={`/authors/${encodeURIComponent(review.judgeAuthorLink.slug)}`}
+                                className="text-[var(--ink-primary)] no-underline hover:underline"
+                              >
+                                {review.judgeDisplayName}
+                              </Link>
+                            ) : (
+                              <span>{review.judgeDisplayName}</span>
+                            )}
+                          </div>
+                          <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+                            {review.netWordCount} 字 · {review.publishedDateLabel}
+                          </p>
+                          {enablePassTicket && review.passVote ? (
+                            <span className="w-fit rounded-full border border-[var(--border-control)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                              {review.passVote === "pass"
+                                ? revCopy.votePass
+                                : review.passVote === "fail"
+                                  ? revCopy.voteFail
+                                  : revCopy.voteAbstain}
+                            </span>
+                          ) : null}
+                        </div>
+                        {reviewProse}
                       </article>
                     );
                   })}
@@ -1089,11 +1054,11 @@ export function ReviewBookReader({
                   <h3 className="m-0 mb-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
                     {p4.teaRoomHeading}
                   </h3>
-                  <div className="flex flex-col divide-y divide-[var(--border-hair)]">
+                  <div className="flex flex-col gap-4">
                     {teaRoomReviews.map((review) => (
                       <article key={review.reviewRef} className="py-4 first:pt-1">
-                        <div className="mb-1.5 flex items-baseline justify-between gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                          <span className="text-[var(--ink-primary)]">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                          <span className="text-[var(--ink-secondary)]">
                             {review.judgeDisplayName}
                           </span>
                           <span className="font-[family-name:var(--font-mono)] text-[var(--ink-muted)] tabular-nums">
@@ -1101,7 +1066,7 @@ export function ReviewBookReader({
                           </span>
                         </div>
                         <div
-                          className="ps-prose font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
+                          className="ps-prose mt-1 inline-block w-fit max-w-[92%] rounded-[16px] rounded-tl-[4px] border border-[var(--border-hair)] bg-[var(--bg-page)] px-4 py-2.5 font-[family-name:var(--font-body-serif)] text-[0.94rem] leading-[1.85] text-[var(--ink-secondary)]"
                           dangerouslySetInnerHTML={{ __html: review.bodyHtml }}
                         />
                       </article>

@@ -293,7 +293,7 @@ export function SearchDirectoryClient({
 
         {/* AO3 Multi-Dimensional Include / Exclude Filter Drawer (collapsible on mobile, always accessible) */}
         <div
-          className={`grid grid-cols-1 gap-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4 lg:grid-cols-2 ${
+          className={`grid grid-cols-1 gap-4 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-4 lg:grid-cols-2 ${
             filtersOpen ? "grid" : "hidden lg:grid"
           }`}
         >
@@ -326,8 +326,8 @@ export function SearchDirectoryClient({
                       }
                       className={`min-h-[32px] cursor-pointer border px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium max-sm:min-h-[44px] ${
                         active
-                          ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                          : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)]"
+                          ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                          : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-subtle-strong)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {cat === "powlshaw_main" ? p3.categoryMain : p3.categorySpecial}
@@ -381,8 +381,8 @@ export function SearchDirectoryClient({
                       }
                       className={`min-h-[32px] cursor-pointer border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium max-sm:min-h-[44px] ${
                         active
-                          ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                          : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)]"
+                          ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                          : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-subtle-strong)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {trackLabels[track]}

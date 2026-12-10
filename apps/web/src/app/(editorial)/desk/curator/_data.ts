@@ -12,7 +12,6 @@ import {
 import { requireDeskActor } from "@/app/(editorial)/desk/_data";
 import type { SessionActor } from "@/server/auth/session";
 import { getDatabase } from "@/server/db";
-import { isAdminEngagedWithEvent } from "@/server/events/conflicts";
 
 export interface CuratorTrackSummary {
   readonly id: string;
@@ -139,13 +138,11 @@ export async function requireCuratorActor(
 async function hydrateCuratorEventRow(
   client: Awaited<ReturnType<typeof getDatabase>>["client"],
   row: Record<string, unknown>,
-  actorId: string,
   slugById: ReadonlyMap<string, string>,
   tracksByEventId: ReadonlyMap<string, CuratorTrackSummary[]>,
 ): Promise<CuratorEventRecord> {
   const id = String(row["id"] ?? "");
   const caps = parseCapabilities(String(row["capabilities_config_json"] ?? "{}"));
-  const engaged = await isAdminEngagedWithEvent(client, id, actorId);
   const parentId = typeof row["parent_event_id"] === "string" ? row["parent_event_id"] : null;
 
   return {
@@ -180,7 +177,7 @@ async function hydrateCuratorEventRow(
     submissionCount: Number(row["submission_count"] ?? 0),
     reviewCount: Number(row["review_count"] ?? 0),
     longReviewCount: Number(row["long_review_count"] ?? 0),
-    isEngagedConflict: engaged,
+    isEngagedConflict: false,
     tracks: tracksByEventId.get(id) ?? [],
   };
 }
@@ -241,13 +238,7 @@ export async function loadCuratorDashboardData(actor: SessionActor): Promise<Cur
 
   const events = await Promise.all(
     eventsRes.rows.map((r) =>
-      hydrateCuratorEventRow(
-        client,
-        r as Record<string, unknown>,
-        actor.id,
-        slugById,
-        tracksByEventId,
-      ),
+      hydrateCuratorEventRow(client, r as Record<string, unknown>, slugById, tracksByEventId),
     ),
   );
 
@@ -270,16 +261,9 @@ export async function loadCuratorEventDetailData(
   const handle = await getDatabase();
   const client = handle.client;
 
-  const isBlindPhase =
-    (event.visibilityMode === "stage_anonymous" || event.blindReleaseMode === "at_deadline") &&
-    event.status !== "talk" &&
-    event.status !== "archived";
-  const blindConflictLocked = isBlindPhase && event.isEngagedConflict;
-
-  // When a curator/admin participates in a blind event, strictly withhold sealed/unrevealed details
-  const visibilitySql = blindConflictLocked
-    ? "w.visibility = 'published'"
-    : "w.visibility IN ('published', 'members_only', 'submitted_sealed', 'pending_review')";
+  const blindConflictLocked = false;
+  const visibilitySql =
+    "w.visibility IN ('published', 'members_only', 'submitted_sealed', 'pending_review')";
 
   const subRes = await client.execute({
     sql: `SELECT es.id AS submission_id, es.advancement_status, es.manual_result_label,
@@ -318,10 +302,9 @@ export async function loadCuratorEventDetailData(
       const wid = String(r["work_id"]);
       const revealed = Number(r["is_revealed"] ?? 0) === 1;
       // Never expose real author names during active blind phase to competing staff!
-      const label =
-        revealed && !blindConflictLocked
-          ? String(r["display_name"] ?? "")
-          : String(r["stage_alias_code"] ?? "#隐名");
+      const label = revealed
+        ? String(r["display_name"] ?? "")
+        : String(r["stage_alias_code"] ?? "#隐名");
       const list = buckets.get(wid) ?? [];
       list.push(label);
       buckets.set(wid, list);

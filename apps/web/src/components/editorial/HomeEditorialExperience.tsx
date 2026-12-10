@@ -7,26 +7,28 @@ import { Stamp } from "@/components/primitives/Stamp";
 import { PRIMARY_TOWER_PLATE } from "@/components/editorial/HomeVisualCatalog";
 import { HomeEditionNumeral } from "@/components/editorial/HomeEditionNumeral";
 import { LiteraryClockWidget } from "@/components/editorial/LiteraryClockWidget";
-import { formatSiteCopy, P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
 
-export interface UnifiedChronicleYearRow {
+interface ChronicleLink {
+  readonly slug: string;
+  readonly label: string;
+  readonly href: string;
+}
+
+export interface MainChronicleYearRow {
   readonly year: number;
-  readonly mainEdition: {
-    readonly editionNumber: number;
-    readonly title: string;
-    readonly href: string;
-  } | null;
-  readonly specialEvents: readonly {
-    readonly slug: string;
-    readonly title: string;
-    readonly href: string;
-  }[];
-  readonly specialCount: number;
+  readonly editions: readonly ChronicleLink[];
+}
+
+export interface SpecialActivityYearRow {
+  readonly year: number;
+  readonly activities: readonly ChronicleLink[];
 }
 
 export interface HomeEditorialExperienceProps {
   readonly data: HomePageViewDto;
-  readonly chronicleRows: readonly UnifiedChronicleYearRow[];
+  readonly mainChronicleRows: readonly MainChronicleYearRow[];
+  readonly specialActivityRows: readonly SpecialActivityYearRow[];
   readonly initialClockQuote: LiteraryClockQuoteDto | null;
   readonly siteCopy?: SiteCopyCatalog;
 }
@@ -38,22 +40,48 @@ function formatBylineText(work: HomePageViewDto["recentWorks"][number]): string 
   return work.bylines.authors.map((a) => a.displayName).join("、");
 }
 
+function ChronicleRow({
+  year,
+  entries,
+  tone = "core",
+}: Readonly<{ year: number; entries: readonly ChronicleLink[]; tone?: "core" | "indigo" }>) {
+  return (
+    <li className="grid grid-cols-[4.75rem_minmax(0,1fr)] items-baseline gap-x-3 border-b border-[var(--border-hair)] px-4 py-3 transition-colors last:border-b-0 hover:bg-[var(--bg-whisper)] focus-within:bg-[var(--bg-whisper)] sm:grid-cols-[4.75rem_minmax(0,1fr)_4.75rem]">
+      <span className="w-[4.75rem] font-[family-name:var(--font-edition-numeral)] text-[1rem] text-[var(--ink-primary)] tabular-nums">
+        {year}
+      </span>
+      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2 sm:justify-center sm:text-center">
+        {entries.map((entry) => (
+          <Link
+            key={entry.slug}
+            href={entry.href}
+            data-tone={tone}
+            className="ps-sweep-link font-[family-name:var(--font-body-serif)] text-[0.94rem] text-[var(--ink-primary)] no-underline"
+          >
+            {entry.label}
+          </Link>
+        ))}
+      </div>
+    </li>
+  );
+}
+
 /*
  * Refactoring UI Workflow B Constraint Brief (Final Locked V6 `/home` + User Alignment):
  * - Exclusive Cover: H-02 custom hero slot if configured, defaulting to locked 3D Inverted Tokyo Tower
  *   (`α` Coaxial Vermilion + `L2` Viewport-Right Bleed + Extended Left Base Leg).
- * - Editable cover eyebrow (`copy.pages.home.mainEventEyebrow`, default `破晓·PawlkMon Going`),
+ * - Editable cover eyebrow (`copy.pages.home.mainEventEyebrow`, default `Fly Me to Moon`),
  *   Georgia 400 (`<= 9rem`) giant numeral with conditional `>= 1024px` `<ViewTransition>`,
  *   enhanced primary `ArictiaButton` (`阅读当期作品`) + two spine-underline actions (`评议区` / `提问箱`).
  * - Pure-whitespace Literary Clock (`LiteraryClockWidget`: zero 4-char label, Calvino 10-line fallback).
  * - Recent Works: 12 real DB published works, pure typography rows (zero track icons) + `motif_tag`, empty `暂无`.
- * - Scheme B Unified 10-Year Chronicle Table (`2026→2017`): `gilatod.art`-inspired whisper-gray header strip +
- *   `1px` horizontal hairlines uniting `年份 ｜ 破晓正赛 ｜ 历年活动`.
+ * - Separate main-edition and special-activity chronicles grouped by year.
  * - Native `<details>` accordion Bulletins (`暂无` empty state).
  */
 export function HomeEditorialExperience({
   data,
-  chronicleRows,
+  mainChronicleRows,
+  specialActivityRows,
   initialClockQuote,
   siteCopy = SITE_COPY,
 }: Readonly<HomeEditorialExperienceProps>) {
@@ -63,8 +91,8 @@ export function HomeEditorialExperience({
 
   const { cover, recentWorks, bulletins } = data;
   const coverEyebrow = homeCopy.mainEventEyebrow;
-  const coverNumeral = cover.numeral || p3.coverNumeralFallback;
-  const coverTitle = cover.title || homeCopy.offseasonTitle;
+  const coverNumeral = "10";
+  const coverTitle = homeCopy.offseasonTitle;
   const directoryHref = cover.links[0]?.href ?? "/powlshaw";
   const reviewsHref = cover.eventSlug
     ? `/reviews/${encodeURIComponent(cover.eventSlug)}`
@@ -81,11 +109,11 @@ export function HomeEditorialExperience({
           UPPER STAGE: Hero Cover (H-02 / Locked 3D Inverted Tokyo Tower) +
           Pure-Whitespace Literary Clock + Recent Works
           ══════════════════════════════════════════════════════════════════════ */}
-      <div className="relative overflow-x-clip">
+      <div className="relative">
         {cover.heroImagePath ? (
           <figure
             aria-label={coverTitle}
-            className="pointer-events-none absolute top-0 -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px] lg:right-[calc(50%-50vw)] lg:w-[62.707vw] lg:max-w-[940.6px]"
+            className="pointer-events-none absolute top-0 -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px]"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -99,13 +127,13 @@ export function HomeEditorialExperience({
         ) : (
           <figure
             aria-label="倒悬东京塔视觉主图"
-            className="pointer-events-none absolute top-0 -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px] lg:right-[calc(50%-50vw)] lg:w-[62.707vw] lg:max-w-[940.6px]"
+            className="pointer-events-none absolute top-0 -right-[20px] z-[5] block w-[70.2vw] max-w-[339px] select-none sm:-right-[24px] sm:w-[60.2vw] sm:max-w-[552px]"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={PRIMARY_TOWER_PLATE.daySrc}
               srcSet={`${PRIMARY_TOWER_PLATE.daySrc1x} 908w, ${PRIMARY_TOWER_PLATE.daySrc} 1816w, ${PRIMARY_TOWER_PLATE.daySrc3x} 2724w`}
-              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(62.707vw, 940.6px)"
+              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(720px, 58vw)"
               width={PRIMARY_TOWER_PLATE.width}
               height={PRIMARY_TOWER_PLATE.height}
               alt="破晓倒悬东京塔"
@@ -117,7 +145,7 @@ export function HomeEditorialExperience({
             <img
               src={PRIMARY_TOWER_PLATE.nightSrc}
               srcSet={`${PRIMARY_TOWER_PLATE.nightSrc1x} 908w, ${PRIMARY_TOWER_PLATE.nightSrc} 1816w, ${PRIMARY_TOWER_PLATE.nightSrc3x} 2724w`}
-              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(62.707vw, 940.6px)"
+              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(720px, 58vw)"
               width={PRIMARY_TOWER_PLATE.width}
               height={PRIMARY_TOWER_PLATE.height}
               alt="破晓倒悬东京塔（夜间窑红版）"
@@ -131,11 +159,11 @@ export function HomeEditorialExperience({
         {/* 1. HERO · 本期排印封面 */}
         <section
           aria-labelledby="home-issue-title"
-          className="relative z-[10] flex min-h-[clamp(260px,38vh,340px)] flex-col justify-between pt-[clamp(1.6rem,4vh,3rem)] pb-6 sm:min-h-[clamp(390px,52vh,520px)] sm:pb-7"
+          className="relative z-[10] flex min-h-[clamp(260px,38vh,340px)] flex-col justify-between pt-[clamp(2.6rem,6vh,4.4rem)] pb-6 sm:min-h-[clamp(390px,52vh,520px)] sm:pb-7"
         >
           <div className="max-w-[68%] sm:max-w-[56%] lg:max-w-[52%]">
             {/* Editable Current Activity / Issue Eyebrow */}
-            <p className="m-0 mb-3 flex flex-wrap items-center gap-2 font-[family-name:var(--font-body-serif)] text-[0.9rem] font-normal tracking-[0.12em] text-[var(--accent-vermilion-ink)]">
+            <p className="m-0 mb-2 flex flex-wrap items-center gap-2 font-[family-name:var(--font-body-serif)] text-[1.06rem] font-normal tracking-[0.12em] text-[var(--accent-vermilion-ink)] sm:text-[1.15rem]">
               <span>{coverEyebrow}</span>
             </p>
 
@@ -174,22 +202,24 @@ export function HomeEditorialExperience({
               ) : null}
 
               {/* Enhanced Primary Ritual CTA + Two Spine-Underline Secondary Actions */}
-              <div className="mt-7 flex flex-wrap items-center gap-x-7 gap-y-3">
+              <div className="mt-7 flex flex-wrap items-center gap-x-7 gap-y-3 pl-[6px]">
                 <ArictiaButton href={directoryHref} leadingGlyph="✥">
                   {homeCopy.enterDirectoryLink}
                 </ArictiaButton>
-                <Link href={reviewsHref} className="ps-spine-action">
-                  <span>{homeCopy.enterReviewsLink}</span>
-                  <span aria-hidden="true" className="ps-spine-action__arrow">
-                    →
-                  </span>
-                </Link>
-                <Link href={askboxHref} className="ps-spine-action">
-                  <span>{homeCopy.enterAskboxLink}</span>
-                  <span aria-hidden="true" className="ps-spine-action__arrow">
-                    →
-                  </span>
-                </Link>
+                <div className="ml-4 flex items-center gap-x-7 sm:ml-6">
+                  <Link href={reviewsHref} className="ps-spine-action">
+                    <span>{homeCopy.enterReviewsLink}</span>
+                    <span aria-hidden="true" className="ps-spine-action__arrow">
+                      →
+                    </span>
+                  </Link>
+                  <Link href={askboxHref} className="ps-spine-action">
+                    <span>{homeCopy.enterAskboxLink}</span>
+                    <span aria-hidden="true" className="ps-spine-action__arrow">
+                      →
+                    </span>
+                  </Link>
+                </div>
               </div>
             </div>
           </div>
@@ -211,7 +241,7 @@ export function HomeEditorialExperience({
               </h2>
               <Link
                 href="/search"
-                className="font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] underline decoration-[var(--border-control)] underline-offset-[0.24em] transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:decoration-[var(--accent-vermilion-ink)]"
+                className="ps-sweep-link border-b border-[var(--border-control)] pb-0.5 font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] no-underline"
               >
                 {homeCopy.viewAllWorksLink}
               </Link>
@@ -222,61 +252,68 @@ export function HomeEditorialExperience({
                 <EmptyState message={emptyCopy.homeRecentWorks} />
               </div>
             ) : (
-              <div className="mt-4 border-y border-[var(--border-panel)] bg-[var(--bg-panel)]">
-                {recentWorks.map((work, idx) => (
-                  <div
-                    key={work.slug}
-                    className={
-                      idx < recentWorks.length - 1 ? "border-b border-[var(--row-rule-l3)]" : ""
-                    }
-                  >
-                    <Link
-                      href={`/works/${encodeURIComponent(work.slug)}`}
-                      className="ps-work-row group relative flex min-h-[48px] flex-col justify-center gap-1 px-4 py-2.5 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-panel-hover)] sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
+              <div className="mt-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)]">
+                {recentWorks.map((work, idx) => {
+                  const bylineText = formatBylineText(work);
+                  return (
+                    <div
+                      key={work.slug}
+                      className={
+                        idx < recentWorks.length - 1 ? "border-b border-[var(--row-rule-l3)]" : ""
+                      }
                     >
-                      <div className="flex min-w-0 items-baseline gap-3">
-                        <span className="w-[1.8rem] shrink-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                      <Link
+                        href={`/works/${encodeURIComponent(work.slug)}`}
+                        className="ps-work-row group relative grid min-h-[48px] grid-cols-[2.5rem_minmax(0,1fr)] content-center items-baseline gap-y-1 px-4 py-2.5 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:grid-cols-[8.5rem_minmax(0,1fr)_8.5rem] sm:gap-x-4"
+                      >
+                        <span className="w-[2.5rem] font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums sm:col-start-1 sm:row-start-1">
                           {work.indexLabel}
                         </span>
-                        <span className="ps-work-row-title truncate font-[family-name:var(--font-display-serif)] text-[1rem] tracking-[0.02em] text-[var(--ink-primary)]">
-                          {work.title}
-                        </span>
-                        {work.isFinalist ? (
-                          <Stamp variant="finalist" className="shrink-0 whitespace-nowrap" />
-                        ) : null}
-                      </div>
+                        <div className="flex min-w-0 items-baseline gap-3 sm:contents">
+                          <span className="ps-work-row-title truncate font-[family-name:var(--font-display-serif)] text-[1rem] tracking-[0.02em] text-[var(--ink-primary)] sm:col-start-2 sm:row-start-1 sm:text-center">
+                            {work.title}
+                          </span>
+                          {work.isFinalist ? (
+                            <Stamp
+                              variant="finalist"
+                              className="shrink-0 whitespace-nowrap sm:col-start-1 sm:row-start-1 sm:ml-[2.5rem] sm:justify-self-start"
+                            />
+                          ) : null}
+                        </div>
 
-                      <div className="flex shrink-0 items-baseline justify-between gap-3 pl-[2.55rem] sm:justify-end sm:pl-0">
-                        {work.motifTag ? (
-                          <span className="font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-muted)]">
-                            {work.motifTag}
+                        <div className="col-start-2 flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1 [overflow-wrap:anywhere] sm:col-start-3 sm:row-start-1 sm:justify-end sm:text-right">
+                          {work.motifTag ? (
+                            <span className="font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-muted)]">
+                              {work.motifTag}
+                            </span>
+                          ) : null}
+                          {bylineText ? (
+                            <span className="font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)]">
+                              {bylineText}
+                            </span>
+                          ) : null}
+                          <span className="hidden shrink-0 items-baseline gap-0.5 text-[var(--ink-muted)] sm:inline-flex">
+                            <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
+                              {work.wordCount.toLocaleString("en-US")}
+                            </span>
+                            <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                              字
+                            </span>
                           </span>
-                        ) : null}
-                        <span className="font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)]">
-                          {formatBylineText(work)}
-                        </span>
-                        <span className="hidden items-baseline gap-0.5 text-[var(--ink-muted)] sm:inline-flex">
-                          <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
-                            {work.wordCount.toLocaleString("en-US")}
-                          </span>
-                          <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                            字
-                          </span>
-                        </span>
-                      </div>
-                    </Link>
-                  </div>
-                ))}
+                        </div>
+                      </Link>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
         </section>
       </div>
 
-      {/* 4. UNIFIED 10-YEAR CHRONICLE TABLE · 方案 B「十年合轴编年表」（2026→2017） */}
       <section aria-labelledby="home-chronicle-heading" className="relative z-[10] mt-14">
-        <div className="w-full border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
-          <div className="flex items-baseline justify-between gap-4">
+        <div className="ps-home-track border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
             <h2
               id="home-chronicle-heading"
               className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] leading-none font-normal tracking-[0.12em] text-[var(--ink-primary)]"
@@ -284,103 +321,52 @@ export function HomeEditorialExperience({
               {homeCopy.chronicleEyebrow}
             </h2>
             <Link
+              href="/powlshaw"
+              className="ps-sweep-link border-b border-[var(--border-control)] pb-0.5 font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] no-underline"
+            >
+              {p3.chronicleAllMainLink}
+            </Link>
+          </div>
+
+          <ul className="m-0 mt-4 list-none border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-0">
+            {mainChronicleRows.map((row) => (
+              <ChronicleRow key={row.year} year={row.year} entries={row.editions} />
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <section aria-labelledby="home-activities-heading" className="relative z-[10] mt-14">
+        <div className="ps-home-track border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+            <h2
+              id="home-activities-heading"
+              className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] leading-none font-normal tracking-[0.12em] text-[var(--ink-primary)]"
+            >
+              {homeCopy.chronicleSpecialLabel}
+            </h2>
+            <Link
               href="/events"
-              className="font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] underline decoration-[var(--border-control)] underline-offset-[0.24em] transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:decoration-[var(--accent-vermilion-ink)]"
+              data-tone="core"
+              className="ps-sweep-link border-b border-[var(--border-control)] pb-0.5 font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] no-underline"
             >
               {p3.chronicleAllEventsLink}
             </Link>
           </div>
 
-          <div className="mt-4 overflow-x-auto border-y border-[var(--border-panel)] bg-[var(--bg-panel)]">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b border-[var(--border-hair)] bg-[var(--bg-whisper)]">
-                  <th
-                    scope="col"
-                    className="w-[5.25rem] px-4 py-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]"
-                  >
-                    {p3.chronicleColYear}
-                  </th>
-                  <th
-                    scope="col"
-                    className="px-4 py-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]"
-                  >
-                    {p3.chronicleColMain}
-                  </th>
-                  <th
-                    scope="col"
-                    className="px-4 py-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]"
-                  >
-                    {p3.chronicleColSpecial}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {chronicleRows.map((row, idx) => (
-                  <tr
-                    key={row.year}
-                    className={`group relative transition-colors duration-[120ms] hover:bg-[var(--bg-panel-hover)] ${
-                      idx < chronicleRows.length - 1 ? "border-b border-[var(--row-rule-l3)]" : ""
-                    }`}
-                  >
-                    <th
-                      scope="row"
-                      className="border-l-2 border-transparent px-4 py-3 align-baseline font-[family-name:var(--font-edition-numeral)] text-[1rem] font-normal text-[var(--ink-primary)] tabular-nums transition-colors duration-[120ms] group-hover:border-l-[var(--accent-vermilion)]"
-                    >
-                      {row.year}
-                    </th>
-                    <td className="px-4 py-3 align-baseline font-[family-name:var(--font-body-serif)] text-[0.94rem] text-[var(--ink-primary)]">
-                      {row.mainEdition ? (
-                        <Link
-                          href={row.mainEdition.href}
-                          className="inline-flex flex-wrap items-baseline gap-2 text-[var(--ink-primary)] underline decoration-[var(--border-control)] underline-offset-[0.24em] transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:decoration-[var(--accent-vermilion-ink)]"
-                        >
-                          <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--accent-vermilion-ink)] tabular-nums">
-                            {String(row.mainEdition.editionNumber).padStart(2, "0")}
-                          </span>
-                          <span>{row.mainEdition.title}</span>
-                        </Link>
-                      ) : (
-                        <span className="text-[var(--ink-muted)]">{p3.chronicleEmptyCell}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 align-baseline font-[family-name:var(--font-body-serif)] text-[0.9rem] text-[var(--ink-secondary)]">
-                      {row.specialEvents.length > 0 ? (
-                        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                          {row.specialEvents.map((ev) => (
-                            <Link
-                              key={ev.slug}
-                              href={ev.href}
-                              className="text-[var(--ink-secondary)] underline decoration-[var(--border-control)] underline-offset-[0.24em] transition-colors duration-[140ms] hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]"
-                            >
-                              {ev.title}
-                            </Link>
-                          ))}
-                        </div>
-                      ) : row.specialCount > 0 ? (
-                        <Link
-                          href="/events"
-                          className="text-[var(--ink-secondary)] underline decoration-[var(--border-control)] underline-offset-[0.24em] hover:text-[var(--ink-primary)]"
-                        >
-                          {formatSiteCopy(p3.chronicleSpecialCountTemplate, {
-                            count: row.specialCount,
-                          })}
-                        </Link>
-                      ) : (
-                        <span className="text-[var(--ink-muted)]">{p3.chronicleEmptyCell}</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="mt-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)]">
+            <ul className="m-0 list-none p-0">
+              {specialActivityRows.map((row) => (
+                <ChronicleRow key={row.year} year={row.year} entries={row.activities} />
+              ))}
+            </ul>
           </div>
         </div>
       </section>
 
       {/* 5. BULLETINS · 公告（手风琴展开） */}
       <section aria-labelledby="home-bulletins-heading" className="relative z-[10] mt-14">
-        <div className="w-full border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
+        <div className="ps-home-track border-t-2 border-[var(--ink-primary)] pt-[var(--spacing-h)]">
           <h2
             id="home-bulletins-heading"
             className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] leading-none font-normal tracking-[0.12em] text-[var(--ink-primary)]"

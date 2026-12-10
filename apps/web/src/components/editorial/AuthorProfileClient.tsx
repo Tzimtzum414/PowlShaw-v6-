@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import type { AuthorOwnershipDto, AuthorProfileViewDto } from "@powlshaw/contracts";
 import { AskboxManageDrawer } from "@/components/askbox/AskboxManageDrawer";
 import { WashiAskbox } from "@/components/askbox/WashiAskbox";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { P2_UI_COPY, SITE_COPY, formatSiteCopy } from "@/config/site-copy";
 import {
   EmptyState,
@@ -23,9 +24,9 @@ import {
   IndexTab,
   PaperButton,
   SectionRule,
+  Stamp,
   StatusNotice,
 } from "@/components/primitives";
-import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
 import { useBinderyBasket } from "@/lib/ui/bindery-basket";
 import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-limit-notice";
 
@@ -236,50 +237,88 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
 
     return (
       <div className="flex flex-col">
-        {items.map((item, idx) => {
-          const inBasket = basket.has(item.slug);
-          const bylineText =
-            item.bylines.kind === "signed"
-              ? item.bylines.authors.map((a) => a.displayName).join(" · ")
-              : item.bylines.stageAliasCode;
-          return (
-            <div key={item.slug} className="flex flex-col sm:flex-row sm:items-center sm:gap-2">
-              <div className="min-w-0 flex-1">
-                <WorkIndexRow
-                  indexLabel={item.indexLabel}
-                  href={`/works/${encodeURIComponent(item.slug)}`}
-                  title={item.title}
-                  subtitleHook={item.subtitleHook}
-                  motifTag={item.motifTag || null}
-                  authorLabel={bylineText}
-                  wordCount={item.wordCount}
-                  publishedDateLabel={item.publishedDateLabel}
-                  stampBadge={item.stampBadge}
-                  isFinalist={item.isFinalist}
-                  totalRowsInBlock={items.length}
-                  isLast={idx === items.length - 1}
-                />
-              </div>
-              <button
-                type="button"
-                aria-pressed={inBasket}
-                onClick={() => basket.toggle(item.slug)}
-                className={`mb-2 ml-3 inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 self-start border-0 bg-transparent px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium sm:mb-0 sm:ml-0 sm:self-center ${
-                  inBasket
-                    ? "text-[var(--accent-vermilion-ink)] underline"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
-                }`}
+        <div className="border-y border-[var(--border-hair)] bg-[var(--bg-panel)]">
+          {items.map((item) => {
+            const inBasket = basket.has(item.slug);
+            const signedAuthors = item.bylines.kind === "signed" ? item.bylines.authors : [];
+            const signatureNames = signedAuthors
+              .map((author) => author.displayName)
+              .filter((name) => name !== profile.author.displayName);
+            return (
+              <div
+                key={item.slug}
+                className="grid grid-cols-1 gap-1 border-b border-[var(--row-rule-l3)] px-3 py-2.5 transition-colors duration-[120ms] last:border-b-0 hover:bg-[var(--bg-panel-hover)] sm:grid-cols-[2.2rem_minmax(0,1fr)_5.5rem_6.5rem_6.5rem] sm:items-center sm:gap-3"
               >
-                <Icon name="bookmark" size={12} />
-                <span>
-                  {inBasket
-                    ? SITE_COPY.pages.search.removeFromBasket
-                    : SITE_COPY.pages.work.addToBasketAction}
+                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                  {item.indexLabel}
                 </span>
-              </button>
-            </div>
-          );
-        })}
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-2.5">
+                    <Link
+                      href={`/works/${encodeURIComponent(item.slug)}`}
+                      className="ps-work-row-title font-[family-name:var(--font-display-serif)] text-[1.02rem] tracking-[0.02em] text-[var(--ink-primary)] no-underline hover:text-[var(--accent-vermilion-ink)]"
+                    >
+                      {item.title}
+                    </Link>
+                    {item.motifTag ? (
+                      <span className="font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-muted)]">
+                        {item.motifTag}
+                      </span>
+                    ) : null}
+                    {item.isFinalist ? <Stamp variant="finalist" /> : null}
+                    {item.stampBadge === "new" ? <Stamp variant="new" /> : null}
+                    {item.stampBadge === "updated" ? <Stamp variant="updated" /> : null}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                    {item.subtitleHook ? (
+                      <span className="truncate font-[family-name:var(--font-marginalia)] font-normal text-[0.85rem]">
+                        — {item.subtitleHook}
+                      </span>
+                    ) : null}
+                    {signatureNames.length > 0 ? (
+                      <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1.5 py-0.5 text-[12px] text-[var(--ink-muted)]">
+                        署：{signatureNames.join(" · ")}
+                      </span>
+                    ) : null}
+                    {item.bylines.kind === "anonymous" ? (
+                      <span className="font-[family-name:var(--font-mono)] text-[12px] font-normal text-[var(--ink-muted)]">
+                        {item.bylines.stageAliasCode}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums sm:text-right">
+                  {item.wordCount.toLocaleString("en-US")} 字
+                </span>
+                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums sm:text-right">
+                  {item.publishedDateLabel ?? "—"}
+                </span>
+
+                <div className="flex justify-start sm:justify-end">
+                  <button
+                    type="button"
+                    aria-pressed={inBasket}
+                    onClick={() => basket.toggle(item.slug)}
+                    className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                      inBasket
+                        ? "text-[var(--accent-vermilion-ink)] underline"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
+                    }`}
+                  >
+                    <Icon name="bookmark" size={12} />
+                    <span>
+                      {inBasket
+                        ? SITE_COPY.pages.search.removeFromBasket
+                        : SITE_COPY.pages.work.addToBasketAction}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
 
         {limit && profile.works.length > limit ? (
           <div className="mt-4 flex justify-end">
@@ -400,16 +439,12 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
               </span>
             </div>
 
-            <div className="inline-flex items-center border border-[var(--border-hair)]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <button
                 type="button"
                 aria-pressed={readingView === "grid"}
                 onClick={() => setReadingView("grid")}
-                className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border-0 px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
-                  readingView === "grid"
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
+                className="ps-spine-action ps-spine-action--compact cursor-pointer border-0 bg-transparent font-[family-name:var(--font-ui)] text-[12px] font-medium"
               >
                 <Icon name="layout-grid" size={13} />
                 <span>{copy.viewGridWall}</span>
@@ -418,11 +453,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
                 type="button"
                 aria-pressed={readingView === "table"}
                 onClick={() => setReadingView("table")}
-                className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border-0 px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
-                  readingView === "table"
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
+                className="ps-spine-action ps-spine-action--compact cursor-pointer border-0 bg-transparent font-[family-name:var(--font-ui)] text-[12px] font-medium"
               >
                 <Icon name="list" size={13} />
                 <span>{copy.viewTextList}</span>
@@ -437,7 +468,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
             <div
               role="list"
               aria-label={copy.tabReading}
-              className="flex flex-wrap items-center gap-0.5"
+              className="flex flex-wrap items-center gap-1.5"
             >
               {displayedMarks.map((mark, idx) => {
                 const isSelected = selectedMarkIndex === idx;
@@ -446,7 +477,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
                     ? "border-[var(--border-mark-done)] bg-[var(--surface-mark-done)] text-[var(--ink-primary)]"
                     : mark.readStatus === "reading"
                       ? "border-[var(--border-mark-reading)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
-                      : "border-[var(--border-mark-want)] bg-[var(--surface-mark-want)] text-[var(--ink-secondary)]";
+                      : "border-dashed border-[var(--border-mark-want)] bg-[var(--surface-mark-want)] text-[var(--ink-secondary)]";
 
                 return (
                   <div key={`${mark.targetType}-${mark.slug}`} role="listitem">
@@ -460,12 +491,12 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
                         setEditingMemo(false);
                         setMemoNotice(null);
                       }}
-                      className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border-0 bg-transparent p-2"
+                      className="inline-flex min-h-[20px] min-w-[20px] cursor-pointer items-center justify-center border-0 bg-transparent p-0 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
                     >
                       <span
-                        className={`inline-flex h-[28px] w-[28px] items-center justify-center border font-[family-name:var(--font-en)] text-[12px] tabular-nums transition-transform duration-[120ms] ${cellClass} ${
+                        className={`inline-flex h-[20px] w-[20px] items-center justify-center border font-[family-name:var(--font-en)] text-[12px] tabular-nums transition-transform duration-[120ms] ${cellClass} ${
                           isSelected
-                            ? "outline-2 outline-offset-2 outline-[var(--ink-primary)]"
+                            ? "outline-1 outline-offset-1 outline-[var(--accent-vermilion)]"
                             : ""
                         }`}
                       >
@@ -479,7 +510,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
 
             {/* Soft Paper Light-Card for Selected Dot Cell (`max-w-xl border-l-2 border-vermilion`, `D75` owner memo edit) */}
             {selectedMark ? (
-              <div className="max-w-xl border border-[var(--border-hair)] border-l-2 border-l-[var(--accent-vermilion)] bg-[var(--bg-whisper)] p-4">
+              <div className="max-w-xl border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4 shadow-[var(--shadow-sheet-subtle)]">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <Link
                     href={
@@ -492,7 +523,15 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
                     《{selectedMark.title}》
                   </Link>
                   <div className="flex items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                    <span className="text-[var(--accent-vermilion-ink)]">
+                    <span
+                      className={`border px-1.5 py-0.5 ${
+                        selectedMark.readStatus === "done"
+                          ? "border-[var(--border-mark-done)] bg-[var(--surface-mark-done)] text-[var(--ink-primary)]"
+                          : selectedMark.readStatus === "reading"
+                            ? "border-[var(--border-mark-reading)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                            : "border-dashed border-[var(--border-mark-want)] bg-[var(--surface-mark-want)] text-[var(--ink-secondary)]"
+                      }`}
+                    >
                       {statusLabel(selectedMark.readStatus)}
                     </span>
                     <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
@@ -710,9 +749,16 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
   };
 
   return (
-    <div className="mx-auto w-full max-w-[960px] border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10">
+    <div className="w-full border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10">
+      <BreadcrumbBar
+        items={[
+          { label: "首页", href: "/home" },
+          { label: "个人主页" },
+          { label: profile.author.displayName },
+        ]}
+      />
       {/* Author Masthead + On-Demand Monochrome 12×12 Padlock Private Drawer Entry */}
-      <header className="flex flex-col justify-between gap-4 border-b border-[var(--border-hair)] pb-6 sm:flex-row sm:items-start">
+      <header className="flex flex-col justify-between gap-4 border-b border-[var(--border-hair)] pb-6 sm:flex-row sm:items-start [&_button:has(svg)]:[border-width:0_0_1px] [&_button:has(svg)]:border-b-[var(--border-control)] [&_button:has(svg)]:bg-transparent [&_button:has(svg):hover]:border-b-[var(--accent-vermilion)] [&_button:has(svg):hover]:bg-transparent [@media(pointer:coarse)]:[&_button:has(svg)]:min-h-[44px]">
         <div className="min-w-0 flex-1">
           <p className="m-0 mb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             {copy.eyebrow}

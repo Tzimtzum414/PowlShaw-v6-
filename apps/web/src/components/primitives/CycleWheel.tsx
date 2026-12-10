@@ -36,6 +36,15 @@ export interface CycleWheelProps {
 }
 
 const WINDOW_OFFSETS = [-2, -1, 0, 1, 2, 3, 4] as const;
+const SLOT_HEIGHT_CLASSES = {
+  [-2]: "h-[48px]",
+  [-1]: "h-[56px]",
+  0: "h-[136px]",
+  1: "h-[56px]",
+  2: "h-[48px]",
+  3: "h-[44px]",
+  4: "h-[44px]",
+};
 
 function subscribeDesktopQuery(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
@@ -114,7 +123,7 @@ function slotTypographyClass(offset: number, mode: "edition" | "season"): string
  * - Strictly vertical `flex-direction: column`, `position: sticky; top: calc(var(--shell-total-h) + 2rem)`, zero header above wheel.
  * - Unmounts completely on `< 1024px` (`isDesktop === false`) so zero hidden DOM holds `view-transition-name`.
  * - Renders a `1px dashed var(--border-control)` seam divider wherever the circular window wraps between oldest and newest entries.
- * - Uses `var(--accent-vermilion)` (`#B2342C` / night `#CC6258`) for the right-side `2.5px` focus bar (never `#9E3E37`).
+ * - Uses a left `2.5px` focus bar in `var(--accent-vermilion)` with a `1rem` inset before the label.
  * - Supports native `<nav><ol><Link>`, `aria-current="page"`, and `ArrowUp` / `ArrowDown` keyboard cycling.
  */
 export function CycleWheel({
@@ -165,24 +174,19 @@ export function CycleWheel({
     return null;
   }
 
-  const slots =
-    items.length >= WINDOW_OFFSETS.length
-      ? WINDOW_OFFSETS.map((offset) => {
-          const itemIndex = wrapIndex(activeIndex + offset, items.length);
-          return { offset, itemIndex, item: items[itemIndex]! };
-        })
-      : items.map((item, itemIndex) => ({
-          offset: itemIndex - activeIndex,
-          itemIndex,
-          item,
-        }));
+  const slotCount = Math.min(items.length, WINDOW_OFFSETS.length);
+  const firstSlot = Math.max(0, WINDOW_OFFSETS.indexOf(0) - Math.floor((slotCount - 1) / 2));
+  const slots = WINDOW_OFFSETS.slice(firstSlot, firstSlot + slotCount).map((offset) => {
+    const itemIndex = wrapIndex(activeIndex + offset, items.length);
+    return { offset, itemIndex, item: items[itemIndex]! };
+  });
 
   const canAttachViewTransition =
     isDesktop === true && !reducedMotion && Boolean(focusViewTransitionName);
 
-  const fontClass =
+  const glyphClass =
     mode === "season"
-      ? "font-[family-name:var(--font-display-serif)]"
+      ? "mr-[0.12em] inline-block origin-left scale-x-[1.12] scale-y-[0.9] font-[family-name:var(--font-display-serif)]"
       : "font-[family-name:var(--font-en)] tabular-nums";
 
   return (
@@ -190,12 +194,12 @@ export function CycleWheel({
       aria-label={ariaLabel}
       data-component="cycle-wheel"
       data-mode={mode}
-      className={`sticky top-[calc(var(--shell-total-h)+2rem)] hidden flex-col items-end pr-4 select-none lg:flex ${className}`.trim()}
+      className={`sticky top-[calc(var(--shell-total-h)+2rem)] hidden min-w-0 flex-col items-start select-none lg:flex ${className}`.trim()}
     >
       <ol
         ref={listRef}
         onKeyDown={handleKeyDown}
-        className="m-0 flex list-none flex-col items-end gap-2 p-0"
+        className="m-0 flex list-none flex-col items-start gap-4 p-0"
       >
         {slots.map((slot, slotIdx) => {
           const prevSlot = slotIdx > 0 ? (slots[slotIdx - 1] ?? null) : null;
@@ -207,13 +211,13 @@ export function CycleWheel({
           const labelInner = (
             <span
               lang={mode === "edition" ? "en" : "zh-CN"}
-              className={`inline-flex w-fit items-start tracking-[-0.02em] ${fontClass} ${typoClass}`}
+              className={`inline-flex w-fit items-start tracking-[-0.02em] ${typoClass}`}
             >
-              <span>{slot.item.label}</span>
+              <span className={glyphClass}>{slot.item.label}</span>
               {slot.item.sup ? (
                 <sup
                   lang="en"
-                  className={`ml-0.5 font-[family-name:var(--font-mono)] font-medium leading-none tabular-nums ${
+                  className={`ml-0.5 font-[family-name:var(--font-edition-numeral)] leading-none font-medium tracking-[0.04em] tabular-nums ${
                     isFocus
                       ? "mt-2 text-[13px] text-[var(--accent-vermilion-ink)]"
                       : "mt-0.5 text-[11px] text-[var(--ink-muted)]"
@@ -239,14 +243,17 @@ export function CycleWheel({
             );
 
           return (
-            <li key={slot.offset} className="flex w-full flex-col items-end">
+            <li
+              key={slot.offset}
+              className={`relative flex w-full shrink-0 flex-col items-start justify-center ${SLOT_HEIGHT_CLASSES[slot.offset]}`}
+            >
               {showSeam ? (
                 <div
                   aria-hidden="true"
                   data-wheel-seam="true"
-                  className="my-1.5 flex w-24 items-center justify-end gap-1.5 border-t border-dashed border-[var(--border-control)] pt-1"
+                  className="pointer-events-none absolute -top-2 right-0 left-0 ml-[calc(1rem+2.5px)] flex h-0 items-center gap-1.5 before:flex-1 before:border-t before:border-dashed before:border-[var(--border-control)]"
                 >
-                  <span className="font-[family-name:var(--font-mono)] text-[10px] tracking-[0.08em] text-[var(--ink-muted)]">
+                  <span className="font-[family-name:var(--font-mono)] text-[10px] leading-none tracking-[0.08em] text-[var(--ink-muted)]">
                     CYCLE
                   </span>
                 </div>
@@ -264,10 +271,10 @@ export function CycleWheel({
                       },
                     }
                   : {})}
-                className={`group relative inline-flex items-center justify-end py-0.5 pr-3.5 no-underline transition-opacity duration-[140ms] hover:opacity-100 ${
+                className={`group relative inline-flex items-center justify-start border-l-[2.5px] py-0.5 pr-2 pl-4 no-underline transition-opacity duration-[140ms] hover:opacity-100 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] ${
                   isFocus
-                    ? "border-r-[2.5px] border-r-[var(--accent-vermilion)]"
-                    : "border-r-[2.5px] border-r-transparent hover:border-r-[var(--border-control)]"
+                    ? "border-l-[var(--accent-vermilion)]"
+                    : "border-l-transparent hover:border-l-[var(--border-control)]"
                 }`}
               >
                 {renderedLabel}

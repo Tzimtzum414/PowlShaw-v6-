@@ -1,22 +1,19 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   COPY_OVERRIDE_KEYS,
   MAX_COPY_OVERRIDE_LENGTH,
   PROLOGUE_EPIGRAPH_LEAD,
-  SITE_COPY_NAMESPACES,
   type CopyOverrideKey,
   type CopyOverridesMap,
-  type SiteCopyNamespace,
 } from "@powlshaw/contracts";
+import { DeskAdminShell } from "@/components/desk/DeskAdminShell";
 import {
   ArictiaButton,
   EmptyState,
   HairlineInput,
-  HairlineSelect,
   HairlineTextarea,
   Icon,
   IndexTab,
@@ -26,7 +23,6 @@ import {
 } from "@/components/primitives";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
 import {
-  formatSiteCopy,
   getSiteCopyByKey,
   P2_UI_COPY,
   P3_UI_COPY,
@@ -61,6 +57,40 @@ interface EpigraphRow {
   readonly text: string;
 }
 
+interface CopyGroup {
+  readonly id: string;
+  readonly label: string;
+  readonly prefixes: readonly string[];
+}
+
+const COPY_GROUPS: readonly CopyGroup[] = [
+  { id: "prologue", label: "门廊扉页", prefixes: ["prologue."] },
+  { id: "chrome", label: "顶栏与页脚", prefixes: ["chrome."] },
+  { id: "home", label: "首页", prefixes: ["pages.home."] },
+  { id: "powlshaw", label: "正赛与活动", prefixes: ["pages.powlshaw.", "pages.events."] },
+  { id: "reviews", label: "评议与提问箱", prefixes: ["pages.reviews."] },
+  { id: "reading", label: "共读室", prefixes: ["pages.reading."] },
+  { id: "lab", label: "实验室", prefixes: ["pages.lab."] },
+  { id: "salon", label: "讨论室", prefixes: ["pages.salon."] },
+  { id: "wander", label: "空房间与检索", prefixes: ["pages.wander.", "pages.search."] },
+  {
+    id: "works",
+    label: "作品与作者",
+    prefixes: ["pages.work.", "pages.author.", "pages.about.", "pages.auth."],
+  },
+  { id: "desk", label: "后台与空态提示", prefixes: ["desk.", "empty.", "errors."] },
+  { id: "other", label: "其他", prefixes: [] },
+];
+
+function groupIdForCopyKey(key: CopyOverrideKey): string {
+  for (const group of COPY_GROUPS) {
+    if (group.prefixes.some((prefix) => key.startsWith(prefix))) {
+      return group.id;
+    }
+  }
+  return "other";
+}
+
 function normalizeEpigraphLine(raw: string): string {
   const trimmed = raw.trim();
   const smartQuoted = `“${PROLOGUE_EPIGRAPH_LEAD}”`;
@@ -93,16 +123,15 @@ export function AdminCopyClient({
   const [activeTab, setActiveTab] = useState<CopyAdminTabKey>("overrides");
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
 
-  // Tab 1: Site Copy Overrides
   const [draftOverrides, setDraftOverrides] = useState<Record<CopyOverrideKey, string>>(() =>
     buildInitialDraftOverrides(initialOverrides),
   );
-  const [namespaceFilter, setNamespaceFilter] = useState<"all" | SiteCopyNamespace>("all");
+  const [baselineOverrides, setBaselineOverrides] = useState<CopyOverridesMap>(initialOverrides);
+  const [activeGroup, setActiveGroup] = useState<string>("prologue");
   const [searchQuery, setSearchQuery] = useState("");
   const [onlyModified, setOnlyModified] = useState(false);
   const [savingOverrides, setSavingOverrides] = useState(false);
 
-  // Tab 2 & 3: Prologue Epigraph Pool & Hidden Audio Track
   const [epigraphRows, setEpigraphRows] = useState<EpigraphRow[]>(() =>
     (initialEpigraphs.length > 0 ? initialEpigraphs : PROLOGUE_CURATED_EPIGRAPH_POOL).map(
       (text, idx) => ({ id: `epi-init-${idx}`, text }),
@@ -112,27 +141,26 @@ export function AdminCopyClient({
   const [audioAssetInput, setAudioAssetInput] = useState(initialAudioAssetKey ?? "");
   const [savingPrologue, setSavingPrologue] = useState(false);
 
-  const modifiedCount = useMemo(() => {
-    let count = 0;
-    for (const key of COPY_OVERRIDE_KEYS) {
-      if ((draftOverrides[key] ?? "").trim().length > 0) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [draftOverrides]);
+  const dirtyCount = useMemo(
+    () =>
+      COPY_OVERRIDE_KEYS.filter(
+        (key) => (draftOverrides[key] ?? "").trim() !== (baselineOverrides[key] ?? "").trim(),
+      ).length,
+    [draftOverrides, baselineOverrides],
+  );
+
+  const isSearching = searchQuery.trim().length > 0;
 
   const filteredKeys = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return COPY_OVERRIDE_KEYS.filter((key) => {
-      if (namespaceFilter !== "all" && !key.startsWith(`${namespaceFilter}.`)) {
-        return false;
-      }
       const overrideText = draftOverrides[key] ?? "";
       if (onlyModified && overrideText.trim().length === 0) {
         return false;
       }
-      if (!q) return true;
+      if (!q) {
+        return groupIdForCopyKey(key) === activeGroup;
+      }
       const defaultText = getSiteCopyByKey(SITE_COPY, key);
       return (
         key.toLowerCase().includes(q) ||
@@ -140,7 +168,7 @@ export function AdminCopyClient({
         overrideText.toLowerCase().includes(q)
       );
     });
-  }, [draftOverrides, namespaceFilter, onlyModified, searchQuery]);
+  }, [activeGroup, draftOverrides, onlyModified, searchQuery]);
 
   const handleSwitchTab = (tab: CopyAdminTabKey) => {
     setActiveTab(tab);
@@ -148,7 +176,6 @@ export function AdminCopyClient({
   };
 
   const handleResetFilters = () => {
-    setNamespaceFilter("all");
     setSearchQuery("");
     setOnlyModified(false);
   };
@@ -177,6 +204,7 @@ export function AdminCopyClient({
         return;
       }
       setDraftOverrides(buildInitialDraftOverrides(result.data.overrides));
+      setBaselineOverrides(result.data.overrides);
       setFeedback({ variant: "success", message: P3_UI_COPY.adminP3.copySavedNotice });
       router.refresh();
     } catch {
@@ -276,377 +304,362 @@ export function AdminCopyClient({
     }
   };
 
-  const roleLabel =
-    actor.role === "admin" ? P2_UI_COPY.desk.roleAdmin : P2_UI_COPY.desk.roleCurator;
-
   return (
-    <div className="mx-auto max-w-[1040px] py-[var(--spacing-1)]">
-      <RouteHeadingFocus targetId="desk-admin-copy-heading" />
+    <DeskAdminShell
+      activeSection="copy"
+      role={actor.role}
+      username={actor.username}
+      title="全站文案与门廊"
+    >
+      <RouteHeadingFocus targetId="desk-shell-heading" />
 
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link
-            href="/desk/admin"
-            className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[0.82rem] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            {P3_UI_COPY.adminP3.backToAdmin}
-          </Link>
-          <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-            {P2_UI_COPY.admin.eyebrow}
-          </p>
-          <h1
-            id="desk-admin-copy-heading"
-            tabIndex={-1}
-            className="m-0 mt-1.5 font-[family-name:var(--font-display-serif)] text-[1.75rem] font-normal tracking-[0.03em] text-[var(--ink-primary)] focus:outline-none"
-          >
-            {P3_UI_COPY.adminP3.copyPageTitle}
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-          <Link
-            href="/desk/admin/bulletins"
-            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {P3_UI_COPY.adminP3.navBulletinsConsole}
-          </Link>
-          <span>
-            {formatSiteCopy(P2_UI_COPY.desk.welcomeTemplate, {
-              username: actor.username,
-            })}
-          </span>
-          <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 text-[12px] font-medium text-[var(--ink-primary)]">
-            {roleLabel}
-          </span>
-        </div>
+      <div className="mb-5 flex flex-wrap gap-1 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-4 shadow-[var(--shadow-sheet-subtle)]">
+        <IndexTab
+          active={activeTab === "overrides"}
+          count={dirtyCount}
+          onClick={() => handleSwitchTab("overrides")}
+        >
+          全站文案
+        </IndexTab>
+        <IndexTab
+          active={activeTab === "epigraphs"}
+          count={epigraphRows.length}
+          onClick={() => handleSwitchTab("epigraphs")}
+        >
+          门廊 12 句短句
+        </IndexTab>
+        <IndexTab active={activeTab === "audio"} onClick={() => handleSwitchTab("audio")}>
+          门廊背景音轨
+        </IndexTab>
       </div>
 
-      <section className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-6 sm:p-8">
-        <div
-          role="tablist"
-          aria-label={P3_UI_COPY.adminP3.copyPageTitle}
-          className="mb-6 flex flex-wrap gap-1 border-b border-[var(--border-hair)]"
-        >
-          <IndexTab
-            active={activeTab === "overrides"}
-            count={modifiedCount}
-            onClick={() => handleSwitchTab("overrides")}
-          >
-            {P3_UI_COPY.adminP3.copyTabOverrides}
-          </IndexTab>
-          <IndexTab
-            active={activeTab === "epigraphs"}
-            count={epigraphRows.length}
-            onClick={() => handleSwitchTab("epigraphs")}
-          >
-            {P3_UI_COPY.adminP3.copyTabEpigraphs}
-          </IndexTab>
-          <IndexTab active={activeTab === "audio"} onClick={() => handleSwitchTab("audio")}>
-            {P3_UI_COPY.adminP3.copyTabAudio}
-          </IndexTab>
-        </div>
+      {feedback ? (
+        <StatusNotice variant={feedback.variant} className="mb-5">
+          {feedback.message}
+        </StatusNotice>
+      ) : null}
 
-        {feedback ? (
-          <StatusNotice variant={feedback.variant} className="mb-6">
-            {feedback.message}
-          </StatusNotice>
-        ) : null}
-
-        {activeTab === "overrides" ? (
-          <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.copyTabOverrides}>
-            <SectionRule
-              eyebrow={SITE_COPY.desk.admin.copyOverridesHeading}
-              spacingTop="none"
-              trailing={
-                <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
-                  {filteredKeys.length} / {COPY_OVERRIDE_KEYS.length}
-                </span>
-              }
-            />
-
-            <form onSubmit={(e) => void handleSaveOverrides(e)} noValidate className="mt-5">
-              <div className="grid grid-cols-1 gap-4 border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-4 sm:grid-cols-[minmax(10rem,13rem)_1fr_auto] sm:items-end">
-                <HairlineSelect
-                  label={P3_UI_COPY.adminP3.copyNamespaceAll}
-                  value={namespaceFilter}
-                  onChange={(e) => setNamespaceFilter(e.target.value as "all" | SiteCopyNamespace)}
-                >
-                  <option value="all">{P3_UI_COPY.adminP3.copyNamespaceAll}</option>
-                  {SITE_COPY_NAMESPACES.map((ns) => (
-                    <option key={ns} value={ns}>
-                      {ns}
-                    </option>
-                  ))}
-                </HairlineSelect>
-
-                <HairlineInput
-                  label={SITE_COPY.chrome.nav.search}
-                  placeholder={P3_UI_COPY.adminP3.copySearchPlaceholder}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-
-                <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
-                  <input
-                    type="checkbox"
-                    checked={onlyModified}
-                    onChange={(e) => setOnlyModified(e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink-primary)]"
+      {activeTab === "overrides" ? (
+        <div role="tabpanel" aria-label="全站文案">
+          <form onSubmit={(e) => void handleSaveOverrides(e)} noValidate className="space-y-4">
+            <div className="sticky top-[58px] z-10 border border-[var(--border-hair)] bg-[var(--surface-admin-sticky)] p-3 shadow-[var(--shadow-sheet-subtle)]">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+                  <HairlineInput
+                    label={SITE_COPY.chrome.nav.search}
+                    placeholder={P3_UI_COPY.adminP3.copySearchPlaceholder}
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
                   />
-                  <span>{P3_UI_COPY.adminP3.copyOnlyModified}</span>
-                </label>
+
+                  <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={onlyModified}
+                      onChange={(e) => setOnlyModified(e.target.checked)}
+                      className="h-4 w-4 accent-[var(--ink-primary)]"
+                    />
+                    <span>仅看已修改</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
+                    已修改 {dirtyCount} 项
+                  </span>
+                  <ArictiaButton type="submit" tone="zone" disabled={savingOverrides}>
+                    {savingOverrides ? SITE_COPY.chrome.status.loadingDelayed : "保存全部修改"}
+                  </ArictiaButton>
+                </div>
               </div>
 
-              <div className="mt-5">
-                {filteredKeys.length === 0 ? (
-                  <EmptyState
-                    message={SITE_COPY.empty.searchFiltered}
-                    action={
-                      <PaperButton variant="secondary" onClick={handleResetFilters}>
-                        {SITE_COPY.empty.searchClearAction}
-                      </PaperButton>
-                    }
-                  />
-                ) : (
-                  <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
-                    {filteredKeys.map((key) => {
-                      const defaultCopy = getSiteCopyByKey(SITE_COPY, key);
-                      const currentDraft = draftOverrides[key] ?? "";
-                      const trimmedLen = currentDraft.trim().length;
-                      const isModified = trimmedLen > 0;
-                      const isTooLong = trimmedLen > MAX_COPY_OVERRIDE_LENGTH;
-
-                      return (
-                        <li key={key} className="py-5">
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <code className="font-[family-name:var(--font-mono)] text-[12px] font-medium text-[var(--ink-primary)]">
-                              {key}
-                            </code>
-                            <div className="flex items-center gap-3">
-                              <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
-                                {trimmedLen} / {MAX_COPY_OVERRIDE_LENGTH}
-                              </span>
-                              <PaperButton
-                                variant="secondary"
-                                disabled={!isModified}
-                                onClick={() =>
-                                  setDraftOverrides((prev) => ({
-                                    ...prev,
-                                    [key]: "",
-                                  }))
-                                }
-                              >
-                                <Icon name="rotate-ccw" size={13} className="mr-1" />
-                                {P3_UI_COPY.adminP3.copyResetSingle}
-                              </PaperButton>
-                            </div>
-                          </div>
-
-                          <div className="mt-2 border-l-2 border-[var(--border-hair)] bg-[var(--bg-whisper)] px-3 py-2">
-                            <span className="mr-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                              {P3_UI_COPY.adminP3.copyDefaultLabel}
-                            </span>
-                            <span className="font-[family-name:var(--font-body-serif)] text-[0.9rem] text-[var(--ink-secondary)]">
-                              {defaultCopy}
-                            </span>
-                          </div>
-
-                          <div className="mt-3">
-                            <HairlineTextarea
-                              label={P3_UI_COPY.adminP3.copyTabOverrides}
-                              rows={2}
-                              maxLength={MAX_COPY_OVERRIDE_LENGTH}
-                              placeholder={P3_UI_COPY.adminP3.copyOverridePlaceholder}
-                              value={currentDraft}
-                              error={isTooLong ? P2_UI_COPY.auth.errorInvalidInput : null}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setDraftOverrides((prev) => ({
-                                  ...prev,
-                                  [key]: val,
-                                }));
-                              }}
-                            />
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
+              <div className="mt-3 flex flex-wrap gap-1 border-t border-[var(--border-hair)] pt-2.5">
+                {COPY_GROUPS.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    aria-pressed={!isSearching && activeGroup === group.id}
+                    onClick={() => {
+                      setActiveGroup(group.id);
+                      setSearchQuery("");
+                    }}
+                    className={`inline-flex min-h-[44px] items-center border-b-2 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[120ms] ${
+                      !isSearching && activeGroup === group.id
+                        ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
+                        : "border-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {group.label}
+                  </button>
+                ))}
               </div>
-
-              <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-hair)] pt-5">
-                <ArictiaButton type="submit" tone="zone" disabled={savingOverrides}>
-                  {savingOverrides
-                    ? SITE_COPY.chrome.status.loadingDelayed
-                    : P3_UI_COPY.adminP3.copySaveAction}
-                </ArictiaButton>
-              </div>
-            </form>
-          </div>
-        ) : null}
-
-        {activeTab === "epigraphs" ? (
-          <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.copyTabEpigraphs}>
-            <SectionRule
-              eyebrow={SITE_COPY.desk.admin.epigraphPoolHeading}
-              spacingTop="none"
-              trailing={
-                <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
-                  {epigraphRows.length} / 200
-                </span>
-              }
-            />
-
-            <StatusNotice variant="info" className="mt-5">
-              {P3_UI_COPY.adminP3.epigraphLeadHint}
-            </StatusNotice>
-
-            <div className="mt-5 flex flex-wrap items-center gap-3">
-              <PaperButton
-                variant="primary"
-                disabled={epigraphRows.length >= 200}
-                onClick={handleAddEpigraph}
-              >
-                {P3_UI_COPY.adminP3.epigraphAddAction}
-              </PaperButton>
-              <PaperButton variant="secondary" onClick={handleLoadCuratedEpigraphs}>
-                {P3_UI_COPY.adminP3.epigraphLoadCuratedAction}
-              </PaperButton>
             </div>
 
-            <form onSubmit={(e) => void handleSavePrologueSettings(e)} noValidate className="mt-5">
-              <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
-                {epigraphRows.map((row, idx) => {
-                  const normalizedPreview = normalizeEpigraphLine(row.text);
-                  const hasLead = normalizedPreview.startsWith(PROLOGUE_EPIGRAPH_LEAD);
-                  const charCount = Array.from(normalizedPreview).length;
-                  const rowError =
-                    charCount === 0 || charCount > 120 ? P2_UI_COPY.auth.errorInvalidInput : null;
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+              {isSearching
+                ? `检索结果 ${filteredKeys.length} 项`
+                : `${COPY_GROUPS.find((group) => group.id === activeGroup)?.label ?? "全站文案"} · ${filteredKeys.length} 项`}
+            </p>
+
+            {filteredKeys.length === 0 ? (
+              <EmptyState
+                message={SITE_COPY.empty.searchFiltered}
+                action={
+                  <PaperButton variant="secondary" onClick={handleResetFilters}>
+                    {SITE_COPY.empty.searchClearAction}
+                  </PaperButton>
+                }
+              />
+            ) : (
+              <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 lg:grid-cols-2">
+                {filteredKeys.map((key) => {
+                  const defaultCopy = getSiteCopyByKey(SITE_COPY, key);
+                  const currentDraft = draftOverrides[key] ?? "";
+                  const trimmedLen = currentDraft.trim().length;
+                  const isOverridden = trimmedLen > 0;
+                  const isTooLong = trimmedLen > MAX_COPY_OVERRIDE_LENGTH;
+                  const useTextarea = defaultCopy.length > 28;
 
                   return (
-                    <li key={row.id} className="py-4">
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                        <HairlineInput
-                          label={`#${idx + 1}`}
-                          value={row.text}
-                          maxLength={120}
-                          error={rowError}
-                          containerClassName="flex-1"
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setEpigraphRows((prev) =>
-                              prev.map((item) =>
-                                item.id === row.id ? { ...item, text: val } : item,
-                              ),
-                            );
-                          }}
-                        />
-
-                        <div className="flex items-center gap-1">
-                          <span className="mr-2 font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
-                            {charCount} / 120
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={`#${idx + 1} ↑`}
-                            disabled={idx === 0}
-                            onClick={() => handleMoveEpigraph(idx, -1)}
-                            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:border-dashed disabled:text-[var(--ink-muted)]"
-                          >
-                            <Icon name="arrow-up" size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`#${idx + 1} ↓`}
-                            disabled={idx === epigraphRows.length - 1}
-                            onClick={() => handleMoveEpigraph(idx, 1)}
-                            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:border-dashed disabled:text-[var(--ink-muted)]"
-                          >
-                            <Icon name="arrow-down" size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`#${idx + 1} ✕`}
-                            disabled={epigraphRows.length <= 1}
-                            onClick={() => handleRemoveEpigraph(idx)}
-                            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:border-dashed disabled:text-[var(--ink-muted)]"
-                          >
-                            <Icon name="x" size={14} />
-                          </button>
-                        </div>
+                    <li
+                      key={key}
+                      className="border border-[var(--border-hair)] bg-[var(--bg-panel)] p-3.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <code className="font-[family-name:var(--font-mono)] text-[11px] leading-[1.5] break-all text-[var(--ink-muted)]">
+                          {key}
+                        </code>
+                        <PaperButton
+                          variant="secondary"
+                          disabled={!isOverridden}
+                          onClick={() =>
+                            setDraftOverrides((prev) => ({
+                              ...prev,
+                              [key]: "",
+                            }))
+                          }
+                        >
+                          <Icon name="rotate-ccw" size={13} />
+                          <span>{P3_UI_COPY.adminP3.copyResetSingle}</span>
+                        </PaperButton>
                       </div>
 
-                      <div className="mt-2 bg-[var(--bg-whisper)] px-3 py-2 font-[family-name:var(--font-marginalia)] text-[0.95rem] leading-[1.7]">
-                        {hasLead ? (
-                          <>
-                            <span className="text-[var(--ink-muted)]">
-                              “{PROLOGUE_EPIGRAPH_LEAD}”
-                            </span>
-                            <span className="text-[var(--ink-primary)]">
-                              {normalizedPreview.slice(PROLOGUE_EPIGRAPH_LEAD.length)}
-                            </span>
-                          </>
+                      <p className="m-0 mt-1.5 font-[family-name:var(--font-body-serif)] text-[12.5px] leading-[1.6] text-[var(--ink-secondary)]">
+                        {defaultCopy}
+                      </p>
+
+                      <div className="mt-2">
+                        {useTextarea ? (
+                          <HairlineTextarea
+                            label={key}
+                            rows={2}
+                            maxLength={MAX_COPY_OVERRIDE_LENGTH}
+                            placeholder={P3_UI_COPY.adminP3.copyOverridePlaceholder}
+                            value={currentDraft}
+                            error={isTooLong ? P2_UI_COPY.auth.errorInvalidInput : null}
+                            containerClassName="[&>label]:sr-only"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDraftOverrides((prev) => ({
+                                ...prev,
+                                [key]: val,
+                              }));
+                            }}
+                          />
                         ) : (
-                          <span className="text-[var(--ink-primary)]">
-                            {normalizedPreview || "—"}
-                          </span>
+                          <HairlineInput
+                            label={key}
+                            maxLength={MAX_COPY_OVERRIDE_LENGTH}
+                            placeholder={P3_UI_COPY.adminP3.copyOverridePlaceholder}
+                            value={currentDraft}
+                            error={isTooLong ? P2_UI_COPY.auth.errorInvalidInput : null}
+                            containerClassName="[&>label]:sr-only"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDraftOverrides((prev) => ({
+                                ...prev,
+                                [key]: val,
+                              }));
+                            }}
+                          />
                         )}
                       </div>
+
+                      <p className="m-0 mt-1 text-right font-[family-name:var(--font-mono)] text-[11px] tabular-nums text-[var(--ink-muted)]">
+                        {trimmedLen} / {MAX_COPY_OVERRIDE_LENGTH}
+                      </p>
                     </li>
                   );
                 })}
               </ul>
+            )}
 
-              <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-hair)] pt-5">
-                <ArictiaButton type="submit" tone="zone" disabled={savingPrologue}>
-                  {savingPrologue
-                    ? SITE_COPY.chrome.status.loadingDelayed
-                    : P3_UI_COPY.adminP3.epigraphSaveAction}
-                </ArictiaButton>
-              </div>
-            </form>
+            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-hair)] pt-5">
+              <ArictiaButton type="submit" tone="zone" disabled={savingOverrides}>
+                {savingOverrides ? SITE_COPY.chrome.status.loadingDelayed : "保存全部修改"}
+              </ArictiaButton>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {activeTab === "epigraphs" ? (
+        <div role="tabpanel" aria-label="门廊 12 句短句">
+          <SectionRule
+            eyebrow={SITE_COPY.desk.admin.epigraphPoolHeading}
+            spacingTop="none"
+            trailing={
+              <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
+                {epigraphRows.length} / 200
+              </span>
+            }
+          />
+
+          <StatusNotice variant="info" className="mt-5">
+            {P3_UI_COPY.adminP3.epigraphLeadHint}
+          </StatusNotice>
+
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <PaperButton
+              variant="primary"
+              disabled={epigraphRows.length >= 200}
+              onClick={handleAddEpigraph}
+            >
+              {P3_UI_COPY.adminP3.epigraphAddAction}
+            </PaperButton>
+            <PaperButton variant="secondary" onClick={handleLoadCuratedEpigraphs}>
+              {P3_UI_COPY.adminP3.epigraphLoadCuratedAction}
+            </PaperButton>
           </div>
-        ) : null}
 
-        {activeTab === "audio" ? (
-          <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.copyTabAudio}>
-            <SectionRule eyebrow={SITE_COPY.desk.admin.prologueAudioHeading} spacingTop="none" />
+          <form onSubmit={(e) => void handleSavePrologueSettings(e)} noValidate className="mt-5">
+            <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
+              {epigraphRows.map((row, idx) => {
+                const normalizedPreview = normalizeEpigraphLine(row.text);
+                const hasLead = normalizedPreview.startsWith(PROLOGUE_EPIGRAPH_LEAD);
+                const charCount = Array.from(normalizedPreview).length;
+                const rowError =
+                  charCount === 0 || charCount > 120 ? P2_UI_COPY.auth.errorInvalidInput : null;
 
-            <form onSubmit={(e) => void handleSavePrologueSettings(e)} noValidate className="mt-5">
-              <HairlineInput
-                label={P3_UI_COPY.adminP3.audioKeyLabel}
-                placeholder={P3_UI_COPY.adminP3.audioKeyPlaceholder}
-                maxLength={256}
-                value={audioAssetInput}
-                onChange={(e) => setAudioAssetInput(e.target.value)}
-                className="font-[family-name:var(--font-mono)]"
-              />
+                return (
+                  <li key={row.id} className="py-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                      <HairlineInput
+                        label={`#${idx + 1}`}
+                        value={row.text}
+                        maxLength={120}
+                        error={rowError}
+                        containerClassName="flex-1"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEpigraphRows((prev) =>
+                            prev.map((item) =>
+                              item.id === row.id ? { ...item, text: val } : item,
+                            ),
+                          );
+                        }}
+                      />
 
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <PaperButton
-                  variant="secondary"
-                  onClick={() => setAudioAssetInput(builtInAudioPath)}
-                >
-                  <Icon name="music" size={14} className="mr-1.5" />
-                  {P3_UI_COPY.adminP3.audioUseBuiltInAction}
-                </PaperButton>
-                <PaperButton variant="secondary" onClick={() => setAudioAssetInput("")}>
-                  {P3_UI_COPY.adminP3.audioClearAction}
-                </PaperButton>
-              </div>
+                      <div className="flex items-center gap-1">
+                        <span className="mr-2 font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
+                          {charCount} / 120
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`#${idx + 1} ↑`}
+                          disabled={idx === 0}
+                          onClick={() => handleMoveEpigraph(idx, -1)}
+                          className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:border-dashed disabled:text-[var(--ink-muted)]"
+                        >
+                          <Icon name="arrow-up" size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`#${idx + 1} ↓`}
+                          disabled={idx === epigraphRows.length - 1}
+                          onClick={() => handleMoveEpigraph(idx, 1)}
+                          className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:border-dashed disabled:text-[var(--ink-muted)]"
+                        >
+                          <Icon name="arrow-down" size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`#${idx + 1} ✕`}
+                          disabled={epigraphRows.length <= 1}
+                          onClick={() => handleRemoveEpigraph(idx)}
+                          className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:border-dashed disabled:text-[var(--ink-muted)]"
+                        >
+                          <Icon name="x" size={14} />
+                        </button>
+                      </div>
+                    </div>
 
-              <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-hair)] pt-5">
-                <ArictiaButton type="submit" tone="zone" disabled={savingPrologue}>
-                  {savingPrologue
-                    ? SITE_COPY.chrome.status.loadingDelayed
-                    : P3_UI_COPY.adminP3.epigraphSaveAction}
-                </ArictiaButton>
-              </div>
-            </form>
-          </div>
-        ) : null}
-      </section>
-    </div>
+                    <div className="mt-2 bg-[var(--bg-whisper)] px-3 py-2 font-[family-name:var(--font-marginalia)] text-[0.95rem] leading-[1.7]">
+                      {hasLead ? (
+                        <>
+                          <span className="text-[var(--ink-muted)]">
+                            “{PROLOGUE_EPIGRAPH_LEAD}”
+                          </span>
+                          <span className="text-[var(--ink-primary)]">
+                            {normalizedPreview.slice(PROLOGUE_EPIGRAPH_LEAD.length)}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-[var(--ink-primary)]">
+                          {normalizedPreview || "—"}
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-hair)] pt-5">
+              <ArictiaButton type="submit" tone="zone" disabled={savingPrologue}>
+                {savingPrologue
+                  ? SITE_COPY.chrome.status.loadingDelayed
+                  : P3_UI_COPY.adminP3.epigraphSaveAction}
+              </ArictiaButton>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {activeTab === "audio" ? (
+        <div role="tabpanel" aria-label="门廊背景音轨">
+          <SectionRule eyebrow={SITE_COPY.desk.admin.prologueAudioHeading} spacingTop="none" />
+
+          <form onSubmit={(e) => void handleSavePrologueSettings(e)} noValidate className="mt-5">
+            <HairlineInput
+              label={P3_UI_COPY.adminP3.audioKeyLabel}
+              placeholder={P3_UI_COPY.adminP3.audioKeyPlaceholder}
+              maxLength={256}
+              value={audioAssetInput}
+              onChange={(e) => setAudioAssetInput(e.target.value)}
+              className="font-[family-name:var(--font-mono)]"
+            />
+
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <PaperButton variant="secondary" onClick={() => setAudioAssetInput(builtInAudioPath)}>
+                <Icon name="music" size={14} />
+                <span>{P3_UI_COPY.adminP3.audioUseBuiltInAction}</span>
+              </PaperButton>
+              <PaperButton variant="secondary" onClick={() => setAudioAssetInput("")}>
+                {P3_UI_COPY.adminP3.audioClearAction}
+              </PaperButton>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-hair)] pt-5">
+              <ArictiaButton type="submit" tone="zone" disabled={savingPrologue}>
+                {savingPrologue
+                  ? SITE_COPY.chrome.status.loadingDelayed
+                  : P3_UI_COPY.adminP3.epigraphSaveAction}
+              </ArictiaButton>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </DeskAdminShell>
   );
 }

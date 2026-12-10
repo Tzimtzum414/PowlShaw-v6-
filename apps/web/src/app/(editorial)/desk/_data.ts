@@ -15,6 +15,7 @@ import { getDatabase } from "@/server/db";
 import { getSessionActor, SESSION_COOKIE, type SessionActor } from "@/server/auth/session";
 import { listInviteCodes, type InviteCodeRecord } from "@/server/auth/admin";
 import { listOwnClaims, type OwnPenNameClaim } from "@/server/auth/claims";
+import { parseClaimProofMeta } from "@/server/auth/claims";
 import { isWorkOwner } from "@/server/works/drafts";
 import { canSelfWithdrawWork } from "@/server/works/withdraw";
 
@@ -475,6 +476,7 @@ export interface AdminClaimRecord {
   readonly applicantUsername: string;
   readonly authorSlug: string;
   readonly authorDisplayName: string;
+  readonly preferredPenName: string | null;
   readonly requestedLinkVisibility: "public_grouped" | "strictly_isolated";
   readonly proofNote: string;
   readonly status: "pending" | "approved" | "rejected";
@@ -546,16 +548,18 @@ export async function loadAdminConsoleData(actor: SessionActor): Promise<AdminCo
     invites,
     claims: claimsRes.rows.map((row) => {
       const status = str(row, "status");
+      const proof = parseClaimProofMeta(str(row, "proof_note"));
       return {
         id: str(row, "id"),
         applicantUsername: str(row, "applicant_username"),
         authorSlug: str(row, "author_slug"),
         authorDisplayName: str(row, "author_display_name"),
+        preferredPenName: proof.penName,
         requestedLinkVisibility:
           str(row, "requested_link_visibility") === "strictly_isolated"
             ? "strictly_isolated"
             : "public_grouped",
-        proofNote: str(row, "proof_note"),
+        proofNote: proof.note,
         status: status === "approved" ? "approved" : status === "rejected" ? "rejected" : "pending",
         createdAt: str(row, "created_at"),
       };

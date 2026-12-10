@@ -463,7 +463,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
             .focus()
             .insertContent({
               type: "foldBlock",
-              attrs: { summary: "展开附注或卷宗节选" },
+              attrs: { summary: "展开附注或选段" },
               content: [
                 { type: "paragraph", content: [{ type: "text", text: "在此键入折叠正文……" }] },
               ],
@@ -478,10 +478,10 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
             .insertContent({
               type: "archiveCard",
               content: [
-                { type: "paragraph", content: [{ type: "text", text: "〔馆藏编号 · 01〕" }] },
+                { type: "paragraph", content: [{ type: "text", text: "〔作品编号 · 01〕" }] },
                 {
                   type: "paragraph",
-                  content: [{ type: "text", text: "在此记录卷宗摘录或物证说明……" }],
+                  content: [{ type: "text", text: "在此记录引文或补充说明……" }],
                 },
               ],
             })
@@ -549,7 +549,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
         formData.set("file", file);
         const res = await importDocxAction(formData);
         if (!res.ok) {
-          setFeedback({ variant: "error", text: `导入 .docx 失败：${res.error}` });
+          setFeedback({ variant: "error", text: `导入 .docx 失败，请检查文件后重试。` });
           return;
         }
         dirtyRef.current = true;
@@ -611,7 +611,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
         if (presignRes.status === 429 || err.error === "rate_limited") {
           setUploadNotice(formatRetryAfterMessage(parseRetryAfterSeconds(presignRes, err)));
         } else {
-          setUploadNotice(`预签名失败：${err.error ?? presignRes.status}`);
+          setUploadNotice(`上传初始化失败，请稍后重试。`);
         }
         return;
       }
@@ -666,7 +666,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
           return;
         }
         if (job.status === "failed") {
-          setUploadNotice(`！上传处理失败：${job.errorMessage ?? "文件校验未通过"}`);
+          setUploadNotice("上传处理失败，请重新上传或稍后重试。");
           return;
         }
       }
@@ -802,7 +802,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
         return;
       }
       if (!res.ok || !body.ok) {
-        setFeedback({ variant: "error", text: `发布未能完成（${body.error ?? res.status}）。` });
+        setFeedback({ variant: "error", text: "发布未能完成，请稍后重试。" });
         return;
       }
 
@@ -852,8 +852,8 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
       method: "POST",
     });
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      setFeedback({ variant: "error", text: `撤回失败（${body.error ?? res.status}）。` });
+      await res.json().catch(() => ({}));
+      setFeedback({ variant: "error", text: "撤回失败，请稍后重试。" });
       return;
     }
     const body = (await res.json()) as { version?: number };
@@ -1008,15 +1008,15 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Zen vs Split Preview */}
-            <div className="hidden items-center border border-[var(--border-hair)] bg-[var(--bg-sheet)] lg:inline-flex">
+            <div className="hidden items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] lg:inline-flex">
               <button
                 type="button"
                 aria-pressed={viewMode === "zen"}
                 onClick={() => setViewMode("zen")}
-                className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                className={`min-h-[36px] cursor-pointer border-0 px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] ${
                   viewMode === "zen"
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    ? "bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)] shadow-[inset_0_-2px_0_var(--accent-vermilion)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {editorCopy.modeZen}
@@ -1025,10 +1025,10 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
                 type="button"
                 aria-pressed={viewMode === "split"}
                 onClick={() => setViewMode("split")}
-                className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                className={`min-h-[36px] cursor-pointer border-0 border-l border-l-[var(--border-hair)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] ${
                   viewMode === "split"
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    ? "bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)] shadow-[inset_0_-2px_0_var(--accent-vermilion)]"
+                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {editorCopy.modeSplit}
@@ -1043,6 +1043,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
             {/* Skin & Params Inspector Toggle */}
             <button
               type="button"
+              data-tone="core"
               onClick={() => {
                 if (typeof window !== "undefined" && window.innerWidth < 1280) {
                   setDrawerOpenMobile(true);
@@ -1050,7 +1051,7 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
                   setDrawerOpenDesktop((prev) => !prev);
                 }
               }}
-              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)]"
+              className="ps-btn-bookmark min-h-[38px] font-[family-name:var(--font-ui)] text-[12px] font-medium [@media(pointer:coarse)]:min-h-[44px]"
             >
               <Icon name="panel-right" size={14} />
               <span>{studioCopy.toolbarDrawerToggle}</span>
@@ -1306,8 +1307,9 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
                   <button
                     type="button"
                     aria-expanded={metaExpanded}
+                    data-tone="core"
                     onClick={() => setMetaExpanded((prev) => !prev)}
-                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 border border-[var(--border-control)] bg-transparent px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
+                    className="ps-action-btn ps-action-btn--compact min-h-[38px] gap-1.5 px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium [@media(pointer:coarse)]:min-h-[44px]"
                   >
                     <Icon name="sliders-horizontal" size={13} />
                     <span>署名 · 活动 · 卷目设置</span>
@@ -1358,16 +1360,13 @@ export function WorkStudioEditor({ initialData }: Readonly<WorkStudioEditorProps
                                   : [...prev, au.slug],
                               );
                             }}
-                            className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                            className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] ${
                               checked
-                                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                                : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)]"
+                                ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                                : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-subtle-strong)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                             }`}
                           >
                             <span>{au.displayName}</span>
-                            {au.linkVisibility === "strictly_isolated" ? (
-                              <Icon name="lock" size={11} />
-                            ) : null}
                           </button>
                         );
                       })}

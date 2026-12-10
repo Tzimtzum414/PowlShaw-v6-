@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { cacheLife, cacheTag } from "next/cache";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { CACHE_TAGS, isCacheTag, type EventDto } from "@powlshaw/contracts";
 import { getOptionalServerActor } from "@/app/(editorial)/desk/_data";
 import { loadReviewEventPageBundle } from "@/app/(editorial)/reviews/_data";
@@ -74,31 +75,13 @@ function ReviewWorkspaceSkeleton() {
 }
 
 async function ReviewEventServerBody({
-  eventSlug,
-  searchParamsPromise,
+  bundle,
+  initialWorkSlug,
 }: Readonly<{
-  eventSlug: string;
-  searchParamsPromise: Promise<{ track?: string; work?: string; reveal?: string }>;
+  bundle: NonNullable<Awaited<ReturnType<typeof loadReviewEventPageBundle>>>;
+  initialWorkSlug: string | undefined;
 }>) {
-  const [query, siteCopy, actor] = await Promise.all([
-    searchParamsPromise,
-    getResolvedSiteCopyCached(),
-    getOptionalServerActor(),
-  ]);
-  const trackSlug = typeof query.track === "string" ? query.track : undefined;
-  const initialWorkSlug = typeof query.work === "string" ? query.work : undefined;
-  const revealFolded = query.reveal === "1";
-
-  const bundle = await loadReviewEventPageBundle({
-    eventSlug,
-    trackSlug,
-    revealFolded,
-    actor: actor ? { id: actor.id, role: actor.role } : null,
-  });
-
-  if (!bundle) {
-    notFound();
-  }
+  const siteCopy = await getResolvedSiteCopyCached();
 
   return (
     <ReviewWorkspaceClient
@@ -122,7 +105,9 @@ export default async function ReviewEventPage({
   params: Promise<{ eventSlug: string }>;
   searchParams: Promise<{ track?: string; work?: string; reveal?: string }>;
 }>) {
+  await connection();
   const { eventSlug } = await params;
+  const query = await searchParams;
   const [siteCopy, eventHeader] = await Promise.all([
     getResolvedSiteCopyCached(),
     resolveEventHeaderSafe(eventSlug),
@@ -131,6 +116,18 @@ export default async function ReviewEventPage({
   if (!eventHeader) {
     notFound();
   }
+
+  const trackSlug = typeof query.track === "string" ? query.track : undefined;
+  const initialWorkSlug = typeof query.work === "string" ? query.work : undefined;
+  const revealFolded = query.reveal === "1";
+  const actor = await getOptionalServerActor();
+  const bundle = await loadReviewEventPageBundle({
+    eventSlug,
+    trackSlug,
+    revealFolded,
+    actor: actor ? { id: actor.id, role: actor.role } : null,
+  });
+  if (!bundle) notFound();
 
   const volumeHref =
     eventHeader.category === "powlshaw_main" && eventHeader.editionNumber !== null
@@ -144,21 +141,6 @@ export default async function ReviewEventPage({
       {/* Cached Static Shell Header (renders immediately, prevents layout jump) */}
       <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-[var(--border-hair)] pb-4">
         <div className="min-w-0">
-          <div className="mb-1.5 flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-            <Link
-              href="/reviews"
-              className="text-[var(--ink-secondary)] no-underline hover:text-[var(--accent-vermilion-ink)] hover:underline"
-            >
-              {siteCopy.pages.reviews.overviewTitle}
-            </Link>
-            <span aria-hidden="true">/</span>
-            <Link
-              href={volumeHref}
-              className="text-[var(--ink-secondary)] no-underline hover:text-[var(--accent-vermilion-ink)] hover:underline"
-            >
-              {eventHeader.title}
-            </Link>
-          </div>
           <h1
             id="review-event-heading"
             tabIndex={-1}
@@ -178,7 +160,7 @@ export default async function ReviewEventPage({
 
       {/* Equal-Height Suspense Dynamic Stream (`searchParams` awaited strictly inside dynamic boundary) */}
       <Suspense fallback={<ReviewWorkspaceSkeleton />}>
-        <ReviewEventServerBody eventSlug={eventSlug} searchParamsPromise={searchParams} />
+        <ReviewEventServerBody bundle={bundle} initialWorkSlug={initialWorkSlug} />
       </Suspense>
     </div>
   );

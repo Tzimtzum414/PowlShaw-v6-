@@ -46,7 +46,7 @@ export function WorkBacklinksBar({
   const p2Work = P2_UI_COPY.work;
   const basket = useBinderyBasket();
 
-  const [expandAllSalon, setExpandAllSalon] = useState(false);
+  const [salonExpanded, setSalonExpanded] = useState(false);
   const [liked, setLiked] = useState<boolean>(viewerState?.myMark?.liked ?? false);
   const [likesCount, setLikesCount] = useState<number>(markSummary.likesCount);
   const [readStatus, setReadStatus] = useState<ReadStatusValue>(
@@ -155,30 +155,22 @@ export function WorkBacklinksBar({
     }
   };
 
-  const visibleSalonEchoes = expandAllSalon
-    ? backlinks.salonEchoes
-    : backlinks.salonEchoes.slice(0, 3);
   const hasAdjacentRow = Boolean(
     adjacentNavigation.prevWork || adjacentNavigation.nextWork || adjacentNavigation.randomWorkHref,
   );
 
   return (
     <section
-      aria-label={workCopy.backlinksHeading}
+      aria-label="作品页脚"
       className="mt-[var(--spacing-2)] border-t border-[var(--border-hair)] pt-[var(--spacing-1)]"
     >
-      <div className="mb-4 flex items-baseline justify-between gap-4">
-        <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-          {workCopy.backlinksHeading}
-        </h2>
-        {markSummary.topTags.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-muted)]">
-            {markSummary.topTags.slice(0, 4).map((t) => (
-              <span key={t.tag}>#{t.tag}</span>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      {markSummary.topTags.length > 0 ? (
+        <div className="mb-4 flex flex-wrap items-center justify-end gap-2 font-[family-name:var(--font-marginalia)] text-[0.84rem] text-[var(--ink-muted)]">
+          {markSummary.topTags.slice(0, 4).map((t) => (
+            <span key={t.tag}>#{t.tag}</span>
+          ))}
+        </div>
+      ) : null}
 
       {/* Backlinks 1 & 2: Volume + Event Reviews (auto-hidden when null) */}
       {backlinks.volume || backlinks.eventReviews ? (
@@ -212,60 +204,59 @@ export function WorkBacklinksBar({
 
       {/* Backlink 3: Salon Echoes (`NOTES` / `THREADS`, strictly audience-filtered by server) */}
       {backlinks.salonEchoes.length > 0 ? (
-        <div className="mb-4 border-b border-[var(--border-hair)] pb-4">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--zone-salon-ink)]">
-              {workCopy.backlinkSalonHeading}
-              <span className="ml-1.5 font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
-                {backlinks.totalSalonEchoCount}
+        <div className="mb-4">
+          <button
+            type="button"
+            aria-expanded={salonExpanded}
+            onClick={() => setSalonExpanded((prev) => !prev)}
+            className="flex w-full cursor-pointer items-center gap-x-3 gap-y-1 border-y border-[var(--border-hair)] bg-[var(--surface-notes-fold)] px-3.5 py-2 text-left font-[family-name:var(--font-ui)] text-[12px] font-medium"
+          >
+            <span className="shrink-0 text-[var(--ink-muted)]">
+              讨论室提及（{backlinks.totalSalonEchoCount}）
+            </span>
+            {!salonExpanded ? (
+              <span className="min-w-0 flex-1 truncate font-[family-name:var(--font-marginalia)] text-[0.86rem] font-normal text-[var(--ink-muted)]">
+                {backlinks.salonEchoes[0]?.excerpt}
               </span>
-            </h3>
-            {backlinks.salonEchoes.length > 3 ? (
-              <button
-                type="button"
-                onClick={() => setExpandAllSalon((prev) => !prev)}
-                className="min-h-[36px] cursor-pointer border-0 bg-transparent px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
-              >
-                {expandAllSalon
-                  ? p2Work.backlinkCollapseSalon
-                  : formatSiteCopy(p2Work.backlinkExpandSalonTemplate, {
-                      count: backlinks.salonEchoes.length - 3,
-                    })}
-              </button>
             ) : null}
-          </div>
+            <span className="ml-auto shrink-0 text-[var(--ink-secondary)]">
+              {salonExpanded ? "收起 ▴" : "展开 ▾"}
+            </span>
+          </button>
 
-          <ul className="m-0 list-none space-y-2.5 p-0">
-            {visibleSalonEchoes.map((echo) => (
-              <li
-                key={echo.postRef}
-                className="border-l-2 border-[var(--zone-salon-accent)] bg-[var(--bg-whisper)] px-3 py-2"
-              >
-                <Link
-                  href={echo.href}
-                  className="block text-[var(--ink-primary)] no-underline hover:underline"
+          {salonExpanded ? (
+            <ul className="m-0 list-none border-b border-[var(--border-hair)] p-0">
+              {backlinks.salonEchoes.map((echo) => (
+                <li
+                  key={echo.postRef}
+                  className="border-b border-[var(--border-hair)] last:border-b-0"
                 >
-                  <div className="mb-1 flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                    <span className="font-[family-name:var(--font-mono)] text-[11px] uppercase text-[var(--zone-salon-ink)]">
-                      {echo.channel}
-                    </span>
-                    {echo.title ? (
-                      <span className="font-[family-name:var(--font-display-serif)] text-[0.92rem] text-[var(--ink-primary)]">
-                        {echo.title}
+                  <Link
+                    href={echo.href}
+                    className="block px-3.5 py-2.5 text-[var(--ink-secondary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                  >
+                    <div className="mb-1 flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+                      <span className="font-[family-name:var(--font-mono)] text-[11px] uppercase text-[var(--ink-muted)]">
+                        {echo.channel}
                       </span>
-                    ) : null}
-                    <span className="text-[var(--ink-muted)]">· {echo.displayName}</span>
-                    <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
-                      {echo.dateLabel}
-                    </span>
-                  </div>
-                  <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.88rem] leading-[1.65] text-[var(--ink-secondary)]">
-                    {echo.excerpt}
-                  </p>
-                </Link>
-              </li>
-            ))}
-          </ul>
+                      {echo.title ? (
+                        <span className="font-[family-name:var(--font-display-serif)] text-[0.92rem] text-[var(--ink-primary)]">
+                          {echo.title}
+                        </span>
+                      ) : null}
+                      <span className="text-[var(--ink-muted)]">· {echo.displayName}</span>
+                      <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {echo.dateLabel}
+                      </span>
+                    </div>
+                    <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.88rem] leading-[1.65] text-[var(--ink-muted)]">
+                      {echo.excerpt}
+                    </p>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
 
@@ -339,10 +330,10 @@ export function WorkBacklinksBar({
           type="button"
           aria-pressed={inBasket}
           onClick={handleToggleBasket}
-          className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border px-3 transition-colors duration-[120ms] ${
+          className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border px-3 transition-colors duration-[140ms] ${
             inBasket
-              ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-              : "border-[var(--border-control)] bg-transparent text-[var(--ink-primary)] hover:border-[var(--ink-primary)]"
+              ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)] hover:bg-[var(--bg-whisper)]"
+              : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:bg-[var(--bg-whisper)] hover:text-[var(--accent-vermilion-ink)]"
           }`}
         >
           <Icon name="bookmark" size={14} />
@@ -364,7 +355,7 @@ export function WorkBacklinksBar({
             {workCopy.markDrawerTitle}
           </p>
           <HairlineInput
-            label="氛围词（最多 5 枚）"
+            label={`${p2Work.markTagsLabel}（最多 5 个）`}
             value={tagsInput}
             onChange={(e) => setTagsInput(e.target.value)}
             placeholder={workCopy.markTagsPlaceholder}
@@ -419,7 +410,7 @@ export function WorkBacklinksBar({
       {/* Adjacent Volume Works + `✜ 随机串门` Micro-Navigation (`04 §3.2`, `D75`) */}
       {hasAdjacentRow ? (
         <nav
-          aria-label="卷内前后邻篇与随机串门"
+          aria-label="前后邻篇与随机串门"
           className="mt-5 grid grid-cols-1 items-center gap-2 border-t border-[var(--border-hair)] pt-4 font-[family-name:var(--font-ui)] text-[12.5px] font-medium sm:grid-cols-3"
         >
           <div className="text-left">

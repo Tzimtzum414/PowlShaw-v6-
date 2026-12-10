@@ -13,6 +13,7 @@ import Link from "next/link";
 import type { EventCategory, EventStatus, SiteCopyCatalog } from "@powlshaw/contracts";
 import type { EventPublicAskboxEntry } from "@/app/(editorial)/_lib/events-data";
 import { WashiAskbox, type WashiAskboxWorkOption } from "@/components/askbox/WashiAskbox";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { WorkIndexRow } from "@/components/editorial/WorkIndexRow";
 import {
   ArictiaButton,
@@ -69,24 +70,7 @@ function mainEditionRuleNote(
   if (editionNumber <= 3) return powlshawCopy.ruleGen1To3;
   if (editionNumber === 4) return powlshawCopy.ruleGen4;
   if (editionNumber <= 9) return powlshawCopy.ruleGen5Plus;
-  return powlshawCopy.ruleGen10Plus;
-}
-
-const SPECIAL_EVENT_ACCENTS = [
-  "shiqing",
-  "canglv",
-  "tuorong",
-  "jiangzi",
-  "zheshi",
-  "tenghuang",
-] as const;
-
-function resolveSpecialEventAccent(slug: string): (typeof SPECIAL_EVENT_ACCENTS)[number] {
-  let hash = 0;
-  for (let i = 0; i < slug.length; i += 1) {
-    hash = (hash * 31 + slug.charCodeAt(i)) >>> 0;
-  }
-  return SPECIAL_EVENT_ACCENTS[hash % SPECIAL_EVENT_ACCENTS.length] ?? "shiqing";
+  return null;
 }
 
 function renderManifestoParagraphs(markdown: string): readonly string[] {
@@ -147,38 +131,47 @@ export function EventVolumeClient({
     });
   };
 
-  const specialAccent = isMain ? undefined : resolveSpecialEventAccent(event.slug);
-
   return (
-    <div data-zone="core" data-event-accent={specialAccent} className="flex flex-col gap-6">
-      <RouteHeadingFocus targetId="event-volume-heading" />
+    <div
+      data-zone="core"
+      className="grid w-full min-w-0 grid-cols-1 items-start gap-y-6 lg:grid-cols-[164px_minmax(0,1fr)_164px] lg:gap-x-5 lg:[&>:not([data-volume-wide])]:col-[2/3] xl:grid-cols-[180px_minmax(0,1fr)_180px]"
+    >
+      <div data-volume-wide="" className="flex min-w-0 flex-col gap-6 lg:col-span-full">
+        <RouteHeadingFocus targetId="event-volume-heading" />
 
-      {/* `< 1024px` Independent Horizontal Scrollable EditionStrip (unmounts cleanly on desktop) */}
-      <EditionStrip
-        items={wheelItems}
-        activeId={activeWheelId}
-        mode={wheelMode}
-        ariaLabel={wheelAriaLabel}
-      />
+        <BreadcrumbBar
+          items={[
+            { label: "首页", href: "/home" },
+            {
+              label: isMain ? powlshawCopy.title : eventsCopy.title,
+              href: isMain ? "/powlshaw" : "/events",
+            },
+            { label: event.title },
+          ]}
+        />
 
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
-        {/* `>= 1024px` Left 3 Cols Sticky Vertical 7-Slot CycleWheel (zero header above wheel) */}
-        <div className="hidden lg:sticky lg:top-[calc(var(--shell-total-h)+2rem)] lg:col-span-3 lg:block lg:self-start">
-          <CycleWheel
-            items={wheelItems}
-            activeId={activeWheelId}
-            mode={wheelMode}
-            ariaLabel={wheelAriaLabel}
-            focusViewTransitionName={focusViewTransitionName}
-          />
-        </div>
+        <EditionStrip
+          items={wheelItems}
+          activeId={activeWheelId}
+          mode={wheelMode}
+          ariaLabel={wheelAriaLabel}
+        />
+      </div>
 
-        {/* Right 9 Cols Elevated Pure-White Continuous Anthology Sheet (`2px` vermilion or special-event palette top rule) */}
-        <article
-          className={`relative overflow-x-clip border border-[var(--border-hair)] border-t-2 bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10 lg:col-span-9 ${
-            isMain ? "border-t-[var(--accent-vermilion)]" : "border-t-[var(--ev-accent)]"
-          }`}
-        >
+      <div
+        data-volume-wide=""
+        className="grid min-w-0 grid-cols-1 items-start gap-y-6 lg:col-span-full lg:grid-cols-subgrid lg:[&>:not(nav)]:col-[2/3]"
+      >
+        <CycleWheel
+          items={wheelItems}
+          activeId={activeWheelId}
+          mode={wheelMode}
+          ariaLabel={wheelAriaLabel}
+          focusViewTransitionName={focusViewTransitionName}
+          className="lg:col-start-1"
+        />
+
+        <article className="relative min-w-0 overflow-x-clip border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10">
           {/* Subtle Controlled 5-Tone Inverted Tokyo Tower Plate (optional visual emblem) */}
           {event.emblemAssetKey ? (
             <TowerPlate
@@ -196,11 +189,7 @@ export function EventVolumeClient({
             }`.trim()}
           >
             <div className="mb-2 flex flex-wrap items-center gap-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-              <span
-                className={`tracking-[0.14em] ${
-                  isMain ? "text-[var(--accent-vermilion-ink)]" : "text-[var(--ev-accent-ink)]"
-                }`}
-              >
+              <span className="tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
                 {isMain ? powlshawCopy.eyebrow : eventsCopy.eyebrow}
               </span>
               <span aria-hidden="true" className="text-[var(--ink-muted)]">
@@ -209,11 +198,6 @@ export function EventVolumeClient({
               <span className="border border-[var(--border-control)] px-2 py-0.5 text-[var(--ink-secondary)]">
                 {statusBadgeLabel(event.status, eventsCopy)}
               </span>
-              {event.roundCode ? (
-                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
-                  {event.roundCode}
-                </span>
-              ) : null}
             </div>
 
             <h1
@@ -288,7 +272,8 @@ export function EventVolumeClient({
                 <button
                   type="button"
                   onClick={handleAddWholeVolume}
-                  className="ps-spine-action cursor-pointer border-0 bg-transparent"
+                  className="ps-action-btn ps-action-btn--compact cursor-pointer font-[family-name:var(--font-ui)] [@media(pointer:coarse)]:min-h-[44px]"
+                  data-tone="core"
                 >
                   <Icon name="bookmark" size={14} />
                   <span>
@@ -297,7 +282,7 @@ export function EventVolumeClient({
                 </button>
               ) : null}
 
-              <a href="#askbox" className="ps-spine-action">
+              <a href="#askbox" className="ps-spine-action [@media(pointer:coarse)]:min-h-[44px]">
                 <span>{powlshawCopy.enterAskboxLink}</span>
                 <span aria-hidden="true" className="ps-spine-action__arrow">
                   →
@@ -320,26 +305,25 @@ export function EventVolumeClient({
               sections.map((section) => {
                 if (section.entries.length === 0) return null;
                 return (
-                  <section key={section.sectionKey} aria-label={section.title}>
-                    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-hair)] pb-2">
+                  <section
+                    key={section.sectionKey}
+                    aria-label={section.title}
+                    className="border-y border-[var(--border-hair)]"
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-hair)] bg-[var(--surface-track-head)] px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
                         <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.14em] text-[var(--ink-primary)]">
                           {section.title}
                         </h2>
-                        {section.roundCode ? (
-                          <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)]">
-                            {section.roundCode}
-                          </span>
-                        ) : null}
                       </div>
-                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
                         {formatSiteCopy(p4Copy.sectionCountTemplate, {
                           count: section.entries.length,
                         })}
                       </span>
                     </div>
 
-                    <div className="flex flex-col">
+                    <div className="flex flex-col px-1 sm:px-2">
                       {section.entries.map((entry, idx) => {
                         if ("kind" in entry) {
                           return (

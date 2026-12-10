@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { DeskAdminShell } from "@/components/desk/DeskAdminShell";
 import {
   ArictiaButton,
   DangerConfirmAction,
@@ -12,17 +13,10 @@ import {
   Icon,
   IndexTab,
   PaperButton,
-  SectionRule,
   StatusNotice,
 } from "@/components/primitives";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
-import {
-  DEFAULT_CHARTER_MD,
-  formatSiteCopy,
-  P2_UI_COPY,
-  P3_UI_COPY,
-  SITE_COPY,
-} from "@/config/site-copy";
+import { P2_UI_COPY, P3_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { deleteBulletinAction, saveBulletinAction } from "@/server/actions/site-config";
 import { saveAboutCharterAction } from "@/app/(editorial)/desk/admin/bulletins/actions";
 
@@ -57,9 +51,14 @@ const ABOUT_MAX_CHARS = 50_000;
 const BULLETIN_BODY_MAX_CHARS = 500;
 const BULLETIN_DETAIL_MAX_CHARS = 20_000;
 
-function formatIsoTimestamp(iso: string): string {
+function formatLocalTimestamp(iso: string): string {
   if (!iso) return "";
-  return iso.slice(0, 16).replace("T", " ");
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
 }
 
 function isoToDatetimeLocalValue(iso: string): string {
@@ -68,6 +67,17 @@ function isoToDatetimeLocalValue(iso: string): string {
   if (Number.isNaN(date.getTime())) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function GroupCard({ title, children }: Readonly<{ title: string; children: ReactNode }>) {
+  return (
+    <div className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-5 shadow-[var(--shadow-sheet-subtle)]">
+      <h3 className="m-0 mb-4 border-b border-[var(--border-hair)] pb-2.5 font-[family-name:var(--font-ui)] text-[13px] font-medium tracking-[0.04em] text-[var(--ink-primary)]">
+        {title}
+      </h3>
+      {children}
+    </div>
+  );
 }
 
 export function AdminBulletinsClient({
@@ -79,7 +89,6 @@ export function AdminBulletinsClient({
   const [activeTab, setActiveTab] = useState<BulletinsTabKey>("bulletins");
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
 
-  // Tab 1: Bulletins CRUD
   const [bulletins, setBulletins] = useState<readonly AdminBulletinItem[]>(initialBulletins);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [bodyMarkdown, setBodyMarkdown] = useState("");
@@ -89,7 +98,6 @@ export function AdminBulletinsClient({
   const [savingBulletin, setSavingBulletin] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  // Tab 2: /about Charter Markdown
   const [charterMd, setCharterMd] = useState(initialCharterMd);
   const [savingAbout, setSavingAbout] = useState(false);
 
@@ -237,91 +245,44 @@ export function AdminBulletinsClient({
     }
   };
 
-  const roleLabel =
-    actor.role === "admin" ? P2_UI_COPY.desk.roleAdmin : P2_UI_COPY.desk.roleCurator;
-
   return (
-    <div className="mx-auto max-w-[1040px] py-[var(--spacing-1)]">
-      <RouteHeadingFocus targetId="desk-admin-bulletins-heading" />
+    <DeskAdminShell
+      activeSection="bulletins"
+      role={actor.role}
+      username={actor.username}
+      title="公告与关于破晓"
+    >
+      <RouteHeadingFocus targetId="desk-shell-heading" />
 
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link
-            href="/desk/admin"
-            className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[0.82rem] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            {P3_UI_COPY.adminP3.backToAdmin}
-          </Link>
-          <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-            {P2_UI_COPY.admin.eyebrow}
-          </p>
-          <h1
-            id="desk-admin-bulletins-heading"
-            tabIndex={-1}
-            className="m-0 mt-1.5 font-[family-name:var(--font-display-serif)] text-[1.75rem] font-normal tracking-[0.03em] text-[var(--ink-primary)] focus:outline-none"
-          >
-            {P3_UI_COPY.adminP3.bulletinsPageTitle}
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-          <Link
-            href="/desk/admin/copy"
-            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {P3_UI_COPY.adminP3.navCopyConsole}
-          </Link>
-          <span>
-            {formatSiteCopy(P2_UI_COPY.desk.welcomeTemplate, {
-              username: actor.username,
-            })}
-          </span>
-          <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 text-[12px] font-medium text-[var(--ink-primary)]">
-            {roleLabel}
-          </span>
-        </div>
+      <div className="mb-5 flex flex-wrap gap-1 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-4 shadow-[var(--shadow-sheet-subtle)]">
+        <IndexTab
+          active={activeTab === "bulletins"}
+          count={bulletins.length}
+          onClick={() => handleSwitchTab("bulletins")}
+        >
+          {P3_UI_COPY.adminP3.bulletinsTabList}
+        </IndexTab>
+        <IndexTab active={activeTab === "about"} onClick={() => handleSwitchTab("about")}>
+          {P3_UI_COPY.adminP3.bulletinsTabAbout}
+        </IndexTab>
       </div>
 
-      <section className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-6 sm:p-8">
-        <div
-          role="tablist"
-          aria-label={P3_UI_COPY.adminP3.bulletinsPageTitle}
-          className="mb-6 flex flex-wrap gap-1 border-b border-[var(--border-hair)]"
-        >
-          <IndexTab
-            active={activeTab === "bulletins"}
-            count={bulletins.length}
-            onClick={() => handleSwitchTab("bulletins")}
+      {feedback ? (
+        <StatusNotice variant={feedback.variant} className="mb-5">
+          {feedback.message}
+        </StatusNotice>
+      ) : null}
+
+      {activeTab === "bulletins" ? (
+        <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.bulletinsTabList} className="space-y-5">
+          <GroupCard
+            title={
+              editingId
+                ? P3_UI_COPY.adminP3.bulletinEditAction
+                : P3_UI_COPY.adminP3.bulletinNewAction
+            }
           >
-            {P3_UI_COPY.adminP3.bulletinsTabList}
-          </IndexTab>
-          <IndexTab active={activeTab === "about"} onClick={() => handleSwitchTab("about")}>
-            {P3_UI_COPY.adminP3.bulletinsTabAbout}
-          </IndexTab>
-        </div>
-
-        {feedback ? (
-          <StatusNotice variant={feedback.variant} className="mb-6">
-            {feedback.message}
-          </StatusNotice>
-        ) : null}
-
-        {activeTab === "bulletins" ? (
-          <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.bulletinsTabList}>
-            <SectionRule
-              eyebrow={
-                editingId
-                  ? P3_UI_COPY.adminP3.bulletinEditAction
-                  : P3_UI_COPY.adminP3.bulletinNewAction
-              }
-              spacingTop="none"
-            />
-
-            <form
-              onSubmit={(e) => void handleSaveBulletin(e)}
-              noValidate
-              className="mt-5 space-y-5 border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-5"
-            >
+            <form onSubmit={(e) => void handleSaveBulletin(e)} noValidate className="space-y-5">
               <div>
                 <HairlineTextarea
                   label={P3_UI_COPY.adminP3.bulletinBodyLabel}
@@ -382,113 +343,105 @@ export function AdminBulletinsClient({
                 ) : null}
               </div>
             </form>
+          </GroupCard>
 
-            <SectionRule eyebrow={P3_UI_COPY.adminP3.bulletinsTabList} />
+          <GroupCard title={P3_UI_COPY.adminP3.bulletinsTabList}>
+            {bulletins.length === 0 ? (
+              <EmptyState message={SITE_COPY.empty.homeBulletins} />
+            ) : (
+              <ul className="m-0 list-none space-y-3 p-0">
+                {bulletins.map((item) => {
+                  const hasDetail = Boolean(
+                    item.detailMarkdown && item.detailMarkdown.trim().length > 0,
+                  );
+                  const isEditing = editingId === item.id;
 
-            <div className="mt-5">
-              {bulletins.length === 0 ? (
-                <EmptyState message={SITE_COPY.empty.homeBulletins} />
-              ) : (
-                <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
-                  {bulletins.map((item) => {
-                    const hasDetail = Boolean(
-                      item.detailMarkdown && item.detailMarkdown.trim().length > 0,
-                    );
-                    const isEditing = editingId === item.id;
-
-                    return (
-                      <li
-                        key={item.id}
-                        className={`py-4 ${
-                          isEditing ? "border-l-2 border-l-[var(--ink-primary)] pl-3" : ""
-                        }`.trim()}
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                          <div className="min-w-0 flex-1 space-y-2">
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
-                                {formatIsoTimestamp(item.publishedAt)}
+                  return (
+                    <li
+                      key={item.id}
+                      className={`border border-[var(--border-hair)] bg-[var(--bg-panel)] p-4 ${
+                        isEditing ? "border-l-2 border-l-[var(--ink-primary)]" : ""
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums text-[var(--ink-muted)]">
+                              {formatLocalTimestamp(item.publishedAt)}
+                            </span>
+                            {item.isPinned ? (
+                              <span className="border border-[var(--accent-vermilion)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none text-[var(--accent-vermilion-ink)]">
+                                {SITE_COPY.pages.salon.pinnedBadge}
                               </span>
-                              {item.isPinned ? (
-                                <span className="border border-[var(--accent-vermilion)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none text-[var(--accent-vermilion-ink)]">
-                                  {SITE_COPY.pages.salon.pinnedBadge}
-                                </span>
-                              ) : null}
-                              {hasDetail ? (
-                                <span className="inline-flex items-center gap-1 border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                                  <Icon name="chevron-down" size={12} />
-                                  {SITE_COPY.pages.salon.collapsedExpandAction}
-                                </span>
-                              ) : null}
-                            </div>
-
-                            <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.98rem] leading-[1.7] text-[var(--ink-primary)]">
-                              {item.bodyMd}
-                            </p>
-
+                            ) : null}
                             {hasDetail ? (
-                              <details className="bg-[var(--bg-whisper)] px-3 py-2">
-                                <summary className="cursor-pointer font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                                  {SITE_COPY.pages.salon.collapsedExpandAction}
-                                </summary>
-                                <p className="m-0 mt-2 whitespace-pre-wrap break-words font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)]">
-                                  {item.detailMarkdown}
-                                </p>
-                              </details>
+                              <span className="inline-flex items-center gap-1 border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                <Icon name="chevron-down" size={12} />
+                                <span>含详情</span>
+                              </span>
                             ) : null}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
-                            <PaperButton variant="secondary" onClick={() => handleStartEdit(item)}>
-                              <Icon name="pen-line" size={14} className="mr-1.5" />
-                              {P3_UI_COPY.adminP3.bulletinEditAction}
-                            </PaperButton>
-                            <DangerConfirmAction
-                              label={P3_UI_COPY.adminP3.bulletinDeleteAction}
-                              confirmTitle={P3_UI_COPY.adminP3.bulletinDeleteAction}
-                              confirmDescription={
-                                <>
-                                  <p className="m-0">{P3_UI_COPY.adminP3.bulletinDeleteConfirm}</p>
-                                  <p className="m-0 mt-2 font-[family-name:var(--font-body-serif)] text-[0.92rem] text-[var(--ink-secondary)]">
-                                    {item.bodyMd}
-                                  </p>
-                                </>
-                              }
-                              disabled={deletingId === item.id}
-                              onConfirm={() => handleDeleteBulletin(item.id)}
-                            />
-                          </div>
+                          <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.98rem] leading-[1.7] text-[var(--ink-primary)]">
+                            {item.bodyMd}
+                          </p>
+
+                          {hasDetail ? (
+                            <details className="bg-[var(--bg-sheet)] px-3 py-2">
+                              <summary className="cursor-pointer font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                查看详情
+                              </summary>
+                              <p className="m-0 mt-2 whitespace-pre-wrap break-words font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)]">
+                                {item.detailMarkdown}
+                              </p>
+                            </details>
+                          ) : null}
                         </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <PaperButton variant="secondary" onClick={() => handleStartEdit(item)}>
+                            <Icon name="pen-line" size={14} />
+                            <span>{P3_UI_COPY.adminP3.bulletinEditAction}</span>
+                          </PaperButton>
+                          <DangerConfirmAction
+                            label={P3_UI_COPY.adminP3.bulletinDeleteAction}
+                            confirmTitle={P3_UI_COPY.adminP3.bulletinDeleteAction}
+                            confirmDescription={
+                              <>
+                                <p className="m-0">{P3_UI_COPY.adminP3.bulletinDeleteConfirm}</p>
+                                <p className="m-0 mt-2 font-[family-name:var(--font-body-serif)] text-[0.92rem] text-[var(--ink-secondary)]">
+                                  {item.bodyMd}
+                                </p>
+                              </>
+                            }
+                            disabled={deletingId === item.id}
+                            onConfirm={() => handleDeleteBulletin(item.id)}
+                          />
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </GroupCard>
+        </div>
+      ) : null}
+
+      {activeTab === "about" ? (
+        <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.bulletinsTabAbout}>
+          <GroupCard title={P3_UI_COPY.about.pageTitle}>
+            <div className="mb-4 flex justify-end">
+              <Link
+                href="/about"
+                className="inline-flex min-h-[40px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+              >
+                <span>{P3_UI_COPY.about.pageTitle}</span>
+                <Icon name="arrow-up-right" size={13} />
+              </Link>
             </div>
-          </div>
-        ) : null}
 
-        {activeTab === "about" ? (
-          <div role="tabpanel" aria-label={P3_UI_COPY.adminP3.bulletinsTabAbout}>
-            <SectionRule
-              eyebrow={P3_UI_COPY.about.pageTitle}
-              spacingTop="none"
-              trailing={
-                <Link
-                  href="/about"
-                  className="inline-flex min-h-[44px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                >
-                  <span>{P3_UI_COPY.about.pageTitle}</span>
-                  <Icon name="arrow-up-right" size={13} />
-                </Link>
-              }
-            />
-
-            <form
-              onSubmit={(e) => void handleSaveAboutCharter(e)}
-              noValidate
-              className="mt-5 space-y-4"
-            >
+            <form onSubmit={(e) => void handleSaveAboutCharter(e)} noValidate className="space-y-4">
               <div>
                 <HairlineTextarea
                   label={P3_UI_COPY.adminP3.aboutMarkdownLabel}
@@ -505,14 +458,9 @@ export function AdminBulletinsClient({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hair)] pt-5">
-                <div className="flex flex-wrap items-center gap-3">
-                  <PaperButton variant="secondary" onClick={() => setCharterMd(DEFAULT_CHARTER_MD)}>
-                    {P3_UI_COPY.adminP3.aboutLoadCharterTemplate}
-                  </PaperButton>
-                  <PaperButton variant="secondary" onClick={() => setCharterMd("")}>
-                    {P3_UI_COPY.adminP3.aboutClearAction}
-                  </PaperButton>
-                </div>
+                <PaperButton variant="secondary" onClick={() => setCharterMd("")}>
+                  {P3_UI_COPY.adminP3.aboutClearAction}
+                </PaperButton>
 
                 <ArictiaButton type="submit" tone="zone" disabled={savingAbout}>
                   {savingAbout
@@ -521,9 +469,9 @@ export function AdminBulletinsClient({
                 </ArictiaButton>
               </div>
             </form>
-          </div>
-        ) : null}
-      </section>
-    </div>
+          </GroupCard>
+        </div>
+      ) : null}
+    </DeskAdminShell>
   );
 }

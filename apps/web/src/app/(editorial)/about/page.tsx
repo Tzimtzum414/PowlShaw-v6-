@@ -119,7 +119,7 @@ export default async function AboutPage() {
   return (
     <article
       aria-labelledby="about-page-heading"
-      className="mx-auto min-h-[52vh] w-full max-w-[42rem] py-[var(--spacing-1)]"
+      className="mx-auto min-h-[52vh] w-full max-w-[42rem] border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-8 sm:px-10"
     >
       <RouteHeadingFocus targetId="about-page-heading" />
 
