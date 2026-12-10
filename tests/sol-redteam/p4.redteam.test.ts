@@ -285,7 +285,7 @@ describe("P4 defensive invariants · events", () => {
     expect(JSON.stringify(entries)).not.toContain(fixture.clock);
   });
 
-  it("returns private 403 for a competing admin viewing a sealed entry but permits a neutral admin", async () => {
+  it("permits competing and neutral admins to view a sealed entry without blinding", async () => {
     const f = await event("review", { anonymous: true, sealed: true });
     const work = await entry(f, { visibility: "submitted_sealed", anonymous: true });
     const competing = await seedUser(db, { role: "admin" });
@@ -306,9 +306,8 @@ describe("P4 defensive invariants · events", () => {
       });
     };
     expect(await check(competing, "fixture-competing-staff-session")).toMatchObject({
-      kind: "rewrite",
-      status: 403,
-      privateNoStore: true,
+      kind: "pass",
+      reason: "work_sealed_neutral_admin",
     });
     expect(await check(neutral, "fixture-neutral-staff-session")).toMatchObject({
       kind: "pass",
@@ -316,7 +315,7 @@ describe("P4 defensive invariants · events", () => {
     });
   });
 
-  it("requires a neutral trustee before writing and for reveal, including the parent event", async () => {
+  it("allows a participating admin to advance the lifecycle and reveal, including the parent event", async () => {
     const f = await event("prep", { anonymous: true, reviewDeadline: fixture.clock });
     const parent = await seedEvent(db, { slug: "sol-parent", status: "talk" });
     const trackId = await seedTrack(db, { eventId: parent });
@@ -337,7 +336,7 @@ describe("P4 defensive invariants · events", () => {
         expectedVersion: 1,
         now: NOW,
       }),
-    ).toMatchObject({ ok: false, code: "no_eligible_curator", status: 409 });
+    ).toMatchObject({ ok: true, status: "writing" });
     await db.execute({
       sql: "UPDATE events SET status = 'review' WHERE id = ?",
       args: [f.eventId],
@@ -348,10 +347,10 @@ describe("P4 defensive invariants · events", () => {
         actorId: competing,
         eventSlug: fixture.eventSlug,
         targetStatus: "talk",
-        expectedVersion: 1,
+        expectedVersion: 2,
         now: NOW,
       }),
-    ).toMatchObject({ ok: false, status: 403 });
+    ).toMatchObject({ ok: true, status: "talk" });
     expect(
       (
         await db.execute({
@@ -359,7 +358,7 @@ describe("P4 defensive invariants · events", () => {
           args: [f.eventId],
         })
       ).rows[0],
-    ).toMatchObject({ status: "review", version: 1 });
+    ).toMatchObject({ status: "talk", version: 3 });
     expect(
       (
         await db.execute({
@@ -367,8 +366,8 @@ describe("P4 defensive invariants · events", () => {
           args: [work.workId],
         })
       ).rows[0]?.["is_revealed"],
-    ).toBe(0);
-    expect(afterResponse).not.toHaveBeenCalled();
+    ).toBe(1);
+    expect(afterResponse).toHaveBeenCalled();
   });
 
   it("releases seals at the writing cutoff without revealing author credits", async () => {

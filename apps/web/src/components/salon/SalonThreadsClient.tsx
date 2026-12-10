@@ -3,8 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { SalonThreadsSmartFilter, SalonThreadsViewDto } from "@powlshaw/contracts";
+import type { SalonThreadsViewDto } from "@powlshaw/contracts";
 import type { ViewerAuthorOption } from "@/app/(editorial)/reading/_data";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { WorkHoverPreviewScope } from "@/components/editorial/WorkHoverPreview";
 import { EmptyState, RouteHeadingFocus } from "@/components/primitives";
 import { SalonComposer } from "@/components/salon/SalonComposer";
@@ -17,21 +18,33 @@ export interface SalonThreadsClientProps {
   readonly ownAuthors: readonly ViewerAuthorOption[];
 }
 
-function buildThreadsHref(
-  filter: SalonThreadsSmartFilter,
-  sort: "activity" | "created",
-  cursor?: string | null,
-): string {
+function buildThreadsHref(sort: "activity" | "created", cursor?: string | null): string {
   const params = new URLSearchParams();
-  if (filter !== "all") params.set("filter", filter);
   if (sort !== "activity") params.set("sort", sort);
   if (cursor) params.set("cursor", cursor);
   const qs = params.toString();
   return qs ? `/salon/threads?${qs}` : "/salon/threads";
 }
 
+function plainExcerpt(html: string | null, limit = 180): string {
+  if (!html) return "";
+  const text = html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
 /**
- * `/salon/threads` Catalog with Smart Underline Filters & Celadon 2px Top Bar (`08 §3.3`).
+ * `/salon/threads` discussion catalog (`08 §3.3`).
+ * Clean white discussion cards on a tinted canvas; category filters are removed
+ * in favor of a single sort toggle and a prominent compose action.
  */
 export function SalonThreadsClient({
   view,
@@ -45,15 +58,6 @@ export function SalonThreadsClient({
 
   const [composerOpen, setComposerOpen] = useState(false);
 
-  const filterTabs: readonly { readonly key: SalonThreadsSmartFilter; readonly label: string }[] = [
-    { key: "all", label: salonCopy.filterAll },
-    { key: "single_work", label: salonCopy.filterSingleWork },
-    { key: "anthology", label: salonCopy.filterAnthology },
-    { key: "free", label: salonCopy.filterFree },
-  ];
-
-  const isTrulyEmpty = view.items.length === 0 && view.smartFilter === "all" && !view.nextCursor;
-
   const proposalBadgeLabel = (status: "open" | "adopted" | "archived" | null): string | null => {
     if (status === "open") return salonCopy.proposalOpenBadge;
     if (status === "adopted") return salonCopy.proposalAdoptedBadge;
@@ -66,27 +70,28 @@ export function SalonThreadsClient({
       <div data-zone="salon" className="flex flex-col gap-6">
         <RouteHeadingFocus targetId="salon-threads-heading" />
 
-        <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-4">
-          <Link
-            href="/salon"
-            className="inline-flex min-h-[36px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--zone-accent-ink)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
-          >
-            {salonCopy.backToPortal}
-          </Link>
-          <h1
-            id="salon-threads-heading"
-            tabIndex={-1}
-            className="m-0 font-[family-name:var(--font-mono)] text-[1rem] font-medium tracking-[0.18em] text-[var(--zone-accent-ink)] outline-none"
-          >
-            {salonCopy.threadsHeading}
-          </h1>
-          <button
-            type="button"
-            onClick={() => setComposerOpen((prev) => !prev)}
-            className="inline-flex min-h-[36px] cursor-pointer items-center border border-[var(--zone-accent)] bg-transparent px-4 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--zone-accent-ink)] transition-colors duration-[140ms] hover:bg-[var(--bg-whisper)] [@media(pointer:coarse)]:min-h-[44px]"
-          >
-            {composerOpen ? p6.cancelAction : salonCopy.newThreadAction}
-          </button>
+        <BreadcrumbBar
+          items={[
+            { label: "首页", href: "/home" },
+            { label: "讨论室", href: "/salon" },
+            { label: "THREADS" },
+          ]}
+          backHref="/salon"
+        />
+
+        <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-hair)] pb-4">
+          <div className="min-w-0">
+            <h1
+              id="salon-threads-heading"
+              tabIndex={-1}
+              className="m-0 font-[family-name:var(--font-mono)] text-[1rem] font-medium tracking-[0.18em] text-[var(--zone-accent-ink)] outline-none"
+            >
+              {salonCopy.threadsHeading}
+            </h1>
+            <p className="mt-1.5 mb-0 max-w-[42rem] font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)]">
+              {salonCopy.lead}
+            </p>
+          </div>
         </header>
 
         {composerOpen ? (
@@ -104,128 +109,119 @@ export function SalonThreadsClient({
 
         <section
           aria-label={salonCopy.threadsHeading}
-          className="border border-[var(--border-hair)] border-t-2 border-t-[var(--zone-accent)] bg-[var(--bg-sheet)] px-5 py-6 sm:px-8"
+          className="border border-[var(--border-hair)] border-t-2 border-t-[var(--zone-salon-accent)] bg-[var(--bg-sheet)] px-5 py-5 sm:px-7"
         >
-          {/* Hide redundant filter bar when catalog is completely empty (`08 §3.3`, `refactoring-ui §8.4`) */}
-          {!isTrulyEmpty ? (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hair)] pb-3">
-              <nav
-                aria-label={salonCopy.threadsHeading}
-                className="flex flex-wrap items-center gap-5"
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hair)] pb-3">
+            <div className="flex flex-wrap items-center gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium">
+              <Link
+                href={buildThreadsHref("activity")}
+                className={`no-underline ${
+                  view.sort === "activity"
+                    ? "text-[var(--zone-accent-ink)] underline underline-offset-[0.24em]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
               >
-                {filterTabs.map((tab) => {
-                  const active = view.smartFilter === tab.key;
-                  return (
-                    <Link
-                      key={tab.key}
-                      href={buildThreadsHref(tab.key, view.sort)}
-                      aria-current={active ? "page" : undefined}
-                      className={`inline-flex min-h-[36px] items-center border-b-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[120ms] [@media(pointer:coarse)]:min-h-[44px] ${
-                        active
-                          ? "border-[var(--zone-accent)] text-[var(--zone-accent-ink)]"
-                          : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      {tab.label}
-                    </Link>
-                  );
-                })}
-              </nav>
-
-              <div className="flex items-center gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                <Link
-                  href={buildThreadsHref(view.smartFilter, "activity")}
-                  className={`no-underline ${
-                    view.sort === "activity"
-                      ? "text-[var(--zone-accent-ink)] underline underline-offset-[0.24em]"
-                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {salonCopy.sortByActivity}
-                </Link>
-                <span aria-hidden="true" className="text-[var(--border-control)]">
-                  /
-                </span>
-                <Link
-                  href={buildThreadsHref(view.smartFilter, "created")}
-                  className={`no-underline ${
-                    view.sort === "created"
-                      ? "text-[var(--zone-accent-ink)] underline underline-offset-[0.24em]"
-                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {salonCopy.sortByCreated}
-                </Link>
-              </div>
+                {salonCopy.sortByActivity}
+              </Link>
+              <span aria-hidden="true" className="text-[var(--border-control)]">
+                /
+              </span>
+              <Link
+                href={buildThreadsHref("created")}
+                className={`no-underline ${
+                  view.sort === "created"
+                    ? "text-[var(--zone-accent-ink)] underline underline-offset-[0.24em]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {salonCopy.sortByCreated}
+              </Link>
             </div>
-          ) : null}
+
+            <button
+              id="salon-threads-compose"
+              type="button"
+              onClick={() => setComposerOpen((prev) => !prev)}
+              className="ps-btn-editorial-rule cursor-pointer font-[family-name:var(--font-ui)] text-[12.5px] font-medium [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+              data-tone="salon"
+            >
+              {composerOpen ? p6.cancelAction : salonCopy.newThreadAction}
+            </button>
+          </div>
 
           {view.items.length === 0 ? (
             <EmptyState message={emptyCopy.salonThreads} />
           ) : (
             <ol className="m-0 list-none divide-y divide-[var(--border-hair)] p-0">
-              {view.items.map((item, idx) => {
-                const numeral = String(idx + 1).padStart(2, "0");
+              {view.items.map((item) => {
                 const singleCard =
                   item.post.referencedWorks.length === 1
                     ? (item.post.referencedWorks[0] ?? null)
                     : null;
-                return (
-                  <li key={item.postRef} className="py-4">
-                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
-                      <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
-                        <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--zone-accent-ink)] tabular-nums">
-                          {numeral}
-                        </span>
-                        {item.post.isPinned ? (
-                          <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--zone-accent-ink)]">
-                            〔{salonCopy.pinnedBadge}〕
-                          </span>
-                        ) : null}
-                        {item.visibility === "members_only" ? (
-                          <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                            〔{p6.membersOnlyBadge}〕
-                          </span>
-                        ) : null}
-                        {item.post.proposalStatus ? (
-                          <span className="border border-[var(--border-control)] px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] leading-none font-medium text-[var(--ink-secondary)]">
-                            {proposalBadgeLabel(item.post.proposalStatus)}
-                          </span>
-                        ) : null}
-                        <Link
-                          href={`/salon/threads/${encodeURIComponent(item.postRef)}`}
-                          className="font-[family-name:var(--font-display-serif)] text-[1.08rem] tracking-[0.02em] text-[var(--ink-primary)] no-underline hover:text-[var(--zone-accent-ink)]"
-                        >
-                          {item.post.title || salonCopy.threadsHeading}
-                        </Link>
-                      </div>
+                const excerpt = plainExcerpt(item.post.bodyHtml);
+                const proposalLabel = proposalBadgeLabel(item.post.proposalStatus);
 
-                      <div className="flex shrink-0 items-baseline gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
-                        <span>{item.post.displayName}</span>
-                        <span className="font-[family-name:var(--font-mono)]">
-                          {item.post.postedOn}
-                        </span>
-                        <span>
+                return (
+                  <li key={item.postRef}>
+                    <article className="-mx-2 rounded-lg px-2 py-4 transition-colors hover:bg-[var(--bg-whisper)]">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                          {item.post.isPinned ? (
+                            <span className="rounded bg-[var(--surface-salon-cite)] px-1.5 py-0.5 text-[var(--zone-accent-ink)]">
+                              {salonCopy.pinnedBadge}
+                            </span>
+                          ) : null}
+                          {item.visibility === "members_only" ? (
+                            <span className="rounded bg-[var(--surface-salon-cite)] px-1.5 py-0.5">
+                              {p6.membersOnlyBadge}
+                            </span>
+                          ) : null}
+                          {proposalLabel ? (
+                            <span className="rounded bg-[var(--surface-salon-cite)] px-1.5 py-0.5">
+                              {proposalLabel}
+                            </span>
+                          ) : null}
+                          <span className="text-[var(--ink-primary)]">{item.post.displayName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-[family-name:var(--font-mono)] tabular-nums">
+                            {item.post.postedOn}
+                          </span>
+                        </div>
+
+                        <span className="shrink-0 rounded-full bg-[var(--surface-salon-cite)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] tabular-nums">
                           {formatSiteCopy(p6.repliesCountTemplate, {
                             count: item.post.repliesCount,
                           })}
                         </span>
                       </div>
-                    </div>
 
-                    {singleCard ? (
-                      <div className="mt-2.5 pl-[1.95rem]">
-                        <SalonWorkMicroCard card={singleCard} compact />
-                      </div>
-                    ) : null}
+                      <Link
+                        href={`/salon/threads/${encodeURIComponent(item.postRef)}`}
+                        className="mt-2 block font-[family-name:var(--font-display-serif)] text-[1.08rem] leading-[1.42] tracking-[0.02em] text-[var(--ink-primary)] no-underline hover:underline hover:decoration-[var(--border-subtle-strong)] hover:underline-offset-[0.18em]"
+                      >
+                        {item.post.title || salonCopy.threadsHeading}
+                      </Link>
 
-                    {item.hasAnthologyBundle ? (
-                      <p className="mt-2 mb-0 pl-[1.95rem] font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
-                        {formatSiteCopy(p6.anthologyHintTemplate, {
-                          count: item.post.referencedWorks.length,
-                        })}
-                      </p>
-                    ) : null}
+                      {excerpt ? (
+                        <p className="mt-1.5 mb-0 line-clamp-2 font-[family-name:var(--font-body-serif)] text-[0.92rem] leading-[1.74] text-[var(--ink-secondary)]">
+                          {excerpt}
+                        </p>
+                      ) : null}
+
+                      {singleCard ? (
+                        <div className="mt-3">
+                          <SalonWorkMicroCard card={singleCard} compact />
+                        </div>
+                      ) : null}
+
+                      {item.hasAnthologyBundle ? (
+                        <p className="mt-2 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                          {formatSiteCopy(p6.anthologyHintTemplate, {
+                            count: item.post.referencedWorks.length,
+                          })}
+                        </p>
+                      ) : null}
+                    </article>
                   </li>
                 );
               })}
@@ -233,10 +229,11 @@ export function SalonThreadsClient({
           )}
 
           {view.nextCursor ? (
-            <div className="mt-6 border-t border-[var(--border-hair)] pt-4">
+            <div className="mt-5 flex justify-center border-t border-[var(--border-hair)] pt-4">
               <Link
-                href={buildThreadsHref(view.smartFilter, view.sort, view.nextCursor)}
-                className="inline-flex min-h-[36px] items-center border border-[var(--border-control)] px-4 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:border-[var(--zone-accent)] hover:text-[var(--zone-accent-ink)] [@media(pointer:coarse)]:min-h-[44px]"
+                href={buildThreadsHref(view.sort, view.nextCursor)}
+                className="ps-btn-editorial-rule font-[family-name:var(--font-ui)] text-[12.5px] font-medium [@media(pointer:coarse)]:min-h-[44px]"
+                data-tone="salon"
               >
                 {p6.loadMoreAction}
               </Link>

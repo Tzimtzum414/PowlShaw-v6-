@@ -90,6 +90,7 @@ export function extractQuoteSentences(paragraph: string): WorkQuote[] {
 
 function authorLabelOf(bylines: PublicWorkBylinesDto): string | null {
   if (bylines.kind !== "signed") return null;
+  if (bylines.authors.length === 0) return "";
   const label = bylines.authors
     .map((author) => author.displayName.trim())
     .filter((name) => name.length > 0)

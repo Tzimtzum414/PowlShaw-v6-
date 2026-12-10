@@ -19,10 +19,17 @@ import { P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
 export interface CuratorAdvancementPanelProps {
   readonly eventSlug: string;
   readonly submissions: readonly CuratorSubmissionRow[];
-  readonly blindConflictLocked: boolean;
 }
 
 type AdvancementStatus = CuratorSubmissionRow["advancementStatus"];
+
+const ADVANCEMENT_STATUS_LABELS: Record<AdvancementStatus, string> = {
+  none: "未设置",
+  passed: "通过",
+  finalist: "入围",
+  loss_once: "惜败一次",
+  eliminated: "淘汰",
+};
 
 interface AdvancementDraft {
   readonly status: AdvancementStatus;
@@ -37,7 +44,6 @@ interface FeedbackState {
 export function CuratorAdvancementPanel({
   eventSlug,
   submissions,
-  blindConflictLocked,
 }: Readonly<CuratorAdvancementPanelProps>) {
   const router = useRouter();
   const [draftOverrides, setDraftOverrides] = useState<Record<string, Partial<AdvancementDraft>>>(
@@ -71,7 +77,7 @@ export function CuratorAdvancementPanel({
   };
 
   const handleSaveRow = async (row: CuratorSubmissionRow) => {
-    if (blindConflictLocked || busyId !== null) return;
+    if (busyId !== null) return;
     const draft = getDraft(row);
 
     setBusyId(row.submissionId);
@@ -119,12 +125,6 @@ export function CuratorAdvancementPanel({
       <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-secondary)]">
         {copy.advancementHeading}
       </p>
-
-      {blindConflictLocked ? (
-        <StatusNotice variant="error">
-          {SITE_COPY.desk.curator.conflictOfInterestBanner}
-        </StatusNotice>
-      ) : null}
 
       {feedback ? <StatusNotice variant={feedback.variant}>{feedback.message}</StatusNotice> : null}
 
@@ -196,7 +196,7 @@ export function CuratorAdvancementPanel({
                       <HairlineSelect
                         label={copy.advancementColStatus}
                         aria-label={`${row.workTitle} ${copy.advancementColStatus}`}
-                        disabled={blindConflictLocked || isSaving}
+                        disabled={isSaving}
                         value={draft.status}
                         onChange={(e) =>
                           updateDraft(row.submissionId, {
@@ -206,11 +206,11 @@ export function CuratorAdvancementPanel({
                         className="text-[12px] font-medium"
                         containerClassName="[&>label]:sr-only"
                       >
-                        <option value="none">{copy.advancementStatusNone}</option>
-                        <option value="passed">{copy.advancementStatusPassed}</option>
-                        <option value="finalist">{copy.advancementStatusFinalist}</option>
-                        <option value="loss_once">{copy.advancementStatusLossOnce}</option>
-                        <option value="eliminated">{copy.advancementStatusEliminated}</option>
+                        <option value="none">{ADVANCEMENT_STATUS_LABELS.none}</option>
+                        <option value="passed">{ADVANCEMENT_STATUS_LABELS.passed}</option>
+                        <option value="finalist">{ADVANCEMENT_STATUS_LABELS.finalist}</option>
+                        <option value="loss_once">{ADVANCEMENT_STATUS_LABELS.loss_once}</option>
+                        <option value="eliminated">{ADVANCEMENT_STATUS_LABELS.eliminated}</option>
                       </HairlineSelect>
                     </td>
 
@@ -219,7 +219,7 @@ export function CuratorAdvancementPanel({
                         label={copy.advancementColLabel}
                         aria-label={`${row.workTitle} ${copy.advancementColLabel}`}
                         maxLength={80}
-                        disabled={blindConflictLocked || isSaving}
+                        disabled={isSaving}
                         value={draft.label}
                         placeholder="—"
                         onChange={(e) =>
@@ -236,7 +236,7 @@ export function CuratorAdvancementPanel({
                       <PaperButton
                         variant={isDirty ? "primary" : "secondary"}
                         busy={isSaving}
-                        disabled={blindConflictLocked || (busyId !== null && !isSaving)}
+                        disabled={busyId !== null && !isSaving}
                         onClick={() => void handleSaveRow(row)}
                         className="whitespace-nowrap"
                       >

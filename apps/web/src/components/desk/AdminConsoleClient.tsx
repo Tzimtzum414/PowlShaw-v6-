@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArictiaButton,
@@ -16,7 +15,8 @@ import {
   StatusNotice,
 } from "@/components/primitives";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
-import { formatSiteCopy, P2_UI_COPY, P3_UI_COPY, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { DeskAdminShell } from "./DeskAdminShell";
+import { formatSiteCopy, P2_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import type {
   AdminClaimRecord,
   AdminConsoleData,
@@ -66,7 +66,7 @@ function resolveAdminApiError(
     return SITE_COPY.errors.versionConflict;
   }
   if (errorCode === "cannot_modify_self") {
-    return SITE_COPY.errors.forbiddenDescription;
+    return "不能修改自己的管理员角色或账号状态";
   }
   if (errorCode === "forbidden" || status === 403) {
     return SITE_COPY.errors.forbiddenTitle;
@@ -166,6 +166,8 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
 
   // Tab 4: Work Takedown
   const [works, setWorks] = useState<readonly AdminWorkRecord[]>(initialData.works);
+  const [userQuery, setUserQuery] = useState("");
+  const [workQuery, setWorkQuery] = useState("");
   const [takedownSlug, setTakedownSlug] = useState("");
   const [takedownSubmitting, setTakedownSubmitting] = useState(false);
 
@@ -186,6 +188,20 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
     () => claims.filter((item) => item.status === "pending").length,
     [claims],
   );
+
+  const filteredUsers = useMemo(() => {
+    const query = userQuery.trim().toLowerCase();
+    if (!query) return users;
+    return users.filter((user) => user.username.toLowerCase().includes(query));
+  }, [users, userQuery]);
+
+  const filteredWorks = useMemo(() => {
+    const query = workQuery.trim().toLowerCase();
+    if (!query) return works;
+    return works.filter(
+      (work) => work.title.toLowerCase().includes(query) || work.slug.toLowerCase().includes(query),
+    );
+  }, [works, workQuery]);
 
   const handleCopyText = async (text: string, key: string) => {
     try {
@@ -478,7 +494,7 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
       setTakedownSlug(data.workSlug);
       setFeedback({
         variant: "success",
-        message: `${P2_UI_COPY.admin.takedownSuccessNotice}（${data.workSlug}）`,
+        message: `作品已下架（${data.workSlug}）。`,
       });
       router.refresh();
     } catch {
@@ -491,58 +507,13 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
   const trimmedTakedownSlug = takedownSlug.trim();
 
   return (
-    <div className="mx-auto max-w-[1040px] py-[var(--spacing-1)]">
-      <RouteHeadingFocus targetId="desk-admin-heading" />
-
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link
-            href="/desk"
-            className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[0.82rem] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            {P2_UI_COPY.studio.backToDesk}
-          </Link>
-          <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-            {P2_UI_COPY.admin.eyebrow}
-          </p>
-          <h1
-            id="desk-admin-heading"
-            tabIndex={-1}
-            className="m-0 mt-1.5 font-[family-name:var(--font-display-serif)] text-[1.75rem] font-normal tracking-[0.03em] text-[var(--ink-primary)] focus:outline-none"
-          >
-            {SITE_COPY.desk.admin.title}
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-          <Link
-            href="/desk/admin/copy"
-            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {P3_UI_COPY.adminP3.navCopyConsole}
-          </Link>
-          <Link
-            href="/desk/admin/bulletins"
-            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {P3_UI_COPY.adminP3.navBulletinsConsole}
-          </Link>
-          <Link
-            href="/desk/admin/reading"
-            className="inline-flex min-h-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-3 py-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] ease-[var(--ease-editorial)] hover:border-[var(--ink-primary)] hover:bg-[var(--bg-whisper)]"
-          >
-            {P5_UI_COPY.adminReading.navTabLabel}
-          </Link>
-          <span>
-            {formatSiteCopy(P2_UI_COPY.desk.welcomeTemplate, {
-              username: initialData.actor.username,
-            })}
-          </span>
-          <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 text-[12px] font-medium text-[var(--ink-primary)]">
-            {P2_UI_COPY.desk.roleAdmin}
-          </span>
-        </div>
-      </div>
+    <DeskAdminShell
+      activeSection="admin"
+      role={initialData.actor.role}
+      username={initialData.actor.username}
+      title="社团管理"
+    >
+      <RouteHeadingFocus targetId="desk-shell-heading" />
 
       <section className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-6 sm:p-8">
         <div
@@ -555,28 +526,28 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
             count={invites.length}
             onClick={() => handleSwitchTab("invites")}
           >
-            {P2_UI_COPY.admin.tabInvites}
+            {"邀请码"}
           </IndexTab>
           <IndexTab
             active={activeTab === "claims"}
             count={pendingClaimsCount}
             onClick={() => handleSwitchTab("claims")}
           >
-            {P2_UI_COPY.admin.tabClaims}
+            {"作品认领审批"}
           </IndexTab>
           <IndexTab
             active={activeTab === "users"}
             count={users.length}
             onClick={() => handleSwitchTab("users")}
           >
-            {P2_UI_COPY.admin.tabUsers}
+            {"成员与角色"}
           </IndexTab>
           <IndexTab
             active={activeTab === "takedown"}
             count={works.length}
             onClick={() => handleSwitchTab("takedown")}
           >
-            {P2_UI_COPY.admin.tabTakedown}
+            {"作品下架管理"}
           </IndexTab>
         </div>
 
@@ -587,8 +558,8 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
         ) : null}
 
         {activeTab === "invites" ? (
-          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabInvites}>
-            <SectionRule eyebrow={SITE_COPY.desk.admin.invitesHeading} spacingTop="none" />
+          <div role="tabpanel" aria-label={"邀请码"}>
+            <SectionRule eyebrow="邀请码管理" spacingTop="none" />
 
             <form
               onSubmit={(event) => void handleIssueInvite(event)}
@@ -692,9 +663,8 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                         <th className="py-2.5 pr-4 font-medium">
                           {P2_UI_COPY.admin.inviteMaxUsesLabel}
                         </th>
-                        <th className="py-2.5 font-medium">
-                          {P2_UI_COPY.authorProfile.readingWallTableDate}
-                        </th>
+                        <th className="py-2.5 pr-4 font-medium">创建时间</th>
+                        <th className="py-2.5 font-medium">过期时间</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-hair)] text-[0.88rem]">
@@ -721,10 +691,11 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                           <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[0.82rem] tabular-nums text-[var(--ink-secondary)]">
                             {invite.usedCount}/{invite.maxUses}
                           </td>
+                          <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-muted)]">
+                            {formatIsoTimestamp(invite.createdAt)}
+                          </td>
                           <td className="py-3 font-[family-name:var(--font-mono)] text-[0.8rem] text-[var(--ink-muted)]">
-                            {invite.expiresAt
-                              ? formatIsoTimestamp(invite.expiresAt)
-                              : formatIsoTimestamp(invite.createdAt)}
+                            {invite.expiresAt ? formatIsoTimestamp(invite.expiresAt) : "长期有效"}
                           </td>
                         </tr>
                       ))}
@@ -737,17 +708,17 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
         ) : null}
 
         {activeTab === "claims" ? (
-          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabClaims}>
-            <SectionRule eyebrow={SITE_COPY.desk.admin.claimsApprovalHeading} spacingTop="none" />
+          <div role="tabpanel" aria-label={"作品认领审批"}>
+            <SectionRule eyebrow="作品认领审批" spacingTop="none" />
 
             <div className="mt-5">
               {sortedClaims.length === 0 ? (
-                <EmptyState message={P2_UI_COPY.admin.claimsPendingEmpty} />
+                <EmptyState message="当前没有待处理的作品认领申请。" />
               ) : (
                 <>
                   {pendingClaimsCount === 0 ? (
                     <StatusNotice variant="info" className="mb-4">
-                      {P2_UI_COPY.admin.claimsPendingEmpty}
+                      当前没有待处理的作品认领申请。
                     </StatusNotice>
                   ) : null}
                   <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
@@ -758,11 +729,6 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                           : claim.status === "rejected"
                             ? P2_UI_COPY.desk.claimStatusRejected
                             : P2_UI_COPY.desk.claimStatusPending;
-                      const visibilityLabel =
-                        claim.requestedLinkVisibility === "strictly_isolated"
-                          ? P2_UI_COPY.desk.linkStrictlyIsolated
-                          : P2_UI_COPY.desk.linkPublicGrouped;
-
                       return (
                         <li key={claim.id} className="py-4">
                           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -784,7 +750,8 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                                   {statusLabel}
                                 </span>
                                 <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                                  {visibilityLabel}
+                                  申请笔名：
+                                  {claim.preferredPenName?.trim() || claim.authorDisplayName}
                                 </span>
                               </div>
 
@@ -798,19 +765,19 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                               </div>
 
                               <p className="m-0 whitespace-pre-wrap break-words bg-[var(--bg-whisper)] px-3.5 py-2.5 font-[family-name:var(--font-body-serif)] text-[0.92rem] leading-[1.7] text-[var(--ink-secondary)]">
-                                {claim.proofNote}
+                                {claim.proofNote.trim() || "未填写核验说明"}
                               </p>
                             </div>
 
                             {claim.status === "pending" ? (
                               <div className="flex flex-wrap items-center gap-2">
                                 <DangerConfirmAction
-                                  label={P2_UI_COPY.admin.claimApproveAction}
-                                  confirmTitle={P2_UI_COPY.admin.claimApproveConfirmTitle}
+                                  label="核准"
+                                  confirmTitle="确认核准作品认领？"
                                   confirmDescription={
                                     <>
                                       <p className="m-0">
-                                        {P2_UI_COPY.admin.claimApproveConfirmDesc}
+                                        核准后，所选历史作品将归入申请人的账号与笔名之下。
                                       </p>
                                       <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
                                         {claim.applicantUsername} → {claim.authorDisplayName} (
@@ -825,12 +792,12 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                                   onConfirm={() => handleClaimDecision(claim.id, "approve")}
                                 />
                                 <DangerConfirmAction
-                                  label={P2_UI_COPY.admin.claimRejectAction}
-                                  confirmTitle={P2_UI_COPY.admin.claimRejectConfirmTitle}
+                                  label="驳回"
+                                  confirmTitle="确认驳回此认领申请？"
                                   confirmDescription={
                                     <>
                                       <p className="m-0">
-                                        {P2_UI_COPY.admin.claimRejectConfirmDesc}
+                                        驳回后会通知申请人，作品保持未认领状态。
                                       </p>
                                       <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
                                         {claim.applicantUsername} → {claim.authorDisplayName}
@@ -854,8 +821,8 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
         ) : null}
 
         {activeTab === "users" ? (
-          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabUsers}>
-            <SectionRule eyebrow={SITE_COPY.desk.admin.usersHeading} spacingTop="none" />
+          <div role="tabpanel" aria-label={"成员与角色"}>
+            <SectionRule eyebrow="成员与角色" spacingTop="none" />
 
             {issuedResetCode ? (
               <div className="mt-5 border border-[var(--border-control)] bg-[var(--bg-whisper)] p-4">
@@ -887,12 +854,21 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
               </div>
             ) : null}
 
-            <div className="mt-5">
-              {users.length === 0 ? (
+            <div className="mt-5 max-w-[320px]">
+              <HairlineInput
+                label="搜索成员"
+                placeholder="按账号关键词筛选"
+                value={userQuery}
+                onChange={(e) => setUserQuery(e.target.value)}
+              />
+            </div>
+
+            <div className="mt-4">
+              {filteredUsers.length === 0 ? (
                 <EmptyState message={P2_UI_COPY.admin.usersEmpty} />
               ) : (
                 <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
-                  {users.map((user) => {
+                  {filteredUsers.map((user) => {
                     const draft = userDrafts[user.id] ?? {
                       role: user.role,
                       status: user.status,
@@ -926,7 +902,7 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
 
                         <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-[minmax(8rem,1fr)_minmax(9rem,1fr)_auto] sm:items-end">
                           <HairlineSelect
-                            label={SITE_COPY.desk.admin.usersHeading}
+                            label="角色"
                             value={draft.role}
                             disabled={isSaving || user.status === "deactivated"}
                             onChange={(e) =>
@@ -941,7 +917,7 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                           </HairlineSelect>
 
                           <HairlineSelect
-                            label={P2_UI_COPY.authorProfile.readingWallTableStatus}
+                            label="账号状态"
                             value={draft.status}
                             disabled={isSaving || isSelf}
                             onChange={(e) =>
@@ -1022,16 +998,25 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
         ) : null}
 
         {activeTab === "takedown" ? (
-          <div role="tabpanel" aria-label={P2_UI_COPY.admin.tabTakedown}>
-            <SectionRule eyebrow={SITE_COPY.desk.admin.workTakedownAction} spacingTop="none" />
+          <div role="tabpanel" aria-label={"作品下架管理"}>
+            <SectionRule eyebrow="作品下架管理" spacingTop="none" />
 
             <StatusNotice variant="info" className="mt-5">
-              {SITE_COPY.desk.admin.workTakedownConfirmNotice}
+              下架后，访客将无法再访问该作品，相关检索与回链也会同步失效。
             </StatusNotice>
+
+            <div className="mt-5 max-w-[320px]">
+              <HairlineInput
+                label="搜索作品"
+                placeholder="按作品标题或 slug 筛选"
+                value={workQuery}
+                onChange={(e) => setWorkQuery(e.target.value)}
+              />
+            </div>
 
             <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-end">
               <HairlineInput
-                label={P2_UI_COPY.admin.takedownSlugLabel}
+                label="作品路径"
                 placeholder={P2_UI_COPY.admin.takedownSlugPlaceholder}
                 value={takedownSlug}
                 onChange={(e) => setTakedownSlug(e.target.value)}
@@ -1039,11 +1024,13 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
                 className="font-[family-name:var(--font-mono)]"
               />
               <DangerConfirmAction
-                label={SITE_COPY.desk.admin.workTakedownAction}
-                confirmTitle={SITE_COPY.desk.admin.workTakedownAction}
+                label="下架作品"
+                confirmTitle="下架作品"
                 confirmDescription={
                   <>
-                    <p className="m-0">{SITE_COPY.desk.admin.workTakedownConfirmNotice}</p>
+                    <p className="m-0">
+                      下架后，访客将无法再访问该作品，相关检索与回链也会同步失效。
+                    </p>
                     {trimmedTakedownSlug ? (
                       <p className="m-0 mt-2 font-[family-name:var(--font-mono)] text-[0.85rem] text-[var(--ink-primary)]">
                         {trimmedTakedownSlug}
@@ -1056,14 +1043,14 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
               />
             </div>
 
-            <SectionRule eyebrow={P2_UI_COPY.admin.takedownRecentHeading} />
+            <SectionRule eyebrow="可下架作品" />
 
             <div className="mt-4">
-              {works.length === 0 ? (
+              {filteredWorks.length === 0 ? (
                 <EmptyState message={P2_UI_COPY.desk.worksEmpty} />
               ) : (
                 <ul className="m-0 divide-y divide-[var(--border-hair)] p-0 list-none">
-                  {works.map((work) => {
+                  {filteredWorks.map((work) => {
                     const isSelected = trimmedTakedownSlug === work.slug;
                     const visibilityLabel =
                       work.visibility === "published"
@@ -1110,6 +1097,6 @@ export function AdminConsoleClient({ initialData }: Readonly<AdminConsoleClientP
           </div>
         ) : null}
       </section>
-    </div>
+    </DeskAdminShell>
   );
 }

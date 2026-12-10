@@ -73,6 +73,9 @@ export function toPublicWorkBylinesDto(
   return {
     kind: "signed",
     authors: [...bylines]
+      // Unclaimed historical pen names are blank on public work surfaces; the
+      // work still renders with an empty byline instead of leaking the old name.
+      .filter(({ author }) => author.claimed_by_user_id !== null)
       .sort((a, b) => a.credit.sort_order - b.credit.sort_order)
       .map(({ author, credit }) => ({
         slug: author.slug,

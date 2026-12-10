@@ -4,7 +4,7 @@
  * Unified Dual-Mode Review Workspace (`/reviews/[eventSlug]`, `06 §3.1`, `D71`, `D72`, `D74`, `D75`):
  * - Desktop `>= 1024px` defaults to Mode 1 (2D Catenary Red Silk Canvas); `< 1024px` defaults to Mode 2 (Frameless Magazine Book Reader).
  * - Guest DOM strictly renders ZERO write-review CTA buttons and ZERO blank spacer (`viewerState === null`).
- * - Member-only `ArictiaButton` `✥ 执笔评议` expands `ReviewComposerPanel` in-place above the main content.
+ * - Member-only `ArictiaButton` `写评议` expands `ReviewComposerPanel` in-place above the main content.
  */
 
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -17,7 +17,8 @@ import {
   revealPeerReviewsAction,
 } from "@/app/(editorial)/reviews/[eventSlug]/actions";
 import { WashiAskbox } from "@/components/askbox/WashiAskbox";
-import { ArictiaButton, EmptyState, IndexTab } from "@/components/primitives";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
+import { ArictiaButton, EmptyState, Icon, IndexTab } from "@/components/primitives";
 import { ReviewBookReader } from "@/components/reviews/ReviewBookReader";
 import {
   ReviewComposerPanel,
@@ -126,6 +127,21 @@ export function ReviewWorkspaceClient({
   const isEventCompletelyEmpty = totalReviewCount === 0;
   const canMemberWrite = Boolean(view.viewerState?.canWriteReview);
 
+  const [focusedReviewRef, setFocusedReviewRef] = useState<string | null>(null);
+  const [matrixOpen, setMatrixOpen] = useState(false);
+
+  const handleSelectWorkSlug = (workSlug: string) => {
+    setSelectedWorkSlug(workSlug);
+    setFocusedReviewRef(null);
+  };
+
+  const handleSelectReview = (workSlug: string, reviewRef: string) => {
+    setSelectedWorkSlug(workSlug);
+    setFocusedReviewRef(reviewRef);
+    setManualMode("reader");
+    setMatrixOpen(false);
+  };
+
   const handleLoadMore = async () => {
     if (loadingMore || !hasMoreGroups) return;
     setLoadingMore(true);
@@ -209,16 +225,25 @@ export function ReviewWorkspaceClient({
 
   return (
     <div className="flex min-h-[68vh] flex-col gap-6">
+      <BreadcrumbBar
+        items={[
+          { label: "首页", href: "/home" },
+          { label: "评议", href: "/reviews" },
+          { label: view.event.title },
+        ]}
+        backHref="/reviews"
+      />
+
       {/* Top Dual-Mode Switcher + Track Switcher + Strictly Member-Only Write Review CTA */}
-      <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
+      <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-3 shadow-[var(--shadow-sheet-subtle)]">
         <div className="flex flex-wrap items-center gap-4">
           {!isEventCompletelyEmpty ? (
             <div role="tablist" aria-label={revCopy.eyebrow} className="flex items-center gap-1">
               <IndexTab active={activeMode === "silk"} onClick={() => setManualMode("silk")}>
-                ✦ {revCopy.modeSilkCanvas}
+                <Icon name="layers" size={13} /> {revCopy.modeSilkCanvas}
               </IndexTab>
               <IndexTab active={activeMode === "reader"} onClick={() => setManualMode("reader")}>
-                ☰ {revCopy.modeBookReader}
+                <Icon name="book-open" size={13} /> {revCopy.modeBookReader}
               </IndexTab>
             </div>
           ) : null}
@@ -317,9 +342,10 @@ export function ReviewWorkspaceClient({
           loadingMore={loadingMore}
           onLoadMore={() => void handleLoadMore()}
           onJumpToReaderWork={(slug) => {
-            setSelectedWorkSlug(slug);
+            handleSelectWorkSlug(slug);
             setManualMode("reader");
           }}
+          onJumpToReaderReview={handleSelectReview}
           siteCopy={siteCopy}
         />
       ) : (
@@ -335,7 +361,11 @@ export function ReviewWorkspaceClient({
           hasMoreGroups={hasMoreGroups}
           loadingMore={loadingMore}
           selectedWorkSlug={selectedWorkSlug}
-          onSelectWorkSlug={(slug) => setSelectedWorkSlug(slug)}
+          focusedReviewRef={focusedReviewRef}
+          matrixOpen={matrixOpen}
+          onMatrixOpenChange={setMatrixOpen}
+          onSelectWorkSlug={handleSelectWorkSlug}
+          onSelectReview={handleSelectReview}
           onLoadMore={() => void handleLoadMore()}
           viewerState={view.viewerState}
           viewerRole={initialBundle.viewerRole}

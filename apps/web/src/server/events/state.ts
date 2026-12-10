@@ -20,10 +20,9 @@ import {
 import { withWriteTransaction } from "../auth/identity.ts";
 import { mergePendingTagsInTransaction } from "../cache/pending-tags.ts";
 import type { LibsqlClient } from "../db/index.ts";
-import { hasNeutralTrustee, isAdminEngagedWithEvent } from "./conflicts.ts";
 import { scheduleRevealSearchReindex } from "./reveal-drain.ts";
 import { releaseEventSealsInTransaction, revealEventCreditsInTransaction } from "./reveal.ts";
-import { eventDeadlineReached, readEventVisibility } from "./visibility.ts";
+import { eventDeadlineReached } from "./visibility.ts";
 
 export type EventWriteErrorCode =
   | "invalid_input"
@@ -119,12 +118,22 @@ async function loadEventBySlug(
 
 async function countSubmissions(
   tx: Pick<LibsqlClient, "execute">,
-  eventId: string,
+  event: { readonly id: string; readonly edition_number: number | null },
 ): Promise<number> {
-  const result = await tx.execute({
-    sql: "SELECT COUNT(*) AS n FROM event_submissions WHERE event_id = ? AND advancement_status <> 'withdrawn'",
-    args: [eventId],
-  });
+  const result =
+    event.edition_number === null
+      ? await tx.execute({
+          sql: `SELECT COUNT(DISTINCT work_id) AS n FROM event_submissions
+                 WHERE event_id = ? AND advancement_status <> 'withdrawn'`,
+          args: [event.id],
+        })
+      : await tx.execute({
+          sql: `SELECT COUNT(DISTINCT es.work_id) AS n
+                  FROM event_submissions es
+                  JOIN events e ON e.id = es.event_id
+                 WHERE e.edition_number = ? AND es.advancement_status <> 'withdrawn'`,
+          args: [event.edition_number],
+        });
   return Number(result.rows[0]?.["n"] ?? 0);
 }
 
@@ -241,20 +250,8 @@ export async function advanceEvent(
       return eventWriteFailure("invalid_transition", 409, { reason: `${from}->${to}` });
     }
 
-    const stageAnonymous =
-      readEventVisibility(event.capabilities_config_json).visibilityMode === "stage_anonymous";
-    if (
-      from === "prep" &&
-      to === "writing" &&
-      (stageAnonymous || event.blind_release_mode === "at_deadline")
-    ) {
-      if (!(await hasNeutralTrustee(tx, event.id))) {
-        return eventWriteFailure("no_eligible_curator", 409);
-      }
-    }
-
     if (from === "writing" && to === "prep") {
-      const submissions = await countSubmissions(tx, event.id);
+      const submissions = await countSubmissions(tx, event);
       if (submissions > 0) return eventWriteFailure("has_submissions", 409);
     }
 
@@ -287,22 +284,6 @@ export async function advanceEvent(
           !eventDeadlineReached(event.writing_deadline_at, now))
       ) {
         return eventWriteFailure("deadline_not_reached", 409);
-      }
-      const hasBlindEntries =
-        stageAnonymous ||
-        event.blind_release_mode === "at_deadline" ||
-        (
-          await tx.execute({
-            sql: `SELECT 1 FROM event_submissions es JOIN works w ON w.id = es.work_id
-                 WHERE es.event_id = ? AND es.advancement_status <> 'withdrawn'
-                   AND (w.visibility = 'submitted_sealed' OR EXISTS (
-                     SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.is_revealed <> 1
-                   )) LIMIT 1`,
-            args: [event.id],
-          })
-        ).rows.length > 0;
-      if (hasBlindEntries && (await isAdminEngagedWithEvent(tx, event.id, params.actorId))) {
-        return eventWriteFailure("forbidden", 403);
       }
     }
 
@@ -540,11 +521,6 @@ export async function appendEventErratum(
     if (event.version !== input.expectedVersion) {
       return eventWriteFailure("version_conflict", 409, { currentVersion: event.version });
     }
-    const participating = await isAdminEngagedWithEvent(tx, event.id, actorId);
-    if (participating) {
-      return eventWriteFailure("forbidden", 403, { reason: "participating_staff" });
-    }
-
     const entries = (() => {
       try {
         const parsed = JSON.parse(event.errata_log_json) as unknown;

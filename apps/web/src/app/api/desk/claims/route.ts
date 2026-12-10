@@ -41,5 +41,12 @@ export async function POST(request: Request): Promise<Response> {
       retryAfter === null ? undefined : { "retry-after": String(retryAfter) },
     );
   }
-  return privateJson({ claimId: result.claimId, authorSlug: result.authorSlug }, 201);
+  return privateJson(
+    {
+      claimId: result.claimId,
+      authorSlug: result.authorSlug,
+      preferredPenName: result.preferredPenName,
+    },
+    201,
+  );
 }

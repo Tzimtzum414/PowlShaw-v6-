@@ -31,8 +31,6 @@ export default async function InboxPage() {
   const authorMeta: InboxAuthorMeta[] = authorsRes.rows.map((row) => ({
     slug: typeof row["slug"] === "string" ? row["slug"] : "",
     displayName: typeof row["display_name"] === "string" ? row["display_name"] : "",
-    linkVisibility:
-      row["link_visibility"] === "strictly_isolated" ? "strictly_isolated" : "public_grouped",
     hasRssToken: Number(row["has_rss_token"] ?? 0) === 1,
   }));
 
@@ -47,5 +45,11 @@ export default async function InboxPage() {
         hasAccountRssToken: false,
       };
 
-  return <InboxClient initialInbox={resolvedInbox} initialAuthors={authorMeta} />;
+  return (
+    <InboxClient
+      initialInbox={resolvedInbox}
+      initialAuthors={authorMeta}
+      actor={{ role: actor.role, username: actor.username }}
+    />
+  );
 }

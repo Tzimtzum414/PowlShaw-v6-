@@ -23,16 +23,15 @@ interface SalonThreadDetailPageProps {
   readonly searchParams: Promise<{ readonly onlyOp?: string | string[] }>;
 }
 
-async function SalonThreadDetailStream({
-  params,
-  searchParams,
-}: Readonly<SalonThreadDetailPageProps>) {
-  const [{ id }, sp] = await Promise.all([params, searchParams]);
-  const onlyOpRaw = Array.isArray(sp.onlyOp) ? sp.onlyOp[0] : sp.onlyOp;
-  const onlyOp = onlyOpRaw === "1" || onlyOpRaw === "true";
-  const { detail, viewer } = await loadSalonThreadDetailPageData(id, onlyOp);
-  if (!detail) notFound();
-
+function SalonThreadDetailStream({
+  detail,
+  viewer,
+  onlyOp,
+}: Readonly<{
+  detail: NonNullable<Awaited<ReturnType<typeof loadSalonThreadDetailPageData>>["detail"]>;
+  viewer: Awaited<ReturnType<typeof loadSalonThreadDetailPageData>>["viewer"];
+  onlyOp: boolean;
+}>) {
   return (
     <SalonThreadDetailClient
       detail={detail}
@@ -48,9 +47,14 @@ export default async function SalonThreadDetailPage({
   searchParams,
 }: Readonly<SalonThreadDetailPageProps>) {
   await connection();
+  const [{ id }, sp] = await Promise.all([params, searchParams]);
+  const onlyOpRaw = Array.isArray(sp.onlyOp) ? sp.onlyOp[0] : sp.onlyOp;
+  const onlyOp = onlyOpRaw === "1" || onlyOpRaw === "true";
+  const { detail, viewer } = await loadSalonThreadDetailPageData(id, onlyOp);
+  if (!detail) notFound();
   return (
     <Suspense fallback={<SalonLoadingFallback variant="detail" />}>
-      <SalonThreadDetailStream params={params} searchParams={searchParams} />
+      <SalonThreadDetailStream detail={detail} viewer={viewer} onlyOp={onlyOp} />
     </Suspense>
   );
 }

@@ -467,8 +467,8 @@ export function BubbleNotesDrawer({
                   onClick={() => setScopeFilter(tab.key)}
                   className={`inline-flex min-h-[36px] cursor-pointer items-center border px-2.5 max-sm:min-h-[44px] ${
                     scopeFilter === tab.key
-                      ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
-                      : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)]"
+                      ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                      : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {tab.label}
@@ -572,8 +572,8 @@ export function BubbleNotesDrawer({
                   onClick={() => setComposeModeOverride("quote")}
                   className={`inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center border max-sm:min-h-[44px] ${
                     effectiveComposeMode === "quote"
-                      ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
-                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)]"
+                      ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {readingCopy.quoteBubbleModeLabel}
@@ -584,8 +584,8 @@ export function BubbleNotesDrawer({
                   onClick={() => setComposeModeOverride("chapter_note")}
                   className={`inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center border max-sm:min-h-[44px] ${
                     effectiveComposeMode === "chapter_note"
-                      ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
-                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)]"
+                      ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                      : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {chapterNotesTitle}

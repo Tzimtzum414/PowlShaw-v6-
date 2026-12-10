@@ -1,9 +1,16 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { APPEARANCE_COPY, SITE_COPY } from "@/config/site-copy";
+import { APPEARANCE_COPY, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
 import { Icon } from "@/components/primitives/Icon";
@@ -29,6 +36,7 @@ export interface EditorialHeaderProps {
 interface ChannelSubItem {
   readonly label: string;
   readonly href: string;
+  readonly status?: string;
 }
 
 interface PrimaryChannel {
@@ -42,9 +50,22 @@ const emptySubscribe = () => () => {};
 const getIsAppleClient = () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 const getIsAppleServer = () => false;
 
+function getSupportsAnchorClient(): boolean {
+  return (
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("position-area: block-end") &&
+    CSS.supports("anchor-name: --a")
+  );
+}
+
+function getSupportsAnchorServer(): boolean {
+  return false;
+}
+
 /**
  * V6.0 Single-Layer 58px Sticky Translucent Masthead (`00 §4.2`, `02 §2.1`, `D70`, `D74`):
- * - Desktop (`>= 1024px`): Brand + `EST. 2017` + 6 primary channels (`正赛 / 活动 / 共读 / 实验室 [no dropdown] / 评议 / 讨论室`)
+ * - Desktop (`>= 1024px`): Brand + `EST. 2017` + 6 primary channels (`正赛 / 活动 / 共读 / 实验室 ▾ / 评议 ▾ / 讨论室 ▾`)
  *   + fine vertical divider + independent `空房间` (`/wander`)
  * - Right fixed order: frameless icon group (`搜索` · `素纸` · `昼/夜`) | `消息` (logged-in only, zero red dot) · `个人ID▾` (`max-w-[8em]` ellipsis via `useSyncExternalStore` on `ps_logged_in=1`, zero anonymous fetch)
  * - `< 1024px`: Collapses into right-sliding pure-white `PaperDrawer` with `>= 44×44px` hit areas.
@@ -57,6 +78,8 @@ export function EditorialHeader({
   const pathname = useClientPathname();
   const router = useRouter();
   const accountPopoverId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const accountAnchorName = `--ps-account-anchor-${accountPopoverId}`;
+  const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const accountPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -65,7 +88,16 @@ export function EditorialHeader({
   const [loggingOut, setLoggingOut] = useState(false);
   const [openSubmenuKey, setOpenSubmenuKey] = useState<string | null>(null);
   const [liveUnreadCount, setLiveUnreadCount] = useState<number | null>(null);
+  const [accountPanelPos, setAccountPanelPos] = useState<{ top: number; right: number }>({
+    top: 64,
+    right: 24,
+  });
   const { paper, effectiveTheme } = useAppearanceState();
+  const supportsAnchor = useSyncExternalStore(
+    emptySubscribe,
+    getSupportsAnchorClient,
+    getSupportsAnchorServer,
+  );
 
   const isEditorStudioRoute = pathname === "/desk/editor" || pathname.startsWith("/desk/editor/");
 
@@ -104,12 +136,26 @@ export function EditorialHeader({
   useEffect(() => {
     const el = accountPopoverRef.current;
     if (!el) return;
+    const onBeforeToggle = () => {
+      const btn = accountTriggerRef.current;
+      if (btn && !supportsAnchor) {
+        const rect = btn.getBoundingClientRect();
+        setAccountPanelPos({
+          top: Math.round(rect.bottom + 8),
+          right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+        });
+      }
+    };
     const onToggle = () => {
       setAccountOpen(el.matches(":popover-open"));
     };
+    el.addEventListener("beforetoggle", onBeforeToggle);
     el.addEventListener("toggle", onToggle);
-    return () => el.removeEventListener("toggle", onToggle);
-  }, [isLoggedIn]);
+    return () => {
+      el.removeEventListener("beforetoggle", onBeforeToggle);
+      el.removeEventListener("toggle", onToggle);
+    };
+  }, [isLoggedIn, supportsAnchor]);
 
   useEffect(() => {
     if (!isLoggedIn) {
@@ -173,6 +219,7 @@ export function EditorialHeader({
 
   const { nav, topbar, colophon } = SITE_COPY.chrome;
   const { pages, prologue } = SITE_COPY;
+  const reviewsCopy = P4_UI_COPY.reviews;
   const searchShortcut = isApple ? nav.searchShortcutMac : nav.searchShortcutOther;
   const searchTriggerLabel = APPEARANCE_COPY.searchTriggerAriaTemplate.replace(
     "{shortcut}",
@@ -184,32 +231,61 @@ export function EditorialHeader({
       key: "powlshaw",
       label: nav.powlshaw,
       href: "/powlshaw",
-      subItems: [
-        { label: pages.powlshaw.title, href: "/powlshaw" },
-        { label: pages.powlshaw.enterReviewsLink, href: "/reviews" },
-      ],
     },
     {
       key: "events",
       label: nav.events,
       href: "/events",
-      subItems: [{ label: pages.events.title, href: "/events" }],
     },
     {
       key: "reading",
       label: nav.reading,
       href: "/reading",
-      subItems: [{ label: pages.reading.title, href: "/reading" }],
     },
-    // `实验室` has NO dropdown (`00 §4.2`, `D70`, `D73`)
-    { key: "lab", label: nav.lab, href: "/lab" },
+    {
+      key: "lab",
+      label: nav.lab,
+      href: "/lab",
+      subItems: [
+        {
+          label: pages.lab.itemLoreTitle,
+          href: "/lab#lab-lore_cocreation",
+          status: pages.lab.statusComingSoon,
+        },
+        {
+          label: pages.lab.itemCrisisTitle,
+          href: "/lab#lab-crisis_contract",
+          status: pages.lab.statusComingSoon,
+        },
+        {
+          label: pages.lab.itemExchangeTitle,
+          href: "/lab#lab-exchange_writing",
+          status: pages.lab.statusComingSoon,
+        },
+        {
+          label: pages.lab.itemRelayTitle,
+          href: "/lab#lab-relay_writing",
+          status: pages.lab.statusComingSoon,
+        },
+        {
+          label: pages.lab.itemMapTitle,
+          href: "/lab#lab-literary_map",
+          status: pages.lab.statusComingSoon,
+        },
+        {
+          label: pages.lab.itemPawlkmonTitle,
+          href: "/lab#lab-pawlkmon_go",
+          status: pages.lab.statusPlanning,
+        },
+      ],
+    },
     {
       key: "reviews",
       label: nav.reviews,
       href: "/reviews",
       subItems: [
-        { label: pages.reviews.groupMainEvents, href: "/reviews" },
-        { label: pages.reviews.groupSpecialEvents, href: "/reviews" },
+        { label: reviewsCopy.currentReviewsLabel, href: "/reviews#current-reviews" },
+        { label: reviewsCopy.pastReviewsLabel, href: "/reviews#past-reviews" },
       ],
     },
     {
@@ -231,6 +307,22 @@ export function EditorialHeader({
       : nav.inbox;
 
   const displayAccount = accountDisplayName?.trim() || topbar.accountMenuProfile;
+  const accountTriggerStyle = supportsAnchor
+    ? ({ anchorName: accountAnchorName } as CSSProperties)
+    : undefined;
+  const accountPopoverStyle: CSSProperties = supportsAnchor
+    ? ({ positionAnchor: accountAnchorName } as CSSProperties)
+    : {
+        position: "fixed",
+        top: `${accountPanelPos.top}px`,
+        right: `${accountPanelPos.right}px`,
+        left: "auto",
+        bottom: "auto",
+        margin: 0,
+      };
+  const closeAccountPopover = () => {
+    accountPopoverRef.current?.hidePopover?.();
+  };
 
   if (isEditorStudioRoute) {
     return null;
@@ -300,15 +392,20 @@ export function EditorialHeader({
                             : "invisible pointer-events-none opacity-0"
                         }`}
                       >
-                        <div className="min-w-[144px] border border-[var(--border-control)] bg-[var(--bg-sheet)] py-1.5 shadow-[var(--shadow-popover)]">
+                        <div className="min-w-[168px] border border-[var(--border-control)] bg-[var(--bg-sheet)] py-1.5 shadow-[var(--shadow-popover)]">
                           {ch.subItems.map((sub) => (
                             <Link
                               key={`${ch.key}-${sub.label}`}
                               href={sub.href}
                               onClick={() => setOpenSubmenuKey(null)}
-                              className="flex min-h-[34px] items-center px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                              className="flex min-h-[34px] items-center justify-between gap-3 px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                             >
-                              {sub.label}
+                              <span>{sub.label}</span>
+                              {sub.status ? (
+                                <span className="shrink-0 font-[family-name:var(--font-ui)] text-[11px] text-[var(--ink-muted)]">
+                                  {sub.status}
+                                </span>
+                              ) : null}
                             </Link>
                           ))}
                         </div>
@@ -334,9 +431,17 @@ export function EditorialHeader({
             </nav>
           </div>
 
-          {/* Right Fixed Order: Frameless Icon Group (Search · Paper · Day/Night) | Inbox (logged-in) · AccountID▾ / Login · Drawer */}
+          {/* Right Fixed Order: Frameless Icon Group (Prologue · Search · Paper · Day/Night) | Inbox (logged-in) · AccountID▾ / Login · Drawer */}
           <div className="flex shrink-0 items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] sm:gap-2.5">
             <div className="flex items-center gap-0.5 sm:gap-1">
+              <Link
+                href="/"
+                aria-label={colophon.backToPrologue}
+                title={colophon.backToPrologue}
+                className="ps-icon-action h-[34px] min-w-[34px] px-1.5 text-[var(--ink-secondary)] no-underline hover:text-[var(--accent-vermilion-ink)] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+              >
+                <Icon name="feather" size={16} />
+              </Link>
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
@@ -345,12 +450,6 @@ export function EditorialHeader({
                 className="ps-icon-action h-[34px] min-w-[34px] gap-1.5 px-1.5 [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
               >
                 <Icon name="search" size={18} />
-                <kbd
-                  lang="en"
-                  className="hidden border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px] leading-none text-[var(--ink-muted)] xl:inline-block"
-                >
-                  {searchShortcut}
-                </kbd>
               </button>
               <PaperSchemePopover />
               <DayNightToggle />
@@ -373,10 +472,12 @@ export function EditorialHeader({
             {isLoggedIn ? (
               <div className="relative hidden lg:inline-flex">
                 <button
+                  ref={accountTriggerRef}
                   type="button"
                   popoverTarget={`ps-account-${accountPopoverId}`}
                   aria-expanded={accountOpen}
                   aria-controls={`ps-account-${accountPopoverId}`}
+                  style={accountTriggerStyle}
                   className="inline-flex min-h-[34px] max-w-[10.5rem] cursor-pointer items-center gap-1 border border-transparent bg-transparent px-1.5 text-[var(--ink-primary)] hover:border-[var(--border-hair)] [@media(pointer:coarse)]:min-h-[44px]"
                 >
                   <span className="max-w-[8em] truncate">{displayAccount}</span>
@@ -386,23 +487,28 @@ export function EditorialHeader({
                   ref={accountPopoverRef}
                   id={`ps-account-${accountPopoverId}`}
                   popover="auto"
-                  className="ps-paper-popover fixed top-[64px] right-6 left-auto m-0 w-[188px]"
+                  data-anchored={supportsAnchor ? "true" : "false"}
+                  style={accountPopoverStyle}
+                  className="ps-paper-popover w-[188px]"
                 >
                   <div className="flex flex-col gap-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium">
                     <Link
                       href="/authors/me"
+                      onClick={closeAccountPopover}
                       className="flex min-h-[34px] items-center px-2 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
                     >
                       {topbar.accountMenuProfile}
                     </Link>
                     <Link
                       href="/desk/editor"
+                      onClick={closeAccountPopover}
                       className="flex min-h-[34px] items-center px-2 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
                     >
                       {topbar.accountMenuUpload}
                     </Link>
                     <Link
                       href="/desk/drawer"
+                      onClick={closeAccountPopover}
                       className="flex min-h-[34px] items-center gap-1.5 px-2 text-[var(--ink-primary)] no-underline hover:bg-[var(--bg-whisper)]"
                     >
                       <Icon name="lock" size={12} />
@@ -410,6 +516,7 @@ export function EditorialHeader({
                     </Link>
                     <Link
                       href="/desk"
+                      onClick={closeAccountPopover}
                       className="flex min-h-[34px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                     >
                       {topbar.accountMenuManage}
@@ -501,6 +608,20 @@ export function EditorialHeader({
                   {inboxLabel}
                 </Link>
                 <Link
+                  href="/authors/me"
+                  onClick={() => setDrawerOpen(false)}
+                  className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
+                >
+                  {topbar.accountMenuProfile}
+                </Link>
+                <Link
+                  href="/desk"
+                  onClick={() => setDrawerOpen(false)}
+                  className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
+                >
+                  {topbar.accountMenuManage}
+                </Link>
+                <Link
                   href="/desk/editor"
                   onClick={() => setDrawerOpen(false)}
                   className="inline-flex min-h-[44px] items-center px-2 text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)]"
@@ -569,8 +690,8 @@ export function EditorialHeader({
                     onClick={() => selectEffectiveTheme(item.key, true)}
                     className={`min-h-[44px] cursor-pointer border px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] ${
                       active
-                        ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)]"
+                        ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)] hover:bg-[var(--bg-whisper)]"
                     }`}
                   >
                     {item.label}
@@ -585,8 +706,6 @@ export function EditorialHeader({
               {V6_PAPERS.map((p) => {
                 const active = paper === p.key;
                 const groundHex = effectiveTheme === "dark" ? p.nightHex : p.dayHex;
-                const sheetHex = effectiveTheme === "dark" ? "#1E1D1B" : "#FFFFFF";
-                const strokeHex = effectiveTheme === "dark" ? "#989084" : "#716D65";
                 return (
                   <button
                     key={p.key}
@@ -595,61 +714,21 @@ export function EditorialHeader({
                     aria-label={p.label}
                     title={p.label}
                     onClick={() => applyPaperToDom(p.key, true)}
-                    className={`flex h-[44px] w-full cursor-pointer items-center justify-center border p-1 transition-colors duration-[140ms] ${
+                    className={`flex h-[44px] w-full cursor-pointer items-center justify-center border transition-colors duration-[140ms] ${
                       active
                         ? "border-[var(--zone-accent)] bg-[var(--bg-whisper)]"
                         : "border-[var(--border-control)] bg-[var(--bg-sheet)] hover:border-[var(--ink-primary)]"
                     }`}
                   >
-                    <svg aria-hidden="true" viewBox="0 0 32 32" className="h-full w-full">
-                      <rect
-                        x="0.5"
-                        y="0.5"
-                        width="31"
-                        height="31"
-                        fill={groundHex}
-                        stroke={strokeHex}
-                        strokeOpacity="0.35"
-                        strokeWidth="1"
-                      />
-                      <rect
-                        x="5.5"
-                        y="5.5"
-                        width="21"
-                        height="21"
-                        fill={sheetHex}
-                        stroke={strokeHex}
-                        strokeOpacity="0.28"
-                        strokeWidth="0.75"
-                      />
-                      <line
-                        x1="9"
-                        y1="12"
-                        x2="23"
-                        y2="12"
-                        stroke={strokeHex}
-                        strokeOpacity="0.55"
-                        strokeWidth="1.2"
-                      />
-                      <line
-                        x1="9"
-                        y1="16"
-                        x2="20"
-                        y2="16"
-                        stroke={strokeHex}
-                        strokeOpacity="0.4"
-                        strokeWidth="1.2"
-                      />
-                      <line
-                        x1="9"
-                        y1="20"
-                        x2="17"
-                        y2="20"
-                        stroke={strokeHex}
-                        strokeOpacity="0.35"
-                        strokeWidth="1.2"
-                      />
-                    </svg>
+                    <span
+                      aria-hidden="true"
+                      style={{ backgroundColor: groundHex }}
+                      className={`block h-[26px] w-[26px] border ${
+                        active
+                          ? "border-[var(--zone-accent)] ring-1 ring-[var(--zone-accent)] ring-offset-1 ring-offset-[var(--bg-sheet)]"
+                          : "border-[var(--border-control)]"
+                      }`}
+                    />
                   </button>
                 );
               })}

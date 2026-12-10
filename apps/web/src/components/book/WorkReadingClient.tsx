@@ -167,17 +167,27 @@ export function WorkReadingClient({
 
   // Register Track 1 bubbles toggle in `(book)` eyebrow ONLY for logged-in members (`07 §3.1`, guest = zero toggle)
   const bookShellOverrides = useMemo(() => {
-    if (!isLoggedIn) return null;
     const p5 = P5_UI_COPY.reading;
+    const backHref = chapterSlugParam
+      ? `/works/${encodeURIComponent(view.work.slug)}`
+      : (view.backlinks.volume?.href ?? "/home");
+    const bubbleToggleState = (
+      workBubblesEnabled ? p5.workBubblesToggleOn : p5.workBubblesToggleOff
+    ).split("：")[1];
     return {
       mode: "work" as const,
       showStandardPaper: true,
-      bubblesToggle: {
-        label: workBubblesEnabled ? p5.workBubblesToggleOn : p5.workBubblesToggleOff,
-        pressed: workBubblesEnabled,
-        onClick: () => setWorkBubblesEnabled((prev) => !prev),
-      },
-      ...(workBubblesEnabled
+      backHref,
+      ...(isLoggedIn
+        ? {
+            bubblesToggle: {
+              label: `${readerBar.bubblesToggle}：${bubbleToggleState ?? ""}`,
+              pressed: workBubblesEnabled,
+              onClick: () => setWorkBubblesEnabled((prev) => !prev),
+            },
+          }
+        : {}),
+      ...(isLoggedIn
         ? {
             notesTrigger: {
               label: `${SITE_COPY.pages.reading.notesDrawerTrigger} (${workBubbles.length})`,
@@ -191,7 +201,15 @@ export function WorkReadingClient({
           }
         : {}),
     };
-  }, [isLoggedIn, workBubbles.length, workBubblesEnabled]);
+  }, [
+    chapterSlugParam,
+    isLoggedIn,
+    readerBar.bubblesToggle,
+    view.backlinks.volume?.href,
+    view.work.slug,
+    workBubbles.length,
+    workBubblesEnabled,
+  ]);
   useRegisterBookShellOverrides(bookShellOverrides);
 
   // Rebind Track 1 single-work margin bubbles & mount `20px` droplets ONLY when logged in AND toggled ON
@@ -432,7 +450,7 @@ export function WorkReadingClient({
       <span className="font-[family-name:var(--font-mono)] text-[12px]">
         {view.bylines.stageAliasCode}
       </span>
-    ) : (
+    ) : view.bylines.authors.length === 0 ? null : (
       <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1">
         {view.bylines.authors.map((au, idx) => (
           <span key={au.slug} className="inline-flex items-baseline gap-1">
@@ -448,7 +466,7 @@ export function WorkReadingClient({
       </span>
     );
 
-  const eyebrowText = view.backlinks.volume?.title ?? p2Work.eyebrowFallback;
+  const kickerText = view.work.motifTag ? `破晓·${view.work.motifTag}` : "破晓";
   const hasSidenotes = view.reading.sidenotes.length > 0;
   const useAncientSidenotesGrid =
     !effectiveStandardPaper && (effectivePreset === "ancient_sidenotes" || hasSidenotes);
@@ -506,9 +524,35 @@ export function WorkReadingClient({
       ) : null}
 
       {/* Staggered Editorial Book Title Block (`BookTitleBlock` + optional `motifTag`, zero D73 rule cards) */}
+      <nav
+        aria-label="页面位置"
+        className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hair)] pb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]"
+      >
+        <Link
+          href="/home"
+          className="text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+        >
+          首页
+        </Link>
+        <Icon name="chevron-right" size={12} className="shrink-0 text-[var(--ink-muted)]" />
+        {view.backlinks.volume ? (
+          <>
+            <Link
+              href={view.backlinks.volume.href}
+              className="truncate text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+            >
+              {view.backlinks.volume.title}
+            </Link>
+            <Icon name="chevron-right" size={12} className="shrink-0 text-[var(--ink-muted)]" />
+          </>
+        ) : null}
+        <span aria-current="page" className="truncate text-[var(--ink-primary)]">
+          {view.work.title}
+        </span>
+      </nav>
       <BookTitleBlock
-        eyebrow={eyebrowText}
-        motifTag={view.work.motifTag || null}
+        eyebrow={kickerText}
+        motifTag={null}
         title={view.work.title}
         subtitleHook={view.work.subtitleHook || null}
         authorLine={authorLine}

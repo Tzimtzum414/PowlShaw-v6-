@@ -24,7 +24,8 @@ export default function AppError({
           <button
             type="button"
             onClick={() => reset()}
-            className="inline-flex min-h-[44px] cursor-pointer items-center border border-[var(--ink-primary)] bg-transparent px-5 text-[var(--ink-primary)] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-editorial)]"
+            data-tone="core"
+            className="ps-action-btn min-h-[44px] px-5 font-[family-name:var(--font-ui)]"
           >
             {errors.retryAction}
           </button>

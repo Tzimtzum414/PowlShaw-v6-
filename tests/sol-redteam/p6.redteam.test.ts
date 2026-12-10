@@ -437,7 +437,7 @@ describe("P6 salon defensive acceptance", () => {
       ok: true,
       mode: "soft",
     });
-    expect(buildLabHallView().items).toHaveLength(7);
+    expect(buildLabHallView().items).toHaveLength(6);
     for (const table of dormantTables) expect(await countRows(db.client, table), table).toBe(0);
   });
 });

@@ -31,6 +31,42 @@ function statusLabel(status: PublicReadingBookListItemDto["status"]): string {
   }
 }
 
+function ReadingSummaryMeta({
+  members,
+  bubbles,
+  essays,
+}: Readonly<{ members: number; bubbles: number; essays: number }>) {
+  const parts = P5_UI_COPY.reading.summaryMetaTemplate.split(
+    /(\{members\}|\{bubbles\}|\{essays\})/g,
+  );
+
+  return (
+    <>
+      {parts.map((part, idx) => {
+        const count =
+          part === "{members}"
+            ? members
+            : part === "{bubbles}"
+              ? bubbles
+              : part === "{essays}"
+                ? essays
+                : null;
+        if (count !== null) {
+          return (
+            <span
+              key={`${part}-${idx}`}
+              className="font-[family-name:var(--font-mono)] font-semibold text-[var(--ink-stat-emphasis)] tabular-nums"
+            >
+              {count}
+            </span>
+          );
+        }
+        return <span key={`part-${idx}`}>{part}</span>;
+      })}
+    </>
+  );
+}
+
 /**
  * Refactoring UI Constraint Brief (`07 §3.2`, `impeccable` Persuade/Read balance):
  * - Primary focus: Current featured co-reading book typographic folio (zero cover image) + single primary `ArictiaButton`.
@@ -85,7 +121,7 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
           {/* Current Featured Book Typographic Spread (Zero Cover Image, Elevated Pure-White Sheet) */}
           <section
             aria-label={p5.featuredEyebrow}
-            className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-7 sm:px-9 sm:py-9"
+            className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-7 shadow-[var(--shadow-sheet-subtle)] sm:px-9 sm:py-9"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
@@ -124,11 +160,11 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
                 ) : null}
 
                 <p className="m-0 mt-5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] tabular-nums">
-                  {formatSiteCopy(p5.summaryMetaTemplate, {
-                    members: featured.enrolledMemberCount,
-                    bubbles: featured.totalSharedBubblesCount,
-                    essays: featured.totalEssaysCount,
-                  })}
+                  <ReadingSummaryMeta
+                    members={featured.enrolledMemberCount}
+                    bubbles={featured.totalSharedBubblesCount}
+                    essays={featured.totalEssaysCount}
+                  />
                 </p>
               </div>
 
@@ -211,7 +247,7 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
           {otherBooks.length > 0 ? (
             <section aria-label={p5.catalogEyebrow} className="flex flex-col">
               <SectionRule eyebrow={p5.catalogEyebrow} spacingTop="none" />
-              <ol className="m-0 list-none divide-y divide-[var(--border-hair)] border-b border-[var(--border-hair)] bg-[var(--bg-sheet)] p-0">
+              <ol className="m-0 list-none divide-y divide-[var(--border-hair)] border-y border-[var(--border-hair)] bg-[var(--bg-panel)] p-0">
                 {otherBooks.map((book) => {
                   const enrollment = enrolledMap[book.slug] ?? null;
                   const issueNum = issueNumberBySlug.get(book.slug) ?? 1;
@@ -237,11 +273,11 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
                           </div>
                           <p className="m-0 mt-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
                             {statusLabel(book.status)} ·{" "}
-                            {formatSiteCopy(p5.summaryMetaTemplate, {
-                              members: book.enrolledMemberCount,
-                              bubbles: book.totalSharedBubblesCount,
-                              essays: book.totalEssaysCount,
-                            })}
+                            <ReadingSummaryMeta
+                              members={book.enrolledMemberCount}
+                              bubbles={book.totalSharedBubblesCount}
+                              essays={book.totalEssaysCount}
+                            />
                           </p>
                         </div>
 

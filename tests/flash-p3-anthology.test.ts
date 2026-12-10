@@ -309,13 +309,20 @@ describe("loadAnthologyBundle — 复核 / 去重 / 上限", () => {
 
 describe("loadAnthologyBundle — 署名与侧记", () => {
   it("已揭面署名读 display_name；多人按 sort_order 以「、」连接", async () => {
+    const owner = await seedUser(client);
     const single = await seedWork(client, { slug: "sign-single" });
-    const singleAuthor = await seedAuthor(client, { displayName: "公开甲" });
+    const singleAuthor = await seedAuthor(client, {
+      displayName: "公开甲",
+      claimedByUserId: owner,
+    });
     await seedWorkAuthor(client, { workId: single, authorId: singleAuthor, isRevealed: 1 });
 
     const team = await seedWork(client, { slug: "sign-team" });
-    const firstAuthor = await seedAuthor(client, { displayName: "甲笔名" });
-    const secondAuthor = await seedAuthor(client, { displayName: "乙笔名" });
+    const firstAuthor = await seedAuthor(client, { displayName: "甲笔名", claimedByUserId: owner });
+    const secondAuthor = await seedAuthor(client, {
+      displayName: "乙笔名",
+      claimedByUserId: owner,
+    });
     await seedWorkAuthor(client, {
       workId: team,
       authorId: secondAuthor,

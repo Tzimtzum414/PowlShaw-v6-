@@ -75,7 +75,7 @@
   --ink-primary: #1b1a18;
   --ink-secondary: #53504a;
   --ink-muted: #716d65;
-  --border-hair: rgba(27, 26, 24, 0.09);
+  --border-hair: rgba(27, 26, 24, 0.13);
   --border-control: #807b73;
 
   /* Core 4% Vermilion Accent (`02 §3.2`) — unified hue family across brand mark & core controls */
@@ -117,11 +117,11 @@
   --ev-accent-ink: var(--palette-shiqing-ink);
 
   /* 8. Centralized Semi-Transparent State & Halo Tokens (`02 §3.3`, strictly `in oklab`, culori-verified) */
-  --surface-mark-done: color-mix(in oklab, var(--ink-primary) 8%, var(--bg-sheet));
-  --border-mark-done: color-mix(in oklab, var(--ink-primary) 46%, var(--bg-sheet));
-  --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 10%, var(--bg-sheet));
+  --surface-mark-done: color-mix(in oklab, #2b665b 12%, var(--bg-sheet));
+  --border-mark-done: color-mix(in oklab, #2b665b 64%, var(--bg-sheet));
+  --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 11%, var(--bg-sheet));
   --border-mark-reading: var(--accent-vermilion);
-  --surface-mark-want: transparent;
+  --surface-mark-want: color-mix(in oklab, #80603f 8%, var(--bg-sheet));
   --border-mark-want: var(--border-control);
   --surface-bubble-drop: color-mix(in oklab, var(--accent-vermilion) 12%, var(--bg-sheet));
   --surface-bubble-drop-active: color-mix(in oklab, var(--accent-vermilion) 20%, var(--bg-sheet));
@@ -152,6 +152,45 @@
   --ws-hair: var(--border-hair);
   --ws-accent: var(--accent-vermilion-ink);
   --ws-accent-alt: var(--accent-indigo-ink);
+
+  /* 10. Restrained Structure & Subtle Cross-Section Differentiation (`Wave 1-B`) */
+  --border-subtle-strong: color-mix(in oklab, var(--ink-primary) 20%, transparent);
+  --shadow-sheet-subtle: 0 1px 3px color-mix(in oklab, var(--ink-primary) 5%, transparent);
+
+  --surface-salon-canvas: color-mix(in oklab, var(--zone-salon-accent) 3%, var(--bg-page));
+  --surface-salon-msg: var(--bg-sheet);
+  --surface-salon-reply: color-mix(in oklab, var(--ink-primary) 2.5%, var(--bg-whisper));
+  --surface-salon-cite: color-mix(in oklab, var(--ink-primary) 2%, var(--bg-page));
+  --border-salon-cite: color-mix(in oklab, var(--zone-salon-accent) 26%, var(--border-hair));
+
+  --surface-track-head: color-mix(in oklab, var(--ink-primary) 3.5%, var(--bg-page));
+  --surface-event-track-head: color-mix(in oklab, var(--ev-accent) 6%, var(--bg-sheet));
+  --border-event-accent-soft: color-mix(in oklab, var(--ev-accent) 28%, var(--border-hair));
+
+  --lab-accent-1: #5f6563;
+  --lab-accent-2: #606771;
+  --lab-accent-3: #69675f;
+  --lab-accent-4: #606568;
+  --lab-accent-5: #6a655e;
+  --lab-accent-6: var(--accent-vermilion);
+  --lab-wash-1: color-mix(in oklab, var(--lab-accent-1) 3%, var(--bg-sheet));
+  --lab-wash-2: color-mix(in oklab, var(--lab-accent-2) 3%, var(--bg-sheet));
+  --lab-wash-3: color-mix(in oklab, var(--lab-accent-3) 3%, var(--bg-sheet));
+  --lab-wash-4: color-mix(in oklab, var(--lab-accent-4) 3%, var(--bg-sheet));
+  --lab-wash-5: color-mix(in oklab, var(--lab-accent-5) 3%, var(--bg-sheet));
+  --lab-wash-6: color-mix(in oklab, var(--lab-accent-6) 5%, var(--bg-sheet));
+
+  --ink-stat-emphasis: #1d364d;
+  --surface-notes-fold: color-mix(in oklab, var(--ink-primary) 2.5%, var(--bg-sheet));
+
+  --wander-swatch-paper: color-mix(in oklab, #f4efe6 88%, var(--bg-sheet));
+  --wander-swatch-mist: color-mix(in oklab, #dcd6ca 78%, var(--bg-sheet));
+  --wander-swatch-stone: color-mix(in oklab, #9d968a 62%, var(--bg-sheet));
+  --wander-swatch-ink: var(--zone-wander-ink);
+  --wander-swatch-vermilion: color-mix(in oklab, var(--accent-vermilion) 78%, var(--bg-sheet));
+
+  --surface-admin-sidebar: color-mix(in oklab, var(--ink-primary) 3%, var(--bg-page));
+  --surface-admin-sticky: color-mix(in oklab, var(--bg-sheet) 94%, var(--bg-page));
 }
 
 /* Reflect `<meta name="color-scheme">` override per `modern-web-guidance` `dark-mode-toggle` */
@@ -202,7 +241,7 @@
     --ink-primary: #ebe6dd;
     --ink-secondary: #bcb5a9;
     --ink-muted: #989084;
-    --border-hair: rgba(235, 230, 221, 0.1);
+    --border-hair: rgba(235, 230, 221, 0.14);
     --border-control: #7e786e;
 
     /* V6 Night Three-Tier Kiln Red (`02 §3.2`, `D75`: `#9E3E37` static decorative hairline ONLY) */
@@ -236,9 +275,10 @@
     --palette-zheshi: #de9268;
     --palette-zheshi-ink: #e39a72;
 
-    --surface-mark-done: color-mix(in oklab, var(--ink-primary) 12%, var(--bg-sheet));
-    --border-mark-done: color-mix(in oklab, var(--ink-primary) 52%, var(--bg-sheet));
-    --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
+    --surface-mark-done: color-mix(in oklab, #65a89b 18%, var(--bg-sheet));
+    --border-mark-done: color-mix(in oklab, #65a89b 64%, var(--bg-sheet));
+    --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 16%, var(--bg-sheet));
+    --surface-mark-want: color-mix(in oklab, #80603f 12%, var(--bg-sheet));
     --surface-bubble-drop: color-mix(in oklab, var(--accent-vermilion) 18%, var(--bg-sheet));
     --surface-bubble-drop-active: color-mix(in oklab, var(--accent-vermilion) 26%, var(--bg-sheet));
     --surface-diff-del: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
@@ -251,6 +291,19 @@
     --bg-panel: var(--bg-sheet);
     --bg-panel-hover: var(--bg-whisper);
     --shadow-popover: inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 14%, transparent);
+
+    --lab-accent-1: #a0a6a3;
+    --lab-accent-2: #a0a7ae;
+    --lab-accent-3: #a7a49b;
+    --lab-accent-4: #a1a5a8;
+    --lab-accent-5: #aaa39b;
+    --lab-accent-6: var(--accent-vermilion);
+    --lab-wash-1: color-mix(in oklab, var(--lab-accent-1) 4%, var(--bg-sheet));
+    --lab-wash-2: color-mix(in oklab, var(--lab-accent-2) 4%, var(--bg-sheet));
+    --lab-wash-3: color-mix(in oklab, var(--lab-accent-3) 4%, var(--bg-sheet));
+    --lab-wash-4: color-mix(in oklab, var(--lab-accent-4) 4%, var(--bg-sheet));
+    --lab-wash-5: color-mix(in oklab, var(--lab-accent-5) 4%, var(--bg-sheet));
+    --lab-wash-6: color-mix(in oklab, var(--lab-accent-6) 5%, var(--bg-sheet));
   }
   :root:not([data-theme="light"])[data-paper="porcelain"] {
     --bg-page: #131312;
@@ -288,7 +341,7 @@
   --ink-primary: #ebe6dd;
   --ink-secondary: #bcb5a9;
   --ink-muted: #989084;
-  --border-hair: rgba(235, 230, 221, 0.1);
+  --border-hair: rgba(235, 230, 221, 0.14);
   --border-control: #7e786e;
 
   /* V6 Night Three-Tier Kiln Red (`02 §3.2`, `D75`: `#9E3E37` static decorative hairline ONLY) */
@@ -309,6 +362,19 @@
   --zone-wander-accent: #949eaa;
   --zone-wander-ink: #aeb6c2;
 
+  --lab-accent-1: #a0a6a3;
+  --lab-accent-2: #a0a7ae;
+  --lab-accent-3: #a7a49b;
+  --lab-accent-4: #a1a5a8;
+  --lab-accent-5: #aaa39b;
+  --lab-accent-6: var(--accent-vermilion);
+  --lab-wash-1: color-mix(in oklab, var(--lab-accent-1) 4%, var(--bg-sheet));
+  --lab-wash-2: color-mix(in oklab, var(--lab-accent-2) 4%, var(--bg-sheet));
+  --lab-wash-3: color-mix(in oklab, var(--lab-accent-3) 4%, var(--bg-sheet));
+  --lab-wash-4: color-mix(in oklab, var(--lab-accent-4) 4%, var(--bg-sheet));
+  --lab-wash-5: color-mix(in oklab, var(--lab-accent-5) 4%, var(--bg-sheet));
+  --lab-wash-6: color-mix(in oklab, var(--lab-accent-6) 5%, var(--bg-sheet));
+
   --palette-shiqing: #7db0c8;
   --palette-shiqing-ink: #86b8cf;
   --palette-tenghuang: #ddb052;
@@ -322,9 +388,10 @@
   --palette-zheshi: #de9268;
   --palette-zheshi-ink: #e39a72;
 
-  --surface-mark-done: color-mix(in oklab, var(--ink-primary) 12%, var(--bg-sheet));
-  --border-mark-done: color-mix(in oklab, var(--ink-primary) 52%, var(--bg-sheet));
-  --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
+  --surface-mark-done: color-mix(in oklab, #65a89b 18%, var(--bg-sheet));
+  --border-mark-done: color-mix(in oklab, #65a89b 64%, var(--bg-sheet));
+  --surface-mark-reading: color-mix(in oklab, var(--accent-vermilion) 16%, var(--bg-sheet));
+  --surface-mark-want: color-mix(in oklab, #80603f 12%, var(--bg-sheet));
   --surface-bubble-drop: color-mix(in oklab, var(--accent-vermilion) 18%, var(--bg-sheet));
   --surface-bubble-drop-active: color-mix(in oklab, var(--accent-vermilion) 26%, var(--bg-sheet));
   --surface-diff-del: color-mix(in oklab, var(--accent-vermilion) 14%, var(--bg-sheet));
@@ -368,6 +435,39 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
+}
+
+/* Wave 1-B night semantic overrides: soft mineral washes and quiet surfaces */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --shadow-sheet-subtle: 0 1px 4px color-mix(in oklab, #000000 32%, transparent);
+    --surface-salon-canvas: color-mix(in oklab, var(--zone-salon-accent) 4%, var(--bg-page));
+    --lab-accent-1: #7db0c8;
+    --lab-accent-2: #de9268;
+    --lab-accent-3: #8dbe9b;
+    --lab-accent-4: #86a3ba;
+    --lab-accent-5: #c9a47f;
+    --lab-accent-6: var(--accent-vermilion);
+    --ink-stat-emphasis: #afc6d8;
+    --wander-swatch-paper: color-mix(in oklab, #d8d2c6 18%, var(--bg-sheet));
+    --wander-swatch-mist: color-mix(in oklab, #b9b4aa 22%, var(--bg-sheet));
+    --wander-swatch-stone: color-mix(in oklab, #8f8a80 34%, var(--bg-sheet));
+  }
+}
+
+:root[data-theme="dark"] {
+  --shadow-sheet-subtle: 0 1px 4px color-mix(in oklab, #000000 32%, transparent);
+  --surface-salon-canvas: color-mix(in oklab, var(--zone-salon-accent) 4%, var(--bg-page));
+  --lab-accent-1: #7db0c8;
+  --lab-accent-2: #de9268;
+  --lab-accent-3: #8dbe9b;
+  --lab-accent-4: #86a3ba;
+  --lab-accent-5: #c9a47f;
+  --lab-accent-6: var(--accent-vermilion);
+  --ink-stat-emphasis: #afc6d8;
+  --wander-swatch-paper: color-mix(in oklab, #d8d2c6 18%, var(--bg-sheet));
+  --wander-swatch-mist: color-mix(in oklab, #b9b4aa 22%, var(--bg-sheet));
+  --wander-swatch-stone: color-mix(in oklab, #8f8a80 34%, var(--bg-sheet));
 }
 
 /* Layer 2 Five-Zone Accent Scoping (`src/config/zone-tokens.ts`, `02 §3.2`) */

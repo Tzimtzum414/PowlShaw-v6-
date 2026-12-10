@@ -75,6 +75,7 @@ export function ReadingRoomClient({
   const [pendingAnchor, setPendingAnchor] = useState<CapturedSelectionAnchor | null>(null);
   const [composeMode, setComposeMode] = useState<"quote" | "chapter_note">("quote");
   const [togglingLock, setTogglingLock] = useState<boolean>(false);
+  const [togglingChapterRead, setTogglingChapterRead] = useState<boolean>(false);
   const [advancingChapter, setAdvancingChapter] = useState<boolean>(false);
   const [savingQuickPrivate, setSavingQuickPrivate] = useState<boolean>(false);
   const [markingDone, setMarkingDone] = useState<boolean>(false);
@@ -115,22 +116,30 @@ export function ReadingRoomClient({
     (overrides?: {
       readonly lastChapterIndex?: number;
       readonly completedChapterIndices?: readonly number[];
+      readonly replaceCompleted?: boolean;
       readonly spoilerLockEnabled?: boolean;
-    }): ReadingProgressPayload => ({
-      bookSlug: book.slug,
-      lastChapterIndex: Math.max(
-        viewerEnrollment.lastChapterIndex,
-        currentChapter.chapterIndex,
-        overrides?.lastChapterIndex ?? currentChapter.chapterIndex,
-      ),
-      lastScrollParagraph: scrollParagraphRef.current,
-      completedChapterIndices:
-        overrides?.completedChapterIndices ?? viewerEnrollment.completedChapterIndices,
-      ...(overrides?.spoilerLockEnabled !== undefined
-        ? { spoilerLockEnabled: overrides.spoilerLockEnabled }
-        : {}),
-      clientRecordedAt: new Date().toISOString(),
-    }),
+    }): ReadingProgressPayload => {
+      const replaceCompleted = overrides?.replaceCompleted === true;
+      const computedLastChapter = replaceCompleted
+        ? Math.max(1, overrides?.lastChapterIndex ?? currentChapter.chapterIndex)
+        : Math.max(
+            viewerEnrollment.lastChapterIndex,
+            currentChapter.chapterIndex,
+            overrides?.lastChapterIndex ?? currentChapter.chapterIndex,
+          );
+      return {
+        bookSlug: book.slug,
+        lastChapterIndex: computedLastChapter,
+        lastScrollParagraph: scrollParagraphRef.current,
+        completedChapterIndices:
+          overrides?.completedChapterIndices ?? viewerEnrollment.completedChapterIndices,
+        ...(replaceCompleted ? { replaceCompleted: true } : {}),
+        ...(overrides?.spoilerLockEnabled !== undefined
+          ? { spoilerLockEnabled: overrides.spoilerLockEnabled }
+          : {}),
+        clientRecordedAt: new Date().toISOString(),
+      };
+    },
     [
       book.slug,
       currentChapter.chapterIndex,
@@ -282,6 +291,47 @@ export function ReadingRoomClient({
     viewerEnrollment.spoilerLockEnabled,
   ]);
 
+  const isCurrentChapterCompleted = viewerEnrollment.completedChapterIndices.includes(
+    currentChapter.chapterIndex,
+  );
+
+  const handleToggleCurrentChapterRead = async () => {
+    if (!viewerEnrollment.isEnrolled || togglingChapterRead) return;
+    setTogglingChapterRead(true);
+    setBannerNotice(null);
+    const nextCompleted = isCurrentChapterCompleted
+      ? viewerEnrollment.completedChapterIndices.filter((c) => c !== currentChapter.chapterIndex)
+      : Array.from(
+          new Set([...viewerEnrollment.completedChapterIndices, currentChapter.chapterIndex]),
+        ).sort((a, b) => a - b);
+    const maxRemaining = nextCompleted.length > 0 ? Math.max(...nextCompleted) : 0;
+    const nextLastChapter = isCurrentChapterCompleted
+      ? Math.max(1, currentChapter.chapterIndex, maxRemaining)
+      : Math.max(viewerEnrollment.lastChapterIndex, currentChapter.chapterIndex);
+    const outcome = await postReadingProgress(
+      buildProgressPayload({
+        lastChapterIndex: nextLastChapter,
+        completedChapterIndices: nextCompleted,
+        replaceCompleted: true,
+      }),
+    );
+    if (outcome.ok) {
+      await refreshWorkbench();
+      setBannerNotice({
+        variant: isCurrentChapterCompleted ? "info" : "success",
+        text: isCurrentChapterCompleted
+          ? "已取消本章已读标记，共读进度已同步回退。"
+          : "已将本章标为已读。",
+      });
+    } else {
+      setBannerNotice({
+        variant: "error",
+        text: SITE_COPY.errors.unexpectedErrorDescription,
+      });
+    }
+    setTogglingChapterRead(false);
+  };
+
   const handleAdvanceNextChapter = async (nextChapterIndex: number) => {
     if (advancingChapter) return;
     setAdvancingChapter(true);
@@ -343,8 +393,10 @@ export function ReadingRoomClient({
   };
 
   const handleMarkBookDone = async () => {
-    if (markingDone || markedDone) return;
+    if (markingDone) return;
     setMarkingDone(true);
+    setBannerNotice(null);
+    const nextDone = !markedDone;
     try {
       const res = await fetch(`/api/works/${encodeURIComponent(book.slug)}/mark`, {
         method: "POST",
@@ -354,15 +406,38 @@ export function ReadingRoomClient({
           targetSlug: book.slug,
           authorSlug: ownAuthors[0]?.slug ?? null,
           liked: false,
-          readStatus: "done",
+          readStatus: nextDone ? "done" : "reading",
           tags: [],
           shortMemo: "",
           isPublic: true,
         }),
       });
       if (res.ok) {
-        setMarkedDone(true);
-        setBannerNotice({ variant: "success", text: p5.finishBookMarkedNotice });
+        if (viewerEnrollment.isEnrolled) {
+          const nextCompleted = nextDone
+            ? Array.from(
+                new Set([...viewerEnrollment.completedChapterIndices, currentChapter.chapterIndex]),
+              ).sort((a, b) => a - b)
+            : viewerEnrollment.completedChapterIndices.filter(
+                (c) => c !== currentChapter.chapterIndex,
+              );
+          const maxRemaining = nextCompleted.length > 0 ? Math.max(...nextCompleted) : 0;
+          await postReadingProgress(
+            buildProgressPayload({
+              lastChapterIndex: nextDone
+                ? Math.max(viewerEnrollment.lastChapterIndex, currentChapter.chapterIndex)
+                : Math.max(1, currentChapter.chapterIndex, maxRemaining),
+              completedChapterIndices: nextCompleted,
+              replaceCompleted: true,
+            }),
+          );
+          await refreshWorkbench();
+        }
+        setMarkedDone(nextDone);
+        setBannerNotice({
+          variant: nextDone ? "success" : "info",
+          text: nextDone ? p5.finishBookMarkedNotice : "已取消本书已读标记，恢复为在读状态。",
+        });
       } else if (res.status === 429) {
         const errPayload = await res.json().catch(() => null);
         const seconds = parseRetryAfterSeconds(res, errPayload);
@@ -402,7 +477,9 @@ export function ReadingRoomClient({
           }
         : {}),
       bubblesToggle: {
-        label: bubblesVisible ? p5.workBubblesToggleOn : p5.workBubblesToggleOff,
+        label: `${SITE_COPY.chrome.readerBar.bubblesToggle}：${
+          (bubblesVisible ? p5.workBubblesToggleOn : p5.workBubblesToggleOff).split("：")[1] ?? ""
+        }`,
         pressed: bubblesVisible,
         onClick: () => setBubblesVisible((prev) => !prev),
       },
@@ -520,7 +597,7 @@ export function ReadingRoomClient({
               active={notesOpen && focusedParagraphIndex === entry.paragraphIndex}
               ariaLabel={`${formatSiteCopy(p5.quoteParagraphLabelTemplate, {
                 paragraph: entry.paragraphIndex + 1,
-              })} · ${entry.count} 枚气泡`}
+              })} · ${entry.count} 条气泡`}
               onClick={() => {
                 setFocusedParagraphIndex(entry.paragraphIndex);
                 setComposeMode("quote");
@@ -602,10 +679,10 @@ export function ReadingRoomClient({
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <PaperButton
               variant="primary"
-              disabled={markingDone || markedDone}
+              disabled={markingDone}
               onClick={() => void handleMarkBookDone()}
             >
-              {markedDone ? p5.matrixStateDone : p5.finishBookMarkAction}
+              {markedDone ? `${p5.matrixStateDone} · 点击取消` : p5.finishBookMarkAction}
             </PaperButton>
             <ArictiaButton
               href={`/reading/${encodeURIComponent(book.slug)}/essays/new`}
@@ -638,16 +715,36 @@ export function ReadingRoomClient({
           </Link>
         )}
 
-        {currentChapter.nextChapterIndex !== null ? (
-          <button
-            type="button"
-            disabled={advancingChapter}
-            onClick={() => void handleAdvanceNextChapter(currentChapter.nextChapterIndex!)}
-            className="inline-flex min-h-[44px] cursor-pointer items-center border border-[var(--ink-primary)] bg-transparent px-4 text-[var(--ink-primary)] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {viewerEnrollment.isEnrolled ? p5.nextChapterUnlockAction : p5.nextChapterAction}
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {viewerEnrollment.isEnrolled ? (
+            <button
+              type="button"
+              aria-pressed={isCurrentChapterCompleted}
+              disabled={togglingChapterRead}
+              onClick={() => void handleToggleCurrentChapterRead()}
+              className={
+                isCurrentChapterCompleted
+                  ? "inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 border border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] px-3.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)] transition-colors duration-[140ms] hover:bg-[var(--bg-whisper)] disabled:cursor-not-allowed disabled:opacity-60 [@media(pointer:coarse)]:min-h-[44px]"
+                  : "ps-action-btn ps-action-btn--compact font-[family-name:var(--font-ui)] disabled:cursor-not-allowed disabled:opacity-60"
+              }
+              data-tone="core"
+            >
+              {isCurrentChapterCompleted ? "✓ 本章已读 · 取消标记" : "标记本章已读"}
+            </button>
+          ) : null}
+
+          {currentChapter.nextChapterIndex !== null ? (
+            <button
+              type="button"
+              disabled={advancingChapter}
+              onClick={() => void handleAdvanceNextChapter(currentChapter.nextChapterIndex!)}
+              className="ps-action-btn font-[family-name:var(--font-ui)] disabled:cursor-not-allowed disabled:opacity-60"
+              data-tone="core"
+            >
+              {viewerEnrollment.isEnrolled ? p5.nextChapterUnlockAction : p5.nextChapterAction}
+            </button>
+          ) : null}
+        </div>
       </nav>
 
       {/* Debounced Safe-Area Floating Selection Bar (`07 §4 R3`) */}

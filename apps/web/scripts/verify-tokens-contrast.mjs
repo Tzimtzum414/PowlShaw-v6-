@@ -275,15 +275,18 @@ export async function verifyTokensContrast() {
 
     // Day sheet semi-transparent state tokens (`02 §3.3`)
     const dSheet = p.day.sheet;
-    const dDoneBg = mixOklabOnBackdrop(p.day.ink1, 8, dSheet);
-    const dDoneBd = mixOklabOnBackdrop(p.day.ink1, 46, dSheet);
-    const dReadBg = mixOklabOnBackdrop("#b2342c", 10, dSheet);
+    const dDoneBg = mixOklabOnBackdrop("#2b665b", 12, dSheet);
+    const dDoneBd = mixOklabOnBackdrop("#2b665b", 64, dSheet);
+    const dWantBg = mixOklabOnBackdrop("#80603f", 8, dSheet);
+    const dReadBg = mixOklabOnBackdrop("#b2342c", 11, dSheet);
     const dBubBg = mixOklabOnBackdrop("#b2342c", 12, dSheet);
     const dBubActBg = mixOklabOnBackdrop("#b2342c", 20, dSheet);
     const dDelBg = mixOklabOnBackdrop("#b2342c", 11, dSheet);
     const dInsBg = mixOklabOnBackdrop("#35786c", 11, dSheet);
     runContrast(`[${p.key} day sheet] mark-done text`, wcagContrast(p.day.ink1, dDoneBg), 4.5);
     runContrast(`[${p.key} day sheet] mark-done border`, wcagContrast(dDoneBd, dSheet), 3.0);
+    runContrast(`[${p.key} day sheet] mark-want text`, wcagContrast(p.day.ink1, dWantBg), 4.5);
+    runContrast(`[${p.key} day sheet] mark-want border`, wcagContrast("#807b73", dSheet), 3.0);
     runContrast(`[${p.key} day sheet] mark-reading text`, wcagContrast("#9e2a22", dReadBg), 4.5);
     runContrast(`[${p.key} day sheet] mark-reading border`, wcagContrast("#b2342c", dSheet), 3.0);
     runContrast(`[${p.key} day sheet] bubble-drop text`, wcagContrast("#9e2a22", dBubBg), 4.5);
@@ -365,15 +368,18 @@ export async function verifyTokensContrast() {
 
     // Night sheet semi-transparent state tokens (`02 §3.3`)
     const nSheet = p.night.sheet;
-    const nDoneBg = mixOklabOnBackdrop(p.night.ink1, 12, nSheet);
-    const nDoneBd = mixOklabOnBackdrop(p.night.ink1, 52, nSheet);
-    const nReadBg = mixOklabOnBackdrop("#cc6258", 14, nSheet);
+    const nDoneBg = mixOklabOnBackdrop("#65a89b", 18, nSheet);
+    const nDoneBd = mixOklabOnBackdrop("#65a89b", 64, nSheet);
+    const nWantBg = mixOklabOnBackdrop("#80603f", 12, nSheet);
+    const nReadBg = mixOklabOnBackdrop("#cc6258", 16, nSheet);
     const nBubBg = mixOklabOnBackdrop("#cc6258", 18, nSheet);
     const nBubActBg = mixOklabOnBackdrop("#cc6258", 26, nSheet);
     const nDelBg = mixOklabOnBackdrop("#cc6258", 14, nSheet);
     const nInsBg = mixOklabOnBackdrop("#65a89b", 14, nSheet);
     runContrast(`[${p.key} night sheet] mark-done text`, wcagContrast(p.night.ink1, nDoneBg), 4.5);
     runContrast(`[${p.key} night sheet] mark-done border`, wcagContrast(nDoneBd, nSheet), 3.0);
+    runContrast(`[${p.key} night sheet] mark-want text`, wcagContrast(p.night.ink1, nWantBg), 4.5);
+    runContrast(`[${p.key} night sheet] mark-want border`, wcagContrast("#7e786e", nSheet), 3.0);
     runContrast(`[${p.key} night sheet] mark-reading text`, wcagContrast("#f09f95", nReadBg), 4.5);
     runContrast(`[${p.key} night sheet] mark-reading border`, wcagContrast("#cc6258", nSheet), 3.0);
     runContrast(`[${p.key} night sheet] bubble-drop text`, wcagContrast("#f09f95", nBubBg), 4.5);

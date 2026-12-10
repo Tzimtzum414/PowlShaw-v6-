@@ -104,10 +104,11 @@ export function PaperButton({
     <button
       type={type}
       disabled={isDisabled}
-      className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 px-5 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em] transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
+      data-tone="core"
+      className={`${
         isDisabled
-          ? "cursor-not-allowed border border-dashed border-[var(--border-control)] bg-transparent text-[var(--ink-muted)]"
-          : "cursor-pointer border border-[var(--ink-primary)] bg-transparent text-[var(--ink-primary)] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-editorial)]"
+          ? "inline-flex min-h-[44px] cursor-not-allowed items-center justify-center gap-1.5 border border-dashed border-[var(--border-control)] bg-transparent px-5 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em] text-[var(--ink-muted)]"
+          : "ps-action-btn min-h-[44px] gap-1.5 px-5 font-[family-name:var(--font-ui)] text-[0.82rem] tracking-[0.02em]"
       } ${className}`.trim()}
       {...rest}
     >
@@ -183,7 +184,8 @@ export function DangerConfirmAction({
               autoFocus
               disabled={submitting}
               onClick={() => setOpen(false)}
-              className="inline-flex min-h-[44px] cursor-pointer items-center border border-[var(--ink-primary)] bg-transparent px-4 font-[family-name:var(--font-ui)] text-[0.82rem] text-[var(--ink-primary)] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-editorial)]"
+              data-tone="core"
+              className="ps-action-btn min-h-[44px] px-4 font-[family-name:var(--font-ui)] text-[0.82rem]"
             >
               {cancelActionLabel}
             </button>

@@ -8,15 +8,14 @@ import {
   ArictiaButton,
   DangerConfirmAction,
   EmptyState,
-  Hairline,
   HairlineInput,
   Icon,
   PaperButton,
-  SectionRule,
   Stamp,
   StatusNotice,
 } from "@/components/primitives";
 import { AskboxManageDrawer } from "@/components/askbox/AskboxManageDrawer";
+import { DeskAdminShell } from "@/components/desk/DeskAdminShell";
 import type { DeskOverviewData, DeskWorkSummary } from "@/app/(editorial)/desk/_data";
 import { formatSiteCopy, P2_UI_COPY, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
 
@@ -26,16 +25,10 @@ export interface DeskOverviewClientProps {
 
 type VisibilityFilter = "all" | WorkVisibility;
 
-function roleLabel(role: DeskOverviewData["actor"]["role"]): string {
-  switch (role) {
-    case "admin":
-      return P2_UI_COPY.desk.roleAdmin;
-    case "curator":
-      return P2_UI_COPY.desk.roleCurator;
-    case "member":
-      return P2_UI_COPY.desk.roleMember;
-  }
-}
+const CARD_CLASS =
+  "border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-5 shadow-[var(--shadow-sheet-subtle)]";
+const CARD_HEADER_CLASS =
+  "mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-2.5";
 
 function visibilityLabel(visibility: WorkVisibility): string {
   switch (visibility) {
@@ -128,7 +121,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
     filter === "all" ? works : works.filter((work) => work.visibility === filter);
 
   const filterOptions: readonly { readonly key: VisibilityFilter; readonly label: string }[] = [
-    { key: "all", label: SITE_COPY.pages.salon.filterAll },
+    { key: "all", label: "全部" },
     { key: "draft", label: P2_UI_COPY.desk.visibilityDraft },
     { key: "pending_review", label: P2_UI_COPY.desk.visibilityPendingReview },
     { key: "submitted_sealed", label: P2_UI_COPY.desk.visibilitySealed },
@@ -192,10 +185,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
       const res = await fetch("/api/auth/change-password", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          currentPassword,
-          newPassword,
-        }),
+        body: JSON.stringify({ currentPassword, newPassword }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
         readonly ok?: boolean;
@@ -218,123 +208,62 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
   }
 
   return (
-    <div className="mx-auto w-full max-w-[920px]">
-      <article className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-6 sm:p-8">
-        {/* 1. 顶部刊头 */}
-        <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <div className="mb-2 flex flex-wrap items-center gap-2.5">
-              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
-                {SITE_COPY.desk.eyebrow}
-              </span>
-              <Stamp variant="ink">{roleLabel(actor.role)}</Stamp>
-              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                {formatSiteCopy(P2_UI_COPY.desk.welcomeTemplate, {
-                  username: actor.username,
-                })}
+    <DeskAdminShell
+      activeSection="overview"
+      role={actor.role}
+      username={actor.username}
+      title="账号与笔名"
+    >
+      <div className="space-y-5">
+        <section aria-labelledby="desk-works-heading" className={CARD_CLASS}>
+          <div className={CARD_HEADER_CLASS}>
+            <div>
+              <h2
+                id="desk-works-heading"
+                className="m-0 font-[family-name:var(--font-display-serif)] text-[1.12rem] font-normal text-[var(--ink-primary)]"
+              >
+                我的作品与草稿
+              </h2>
+              <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                所有笔名下的作品都在这里统一管理。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <ArictiaButton href="/desk/editor" leadingGlyph="+">
+                {SITE_COPY.desk.navNewWork}
+              </ArictiaButton>
+              <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                {works.length}
               </span>
             </div>
-
-            <h1
-              id="desk-overview-heading"
-              tabIndex={-1}
-              className="m-0 font-[family-name:var(--font-display-serif)] text-[clamp(1.6rem,2.6vw,2.1rem)] leading-[1.3] font-normal tracking-[0.03em] text-[var(--ink-primary)] outline-none"
-            >
-              {SITE_COPY.desk.title}
-            </h1>
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <ArictiaButton href="/desk/editor" leadingGlyph="+">
-              {SITE_COPY.desk.navNewWork}
-            </ArictiaButton>
-          </div>
-        </header>
-
-        <nav
-          aria-label={SITE_COPY.desk.title}
-          className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[var(--border-hair)] pt-3"
-        >
-          <Link
-            href="/desk/claims"
-            className="inline-flex min-h-[44px] items-center gap-1.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] underline-offset-[0.22em] transition-colors duration-[120ms] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            {P2_UI_COPY.desk.claimsNavLink}
-          </Link>
-          {authors.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setAskboxDrawerOpen(true)}
-              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 border-0 bg-transparent px-0 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] underline-offset-[0.22em] transition-colors duration-[120ms] hover:text-[var(--ink-primary)] hover:underline"
-            >
-              <Icon name="inbox" size={14} />
-              <span>{P4_UI_COPY.askbox.manageDrawerTrigger}</span>
-            </button>
-          ) : null}
-          {actor.role === "curator" || actor.role === "admin" ? (
-            <Link
-              href="/desk/curator"
-              className="inline-flex min-h-[44px] items-center gap-1.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--accent-vermilion-ink)] underline-offset-[0.22em] transition-colors duration-[120ms] hover:underline"
-            >
-              <Icon name="sliders-horizontal" size={14} />
-              <span>{SITE_COPY.desk.navCuratorConsole}</span>
-            </Link>
-          ) : null}
-          {actor.role === "admin" ? (
-            <Link
-              href="/desk/admin"
-              className="inline-flex min-h-[44px] items-center gap-1.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--accent-vermilion-ink)] underline-offset-[0.22em] transition-colors duration-[120ms] hover:underline"
-            >
-              <Icon name="shield" size={14} />
-              <span>{P2_UI_COPY.desk.adminNavLink}</span>
-            </Link>
-          ) : null}
-        </nav>
-
-        {/* 2. 作品与草稿列表 */}
-        <section aria-labelledby="desk-works-heading">
-          <SectionRule
-            eyebrow={P2_UI_COPY.desk.worksHeading}
-            trailing={
-              works.length > 0 ? (
-                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
-                  {works.length}
-                </span>
-              ) : undefined
-            }
-          />
-          <h2 id="desk-works-heading" className="sr-only">
-            {P2_UI_COPY.desk.worksHeading}
-          </h2>
 
           {withdrawNotice ? (
-            <StatusNotice variant="success" className="mt-4">
+            <StatusNotice variant="success" className="mb-4">
               {withdrawNotice}
             </StatusNotice>
           ) : null}
           {withdrawError ? (
-            <StatusNotice variant="error" className="mt-4">
+            <StatusNotice variant="error" className="mb-4">
               {withdrawError}
             </StatusNotice>
           ) : null}
 
           {works.length === 0 ? (
-            <div className="mt-5">
-              <EmptyState
-                message={P2_UI_COPY.desk.worksEmpty}
-                action={
-                  <ArictiaButton href="/desk/editor">
-                    {P2_UI_COPY.desk.worksEmptyAction}
-                  </ArictiaButton>
-                }
-              />
-            </div>
+            <EmptyState
+              message={P2_UI_COPY.desk.worksEmpty}
+              action={
+                <ArictiaButton href="/desk/editor">
+                  {P2_UI_COPY.desk.worksEmptyAction}
+                </ArictiaButton>
+              }
+            />
           ) : (
             <>
               <div
                 role="tablist"
                 aria-label={P2_UI_COPY.desk.worksHeading}
-                className="mt-4 flex flex-wrap items-center gap-2 border-b border-[var(--border-hair)] pb-3"
+                className="mb-3 flex flex-wrap gap-1.5"
               >
                 {filterOptions.map((option) => {
                   const active = filter === option.key;
@@ -345,10 +274,10 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                       role="tab"
                       aria-selected={active}
                       onClick={() => setFilter(option.key)}
-                      className={`inline-flex min-h-[44px] cursor-pointer items-center border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.04em] transition-colors duration-[120ms] ease-[var(--ease-editorial)] ${
+                      className={`inline-flex min-h-[36px] cursor-pointer items-center border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[120ms] ${
                         active
-                          ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-sheet)]"
-                          : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
+                          ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                          : "border-[var(--border-hair)] bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {option.label}
@@ -358,33 +287,31 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
               </div>
 
               {filteredWorks.length === 0 ? (
-                <div className="mt-5">
-                  <EmptyState
-                    message={SITE_COPY.empty.searchFiltered}
-                    showWatermark={false}
-                    action={
-                      <PaperButton variant="secondary" onClick={() => setFilter("all")}>
-                        {SITE_COPY.pages.salon.filterAll}
-                      </PaperButton>
-                    }
-                  />
-                </div>
+                <EmptyState
+                  message={SITE_COPY.empty.searchFiltered}
+                  showWatermark={false}
+                  action={
+                    <PaperButton variant="secondary" onClick={() => setFilter("all")}>
+                      查看全部
+                    </PaperButton>
+                  }
+                />
               ) : (
-                <ul className="m-0 mt-2 list-none p-0">
-                  {filteredWorks.map((work, index) => {
+                <ul className="m-0 grid list-none grid-cols-1 gap-2.5 p-0">
+                  {filteredWorks.map((work) => {
                     const isReadable =
                       work.visibility === "published" || work.visibility === "members_only";
-                    const showSeparator =
-                      filteredWorks.length > 8 && index < filteredWorks.length - 1;
                     const authorDisplay =
                       work.authorNames.length > 0 ? work.authorNames.join(" · ") : actor.username;
-
                     return (
-                      <li key={work.id}>
-                        <div className="flex flex-col justify-between gap-3 py-3.5 transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:flex-row sm:items-center sm:px-2">
+                      <li
+                        key={work.id}
+                        className="border border-[var(--border-hair)] bg-[var(--bg-panel)] p-3.5"
+                      >
+                        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-baseline gap-2.5">
-                              <span className="font-[family-name:var(--font-display-serif)] text-[1.06rem] leading-[1.45] tracking-[0.02em] text-[var(--ink-primary)]">
+                              <span className="font-[family-name:var(--font-display-serif)] text-[1.02rem] leading-[1.45] text-[var(--ink-primary)]">
                                 {work.title || P2_UI_COPY.studio.newWorkTitle}
                               </span>
                               {work.motifTag ? (
@@ -393,56 +320,36 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                                 </span>
                               ) : null}
                             </div>
-
-                            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-                              <span
-                                className={`inline-flex items-center border px-1.5 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none ${
-                                  work.visibility === "published"
-                                    ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
-                                    : work.visibility === "submitted_sealed"
-                                      ? "border-dashed border-[var(--accent-vermilion-ink)] text-[var(--accent-vermilion-ink)]"
-                                      : "border-[var(--border-control)] text-[var(--ink-secondary)]"
-                                }`}
-                              >
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                              <span className="border border-[var(--border-control)] bg-[var(--bg-sheet)] px-1.5 py-0.5 leading-none">
                                 {visibilityLabel(work.visibility)}
                               </span>
-
-                              <span className="font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]">
-                                {authorDisplay}
+                              <span>{authorDisplay}</span>
+                              <span className="font-[family-name:var(--font-mono)] tabular-nums text-[var(--ink-muted)]">
+                                {work.wordCount.toLocaleString("en-US")} 字
                               </span>
-
-                              <span className="inline-flex items-baseline gap-0.5 text-[var(--ink-muted)]">
-                                <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
-                                  {work.wordCount.toLocaleString("en-US")}
-                                </span>
-                                <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium">
-                                  字
-                                </span>
-                              </span>
-
-                              <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
+                              <span className="font-[family-name:var(--font-mono)] tabular-nums text-[var(--ink-muted)]">
                                 v{work.version}
                               </span>
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                             <Link
                               href={`/desk/editor/${encodeURIComponent(work.id)}`}
-                              className="inline-flex min-h-[44px] items-center border border-[var(--ink-primary)] px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)]"
+                              data-tone="core"
+                              className="ps-action-btn ps-action-btn--compact min-h-[38px] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium no-underline"
                             >
                               {P2_UI_COPY.desk.actionEdit}
                             </Link>
-
                             {isReadable ? (
                               <Link
                                 href={`/works/${encodeURIComponent(work.slug)}`}
-                                className="inline-flex min-h-[44px] items-center px-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+                                className="inline-flex min-h-[38px] items-center px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
                               >
-                                [ {P2_UI_COPY.desk.actionRead} ]
+                                阅读
                               </Link>
                             ) : null}
-
                             {work.canSelfWithdraw ? (
                               <DangerConfirmAction
                                 label={P2_UI_COPY.desk.actionWithdraw}
@@ -453,7 +360,6 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                             ) : null}
                           </div>
                         </div>
-                        {showSeparator ? <Hairline tier="l3" /> : null}
                       </li>
                     );
                   })}
@@ -463,114 +369,130 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
           )}
         </section>
 
-        {/* 3. 名下笔名与马甲卡片列表 */}
-        <section aria-labelledby="desk-pen-names-heading">
-          <SectionRule
-            eyebrow={P2_UI_COPY.desk.penNamesHeading}
-            trailing={
-              authors.length > 0 ? (
-                <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)] tabular-nums">
-                  {authors.length}
-                </span>
-              ) : undefined
-            }
-          />
-          <h2 id="desk-pen-names-heading" className="sr-only">
-            {P2_UI_COPY.desk.penNamesHeading}
-          </h2>
+        <section aria-labelledby="desk-pen-names-heading" className={CARD_CLASS}>
+          <div className={CARD_HEADER_CLASS}>
+            <div>
+              <h2
+                id="desk-pen-names-heading"
+                className="m-0 font-[family-name:var(--font-display-serif)] text-[1.12rem] font-normal text-[var(--ink-primary)]"
+              >
+                名下笔名
+              </h2>
+              <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                笔名是作品前的署名，绑在你的同一个账号上。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/authors/me"
+                className="inline-flex min-h-[36px] items-center gap-1 border border-[var(--border-control)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)]"
+              >
+                统一主页 <Icon name="arrow-up-right" size={12} />
+              </Link>
+              {authors.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setAskboxDrawerOpen(true)}
+                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  <Icon name="inbox" size={13} />
+                  {P4_UI_COPY.askbox.manageDrawerTrigger}
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <p className="m-0 mb-4 border border-[var(--border-hair)] bg-[var(--bg-panel)] px-3 py-2.5 font-[family-name:var(--font-body-serif)] text-[0.92rem] leading-[1.75] text-[var(--ink-secondary)]">
+            笔名不是独立账号，不会把作品拆散。你所有笔名下的作品都会汇总到唯一的个人主页
+            <Link
+              href="/authors/me"
+              className="ml-1 text-[var(--ink-primary)] underline underline-offset-[0.18em]"
+            >
+              /authors/me
+            </Link>
+            。 新增笔名请前往历史作品认领；资料维护可在个人主页完成。
+          </p>
 
           {authors.length === 0 ? (
-            <div className="mt-5">
-              <EmptyState message={P2_UI_COPY.desk.penNamesEmpty} showWatermark={false} />
-            </div>
+            <EmptyState
+              message="还没有笔名，认领一篇历史作品或使用新笔名提交作品即可。"
+              showWatermark={false}
+              action={<ArictiaButton href="/desk/claims">去认领作品</ArictiaButton>}
+            />
           ) : (
-            <ul className="m-0 mt-5 grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2">
-              {authors.map((author) => {
-                const isIsolated = author.linkVisibility === "strictly_isolated";
-                return (
-                  <li
-                    key={author.id}
-                    className="flex flex-col justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-page)] p-4"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <span className="font-[family-name:var(--font-display-serif)] text-[1.06rem] tracking-[0.02em] text-[var(--ink-primary)]">
-                          {author.displayName}
-                        </span>
-                        <span
-                          className={`inline-flex items-center border px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-none ${
-                            isIsolated
-                              ? "border-dashed border-[var(--border-control)] text-[var(--ink-secondary)]"
-                              : "border-[var(--border-control)] text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {isIsolated
-                            ? P2_UI_COPY.desk.linkStrictlyIsolated
-                            : P2_UI_COPY.desk.linkPublicGrouped}
-                        </span>
-                      </div>
-                      <p className="m-0 mt-1.5 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
-                        /authors/{author.slug}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-end border-t border-[var(--border-hair)] pt-2">
-                      <Link
-                        href={`/authors/${encodeURIComponent(author.slug)}`}
-                        className="inline-flex min-h-[44px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
-                      >
-                        <span>{P2_UI_COPY.desk.actionVisitProfile}</span>
-                        <Icon name="arrow-up-right" size={14} />
-                      </Link>
-                    </div>
-                  </li>
-                );
-              })}
+            <ul className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 sm:grid-cols-2">
+              {authors.map((author) => (
+                <li
+                  key={author.id}
+                  className="flex flex-col justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-panel)] p-3.5"
+                >
+                  <div>
+                    <p className="m-0 font-[family-name:var(--font-display-serif)] text-[1.02rem] text-[var(--ink-primary)]">
+                      {author.displayName}
+                    </p>
+                    <p className="m-0 mt-1 font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
+                      /authors/{author.slug}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hair)] pt-2">
+                    <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                      统一账号署名
+                    </span>
+                    <Link
+                      href={`/authors/${encodeURIComponent(author.slug)}`}
+                      className="inline-flex min-h-[36px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+                    >
+                      查看主页 <Icon name="arrow-up-right" size={12} />
+                    </Link>
+                  </div>
+                </li>
+              ))}
             </ul>
           )}
         </section>
 
-        {/* 4. 历史笔名认领摘要 */}
-        <section aria-labelledby="desk-claims-summary-heading">
-          <SectionRule
-            eyebrow={P2_UI_COPY.desk.claimsHistoryHeading}
-            trailing={
-              <Link
-                href="/desk/claims"
-                className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+        <section aria-labelledby="desk-claims-summary-heading" className={CARD_CLASS}>
+          <div className={CARD_HEADER_CLASS}>
+            <div>
+              <h2
+                id="desk-claims-summary-heading"
+                className="m-0 font-[family-name:var(--font-display-serif)] text-[1.12rem] font-normal text-[var(--ink-primary)]"
               >
-                {P2_UI_COPY.desk.claimsNavLink}
-              </Link>
-            }
-          />
-          <h2 id="desk-claims-summary-heading" className="sr-only">
-            {P2_UI_COPY.desk.claimsHistoryHeading}
-          </h2>
+                历史作品认领记录
+              </h2>
+              <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                认领的是作品，不是另一个账号。
+              </p>
+            </div>
+            <Link
+              href="/desk/claims"
+              className="inline-flex min-h-[36px] items-center border border-[var(--border-control)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)]"
+            >
+              {P2_UI_COPY.desk.claimsNavLink}
+            </Link>
+          </div>
 
           {claims.length === 0 ? (
-            <p className="m-0 mt-4 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-muted)]">
+            <p className="m-0 border border-[var(--border-hair)] bg-[var(--bg-panel)] px-3 py-2.5 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-muted)]">
               {P2_UI_COPY.desk.claimsHistoryEmpty}
             </p>
           ) : (
-            <ul className="m-0 mt-3 list-none p-0">
-              {claims.map((claim, idx) => (
-                <li key={claim.claimId}>
-                  <div className="flex flex-col justify-between gap-2 py-2.5 sm:flex-row sm:items-center">
-                    <div className="flex flex-wrap items-baseline gap-2.5">
-                      <span className="font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)]">
+            <ul className="m-0 grid list-none grid-cols-1 gap-2.5 p-0">
+              {claims.map((claim) => (
+                <li
+                  key={claim.claimId}
+                  className="border border-[var(--border-hair)] bg-[var(--bg-panel)] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <p className="m-0 font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)]">
                         {claim.authorDisplayName}
-                      </span>
-                      <span className="font-[family-name:var(--font-mono)] text-[12px] text-[var(--ink-muted)]">
-                        {claim.authorSlug}
-                      </span>
-                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-                        {claim.requestedLinkVisibility === "strictly_isolated"
-                          ? P2_UI_COPY.desk.linkStrictlyIsolated
-                          : P2_UI_COPY.desk.linkPublicGrouped}
-                      </span>
+                      </p>
+                      <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                        {claim.targetWorkIds.length} 篇作品 · 笔名将归入统一主页
+                      </p>
                     </div>
-
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2.5">
                       <Stamp variant={claim.status === "rejected" ? "vermilion-ink" : "ink"}>
                         {claimStatusLabel(claim.status)}
                       </Stamp>
@@ -579,23 +501,30 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                       </span>
                     </div>
                   </div>
-                  {claims.length > 8 && idx < claims.length - 1 ? <Hairline tier="l3" /> : null}
                 </li>
               ))}
             </ul>
           )}
         </section>
 
-        {/* 5. 自助修改密码 */}
-        <section aria-labelledby="desk-password-heading">
-          <SectionRule eyebrow={P2_UI_COPY.desk.changePasswordHeading} />
-          <h2 id="desk-password-heading" className="sr-only">
-            {P2_UI_COPY.desk.changePasswordHeading}
-          </h2>
+        <section aria-labelledby="desk-password-heading" className={CARD_CLASS}>
+          <div className={CARD_HEADER_CLASS}>
+            <div>
+              <h2
+                id="desk-password-heading"
+                className="m-0 font-[family-name:var(--font-display-serif)] text-[1.12rem] font-normal text-[var(--ink-primary)]"
+              >
+                修改登录密码
+              </h2>
+              <p className="m-0 mt-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                仅影响当前登录账号。
+              </p>
+            </div>
+          </div>
 
           <form
-            onSubmit={(e) => void handleChangePassword(e)}
-            className="mt-5 max-w-[440px] space-y-5"
+            onSubmit={(event) => void handleChangePassword(event)}
+            className="max-w-[440px] space-y-4"
             noValidate
           >
             {passwordSuccess ? (
@@ -609,9 +538,8 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
               autoComplete="current-password"
               required
               value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
+              onChange={(event) => setCurrentPassword(event.target.value)}
             />
-
             <HairlineInput
               label={SITE_COPY.pages.auth.newPasswordLabel}
               hint={P2_UI_COPY.auth.passwordHint}
@@ -621,44 +549,38 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
               maxLength={256}
               required
               value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
+              onChange={(event) => setNewPassword(event.target.value)}
             />
-
-            <div className="flex flex-wrap items-center gap-4 pt-1">
+            <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-hair)] pt-3">
               <PaperButton type="submit" variant="primary" busy={passwordBusy}>
                 {P2_UI_COPY.desk.changePasswordSubmit}
               </PaperButton>
-
               <button
                 type="button"
                 onClick={() => setShowPasswords((prev) => !prev)}
-                aria-label={
-                  showPasswords
-                    ? P2_UI_COPY.auth.hidePasswordAria
-                    : P2_UI_COPY.auth.showPasswordAria
-                }
-                className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               >
-                <Icon name={showPasswords ? "eye-off" : "eye"} size={15} />
-                <span>
-                  {showPasswords
-                    ? P2_UI_COPY.auth.hidePasswordAria
-                    : P2_UI_COPY.auth.showPasswordAria}
-                </span>
+                <Icon name={showPasswords ? "eye-off" : "eye"} size={14} />
+                {showPasswords
+                  ? P2_UI_COPY.auth.hidePasswordAria
+                  : P2_UI_COPY.auth.showPasswordAria}
               </button>
             </div>
           </form>
         </section>
-      </article>
+      </div>
 
       {authors.length > 0 ? (
         <AskboxManageDrawer
           open={askboxDrawerOpen}
           onClose={() => setAskboxDrawerOpen(false)}
-          authors={authors.map((a) => ({ slug: a.slug, displayName: a.displayName }))}
+          authors={authors.map((author) => ({
+            slug: author.slug,
+            displayName: author.displayName,
+          }))}
           onChanged={() => router.refresh()}
         />
       ) : null}
-    </div>
+    </DeskAdminShell>
   );
 }

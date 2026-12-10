@@ -33,6 +33,7 @@ interface MicroCardCreditRow {
   readonly author_id: string;
   readonly is_revealed: number;
   readonly display_name: string;
+  readonly claimed_by_user_id: string | null;
 }
 
 interface MicroCardCountRow {
@@ -77,18 +78,19 @@ function visibilityAllowed(row: MicroCardWorkRow, options: SalonReferenceResolve
   return options.allowMembersOnly === true && row.visibility === "members_only";
 }
 
-/** 任一 credit 未揭面 → 整条匿名；全部揭面 → 按 sort_order 用「 · 」连接。 */
+/** 缺少署名或存在未揭面署名时显示匿名。全部揭面后仅显示已认领的署名。 */
 export function resolveSalonWorkByline(credits: readonly MicroCardCreditRow[]): string {
-  if (credits.length === 0) return ANONYMOUS_BYLINE;
-  if (credits.some((credit) => credit.is_revealed !== 1)) return ANONYMOUS_BYLINE;
-  const ordered = [...credits].sort(
-    (left, right) =>
-      left.sort_order - right.sort_order || left.author_id.localeCompare(right.author_id),
-  );
-  const names = ordered
-    .map((credit) => readString(credit.display_name).trim())
-    .filter((name) => name.length > 0);
-  return names.length > 0 ? names.join(BYLINE_SEPARATOR) : ANONYMOUS_BYLINE;
+  if (credits.length === 0 || credits.some((credit) => credit.is_revealed !== 1)) {
+    return ANONYMOUS_BYLINE;
+  }
+  const ordered = credits
+    .filter((credit) => credit.claimed_by_user_id !== null)
+    .sort(
+      (left, right) =>
+        left.sort_order - right.sort_order || left.author_id.localeCompare(right.author_id),
+    );
+  const names = ordered.map((credit) => readString(credit.display_name).trim()).filter(Boolean);
+  return names.join(BYLINE_SEPARATOR);
 }
 
 async function loadVisibleWorks(
@@ -130,7 +132,7 @@ async function loadCredits(
     const result = await client.execute({
       sql: `SELECT wa.work_id AS work_id, wa.sort_order AS sort_order,
                    wa.author_id AS author_id, wa.is_revealed AS is_revealed,
-                   a.display_name AS display_name
+                   a.display_name AS display_name, a.claimed_by_user_id AS claimed_by_user_id
               FROM work_authors wa
               JOIN authors a ON a.id = wa.author_id
              WHERE wa.work_id IN (${placeholders})
@@ -145,6 +147,8 @@ async function loadCredits(
         author_id: readString(row.author_id),
         is_revealed: readCount(row.is_revealed),
         display_name: readString(row.display_name),
+        claimed_by_user_id:
+          typeof row.claimed_by_user_id === "string" ? row.claimed_by_user_id : null,
       };
       if (credit.work_id.length === 0) continue;
       const list = byWorkId.get(credit.work_id);

@@ -2,9 +2,9 @@
 
 /**
  * Refactoring UI Workflow B Constraint Brief (`06 §3.1`, `D71`, `D72`, `D75`):
- * - Primary content: Wide frameless-edge stationery writing surface (`--bg-sheet`, `2px` vermilion top rule), free temporary alias input (`--border-control`, never `#9E3E37`), Markdown body textarea, `ArictiaButton` `落笔提交`.
+ * - Primary content: Wide frameless-edge stationery writing surface (`--bg-sheet`, `2px` vermilion top rule), free temporary alias input (`--border-control`, never `#9E3E37`), Markdown body textarea, `ArictiaButton` `发布评议`.
  * - Secondary content: `[换名]` inspiration cycler, optional `[对照原文]` slide-out preview column, pass-vote 3-state selector (silently hidden on own works), collapsible non-mandatory `评议维度参考`, pending quote citations chips.
- * - Tertiary content: Live net word count (`>= 240` heavy review indicator), IndexedDB offline draft status & offline notice.
+ * - Tertiary content: Live net word count (`>= 240` heavy review indicator), local draft status & offline notice.
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -144,7 +144,7 @@ export function ReviewComposerPanel({
     enablePassTicket && !isTeaRoomTrack && selectedWorkSlug !== null && !isSelfWork;
   const netWords = countNetWords(bodyMarkdown);
 
-  // Load IndexedDB draft on target switch (skip when editing an existing server review)
+  // Load local draft on target switch (skip when editing an existing server review)
   useEffect(() => {
     if (editingSeed) return;
     let active = true;
@@ -173,7 +173,7 @@ export function ReviewComposerPanel({
     };
   }, [draftKey, editingSeed, p4.composerDraftRestored]);
 
-  // Debounced IndexedDB autosave
+  // Debounced local autosave
   useEffect(() => {
     if (editingSeed || hydratedDraftKeyRef.current !== draftKey) return;
     if (bodyMarkdown.trim().length === 0 && judgeDisplayName.trim().length === 0) return;
@@ -263,6 +263,21 @@ export function ReviewComposerPanel({
     if (chosen) setJudgeDisplayName(chosen);
   };
 
+  const applyMarkdown = (prefix: string, suffix: string, placeholder: string) => {
+    const el = document.getElementById("review-body-textarea") as HTMLTextAreaElement | null;
+    if (!el) return;
+    const start = el.selectionStart ?? bodyMarkdown.length;
+    const end = el.selectionEnd ?? start;
+    const selected = bodyMarkdown.slice(start, end) || placeholder;
+    const next = `${bodyMarkdown.slice(0, start)}${prefix}${selected}${suffix}${bodyMarkdown.slice(end)}`;
+    setBodyMarkdown(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const caret = start + prefix.length + selected.length + suffix.length;
+      el.setSelectionRange(caret, caret);
+    });
+  };
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (submitting || cooldownSeconds > 0) return;
@@ -346,7 +361,7 @@ export function ReviewComposerPanel({
           <h2 className="m-0 font-[family-name:var(--font-display-serif)] text-[1.2rem] font-normal text-[var(--ink-primary)]">
             {headingTitle}
           </h2>
-          <p className="mt-1 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
+          <p className="mt-1 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
             {revCopy.freeAliasHint}
           </p>
         </div>
@@ -364,9 +379,7 @@ export function ReviewComposerPanel({
               }`}
             >
               <Icon name="columns-2" size={14} />
-              <span>
-                {compareOpen ? p4.composerReadOriginalClose : revCopy.compareOriginalAction}
-              </span>
+              <span>{compareOpen ? "[ 收起原文 ]" : "[ 对照原文 ]"}</span>
             </button>
           ) : null}
 
@@ -394,7 +407,10 @@ export function ReviewComposerPanel({
           className={`flex flex-col gap-5 ${compareOpen ? "lg:col-span-7" : ""}`}
         >
           {/* Target Work & Free Alias Row */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4 sm:grid-cols-2">
+            <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)] sm:col-span-2">
+              评议篇目与署名
+            </p>
             {!isTeaRoomTrack && workOptions.length > 0 ? (
               <HairlineSelect
                 label={p4.composerTargetWorkLabel}
@@ -440,14 +456,17 @@ export function ReviewComposerPanel({
                 className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 border border-[var(--border-control)] bg-[var(--bg-whisper)] px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-vermilion)] hover:text-[var(--accent-vermilion-ink)]"
               >
                 <Icon name="shuffle" size={13} />
-                <span>{revCopy.swapAliasAction}</span>
+                <span>[换名]</span>
               </button>
             </div>
           </div>
 
           {/* Optional Pass Vote Row (Silently hidden when `isSelfWork === true`, D09/R1) */}
           {showPassVoteControls ? (
-            <div className="flex flex-wrap items-center gap-2 border-y border-[var(--border-hair)] py-3">
+            <div className="flex flex-wrap items-center gap-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
+              <p className="m-0 w-full font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]">
+                评审投票（可选）
+              </p>
               {(
                 [
                   { key: "pass", label: revCopy.votePass },
@@ -504,9 +523,44 @@ export function ReviewComposerPanel({
           ) : null}
 
           {/* Body Textarea + Collapsible Non-Mandatory Dimension Prompts (`D75`) */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hair)] pb-2">
+              <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]">
+                评议正文
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="加粗"
+                  title="加粗"
+                  onClick={() => applyMarkdown("**", "**", "加粗文字")}
+                  className="inline-flex min-h-[34px] min-w-[34px] cursor-pointer items-center justify-center border border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                >
+                  <Icon name="bold" size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="斜体"
+                  title="斜体"
+                  onClick={() => applyMarkdown("*", "*", "斜体文字")}
+                  className="inline-flex min-h-[34px] min-w-[34px] cursor-pointer items-center justify-center border border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                >
+                  <Icon name="italic" size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="引用"
+                  title="引用"
+                  onClick={() => applyMarkdown("> ", "", "引述段落")}
+                  className="inline-flex min-h-[34px] min-w-[34px] cursor-pointer items-center justify-center border border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                >
+                  <Icon name="quote" size={14} />
+                </button>
+              </div>
+            </div>
             <HairlineTextarea
-              label={p4.composerBodyLabel}
+              id="review-body-textarea"
+              label="正文"
               rows={7}
               value={bodyMarkdown}
               onChange={(e) => setBodyMarkdown(e.target.value)}
@@ -543,7 +597,10 @@ export function ReviewComposerPanel({
 
           {/* Optional Explicit Public Judge Profile Binding (Off by Default, `D72`) */}
           {ownAuthors.length > 0 ? (
-            <div className="flex flex-col gap-2 border-t border-[var(--border-hair)] pt-3">
+            <div className="flex flex-col gap-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4">
+              <p className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]">
+                公开署名关联（可选）
+              </p>
               <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
                 <input
                   type="checkbox"

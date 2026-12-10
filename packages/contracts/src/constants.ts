@@ -113,7 +113,7 @@ export interface ZoneTokenSpec {
 
 /**
  * Static `/lab` catalog entries (`08 §3.4`, `D73`).
- * All 7 entries are non-clickable editorial catalog items in V6.0.
+ * All 6 entries are non-clickable editorial catalog items in V6.0.
  */
 export const LAB_CATALOG_IDS = [
   "lore_cocreation",
@@ -121,7 +121,6 @@ export const LAB_CATALOG_IDS = [
   "exchange_writing",
   "relay_writing",
   "literary_map",
-  "bp_duel",
   "pawlkmon_go",
 ] as const;
 export type LabCatalogId = (typeof LAB_CATALOG_IDS)[number];
@@ -134,7 +133,6 @@ export const LAB_CATALOG_STATUS_BY_ID: Readonly<Record<LabCatalogId, LabCatalogS
     exchange_writing: "coming_soon",
     relay_writing: "coming_soon",
     literary_map: "coming_soon",
-    bp_duel: "coming_soon",
     pawlkmon_go: "planning",
   });
 

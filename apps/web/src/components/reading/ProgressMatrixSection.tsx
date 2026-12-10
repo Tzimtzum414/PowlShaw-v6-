@@ -22,8 +22,8 @@ export interface ProgressMatrixSectionProps {
  * - Strictly isolated in private `<Suspense>` — zero member rows exposed to un-enrolled or anonymous viewers.
  * - Uses soft `28×28px` ink/vermilion cells (`--surface-mark-done/reading/want`, zero black bricks)
  *   inside transparent `>= 44×44px` touch hit targets.
- * - Viewer's own row supports forward-push ("向前顺推标记至此章") with native `<dialog>` confirmation
- *   whenever `spoilerLockEnabled` is ON and advancing `> 1` chapter ahead.
+ * - Viewers can toggle individual chapters in their own row. With spoiler lock on, marking
+ *   a chapter more than one ahead of the current chapter requires confirmation.
  */
 export function ProgressMatrixSection({
   bookSlug,
@@ -55,15 +55,16 @@ export function ProgressMatrixSection({
   const myEnrollment = matrix?.myEnrollment ?? null;
   const isEnrolled = myEnrollment !== null;
 
-  const executeForwardMark = async (targetChapter: number) => {
+  const toggleChapter = async (targetChapter: number) => {
     if (!myEnrollment || !matrix || saving) return;
     setSaving(true);
     setNotice(null);
-    const fillRange = Array.from({ length: targetChapter }, (_, idx) => idx + 1);
-    const mergedCompleted = Array.from(
-      new Set([...myEnrollment.completedChapterIndices, ...fillRange]),
-    ).sort((a, b) => a - b);
-    const nextLastChapter = Math.max(myEnrollment.lastChapterIndex, targetChapter);
+    const doneSet = new Set(myEnrollment.completedChapterIndices);
+    const wasDone = doneSet.has(targetChapter);
+    const nextCompleted = wasDone
+      ? [...doneSet].filter((chapter) => chapter !== targetChapter)
+      : [...doneSet, targetChapter].sort((a, b) => a - b);
+    const nextLastChapter = nextCompleted.length > 0 ? Math.max(...nextCompleted) : 1;
 
     try {
       const response = await fetch(`/api/reading/${encodeURIComponent(bookSlug)}/progress`, {
@@ -73,7 +74,8 @@ export function ProgressMatrixSection({
           bookSlug,
           lastChapterIndex: nextLastChapter,
           lastScrollParagraph: 0,
-          completedChapterIndices: mergedCompleted,
+          completedChapterIndices: nextCompleted,
+          replaceCompleted: true,
           clientRecordedAt: new Date().toISOString(),
         }),
       });
@@ -110,7 +112,9 @@ export function ProgressMatrixSection({
       }
       setNotice({
         variant: "success",
-        text: formatSiteCopy(p5.matrixForwardSavedTemplate, { chapter: targetChapter }),
+        text: wasDone
+          ? `已取消第 ${targetChapter} 章已读标记。`
+          : `已标记第 ${targetChapter} 章为已读。`,
       });
     } catch {
       setNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
@@ -122,12 +126,16 @@ export function ProgressMatrixSection({
 
   const handleSelfCellClick = (chapter: number) => {
     if (!myEnrollment || saving) return;
-    const jumpDelta = chapter - myEnrollment.lastChapterIndex;
-    if (myEnrollment.spoilerLockEnabled && jumpDelta > 1) {
+    const frontier = myEnrollment.lastChapterIndex;
+    if (
+      myEnrollment.spoilerLockEnabled &&
+      !myEnrollment.completedChapterIndices.includes(chapter) &&
+      chapter > frontier + 1
+    ) {
       setPendingConfirmChapter(chapter);
       return;
     }
-    void executeForwardMark(chapter);
+    void toggleChapter(chapter);
   };
 
   if (!isEnrolled) {
@@ -292,6 +300,7 @@ export function ProgressMatrixSection({
                                   type="button"
                                   disabled={saving}
                                   onClick={() => handleSelfCellClick(chapter)}
+                                  aria-pressed={isDone}
                                   aria-label={formatSiteCopy(p5.matrixCellAriaTemplate, {
                                     chapter,
                                     state: stateLabel,
@@ -336,7 +345,6 @@ export function ProgressMatrixSection({
         </div>
       ) : null}
 
-      {/* D75 Forward-Push Confirmation Dialog when Spoiler Lock is ON and jumping > 1 chapter */}
       <PaperDialog
         open={pendingConfirmChapter !== null}
         onClose={() => setPendingConfirmChapter(null)}
@@ -356,7 +364,7 @@ export function ProgressMatrixSection({
               disabled={saving}
               onClick={() => {
                 if (pendingConfirmChapter !== null) {
-                  void executeForwardMark(pendingConfirmChapter);
+                  void toggleChapter(pendingConfirmChapter);
                 }
               }}
             >

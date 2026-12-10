@@ -480,7 +480,8 @@ export function WorkCommentsSection({
             <span>{p2WorkCopy.commentLoginPrompt}</span>
             <Link
               href={`/login?next=${encodeURIComponent(`/works/${workSlug}`)}`}
-              className="inline-flex min-h-[44px] items-center border border-[var(--ink-primary)] px-4 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)]"
+              data-tone="core"
+              className="ps-action-btn min-h-[44px] px-4 no-underline"
             >
               {SITE_COPY.chrome.nav.login}
             </Link>
@@ -554,7 +555,6 @@ export function WorkCommentsSection({
 
             <HairlineTextarea
               label={workCopy.commentSubmit}
-              hint={p2WorkCopy.commentHeimuHint}
               placeholder={workCopy.commentPlaceholder}
               value={contentMarkdown}
               onChange={(e) => setContentMarkdown(e.target.value)}
@@ -566,9 +566,9 @@ export function WorkCommentsSection({
 
             <div className="flex justify-end">
               <ArictiaButton type="submit" disabled={submitting}>
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center justify-center gap-1.5 leading-none">
                   <Icon name="send" size={14} />
-                  <span>
+                  <span className="-mr-[0.16em]">
                     {submitting ? SITE_COPY.chrome.status.loadingDelayed : workCopy.commentSubmit}
                   </span>
                 </span>

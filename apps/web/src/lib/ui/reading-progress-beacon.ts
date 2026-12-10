@@ -15,6 +15,7 @@ export interface ReadingProgressPayload {
   readonly lastChapterIndex: number;
   readonly lastScrollParagraph: number;
   readonly completedChapterIndices: readonly number[];
+  readonly replaceCompleted?: boolean | undefined;
   readonly spoilerLockEnabled?: boolean | undefined;
   readonly clientRecordedAt: string;
 }
@@ -54,7 +55,7 @@ function writePendingQueue(queue: Record<string, ReadingProgressPayload>): void 
 export function enqueuePendingProgress(payload: ReadingProgressPayload): void {
   const queue = readPendingQueue();
   const prev = queue[payload.bookSlug];
-  if (prev) {
+  if (prev && payload.replaceCompleted !== true) {
     const mergedCompleted = Array.from(
       new Set([...prev.completedChapterIndices, ...payload.completedChapterIndices]),
     ).sort((a, b) => a - b);

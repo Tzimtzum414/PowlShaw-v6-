@@ -25,6 +25,7 @@ import {
   type EventPublicAskboxEntry,
 } from "@/app/(editorial)/_lib/events-data";
 import { getDatabase } from "@/server/db";
+import { loadEditionEventIds } from "@/server/events/queries";
 import {
   getReviewEventView,
   getReviewsIndexView,
@@ -129,36 +130,55 @@ export async function loadPaginatedReviewWorkGroups(options: {
   const limit = Math.max(1, Math.min(options.limit ?? REVIEWS_PAGE_BATCH_SIZE, 60));
 
   const evRes = await client.execute({
-    sql: "SELECT id, status, review_deadline_at, blind_release_mode, capabilities_config_json FROM events WHERE slug = ? LIMIT 1",
+    sql: "SELECT id, slug, edition_number, status, review_deadline_at, blind_release_mode, capabilities_config_json FROM events WHERE slug = ? LIMIT 1",
     args: [options.eventSlug],
   });
   const evRow = evRes.rows[0];
   if (!evRow) return { groups: [], totalWorks: 0, hasMore: false };
   const eventId = String(evRow["id"]);
+  const eventIds = await loadEditionEventIds(client, {
+    id: eventId,
+    slug: String(evRow["slug"] ?? ""),
+    edition_number:
+      evRow["edition_number"] === null || evRow["edition_number"] === undefined
+        ? null
+        : Number(evRow["edition_number"]),
+  });
+  const eventIdsSql = eventIds.map(() => "?").join(", ");
   const nowIso = new Date().toISOString();
   const reviewDeadlineAt =
     typeof evRow["review_deadline_at"] === "string" ? evRow["review_deadline_at"] : null;
   const isBeforeReviewDeadline = reviewDeadlineAt !== null && nowIso < reviewDeadlineAt;
 
   const trackRes = await client.execute({
-    sql: "SELECT id, slug, track_variant FROM event_tracks WHERE event_id = ? AND slug = ? LIMIT 1",
-    args: [eventId, options.trackSlug],
+    sql: `SELECT id, slug, track_variant FROM event_tracks
+           WHERE event_id IN (${eventIdsSql}) AND slug = ?
+           ORDER BY sort_order ASC, id ASC LIMIT 1`,
+    args: [...eventIds, options.trackSlug],
   });
   const trackRow = trackRes.rows[0];
   if (!trackRow) return { groups: [], totalWorks: 0, hasMore: false };
-  const trackId = String(trackRow["id"]);
   const trackVariant = String(trackRow["track_variant"]) as TrackVariant;
 
   const workRes = await client.execute({
-    sql: `SELECT w.*
-            FROM event_submissions es
-            JOIN works w ON w.id = es.work_id
-           WHERE es.event_id = ?
-             AND es.track_id = ?
-             AND es.advancement_status <> 'withdrawn'
-             AND w.visibility = 'published'
-           ORDER BY es.sort_order ASC, COALESCE(w.initial_published_at, '') ASC, w.id ASC`,
-    args: [eventId, trackId],
+    sql: `WITH dedup AS (
+            SELECT w.*, es.sort_order AS submission_order,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY w.id
+                     ORDER BY es.sort_order ASC, w.id ASC
+                   ) AS dedup_rank
+              FROM event_submissions es
+              JOIN works w ON w.id = es.work_id
+              JOIN event_tracks et ON et.id = es.track_id
+             WHERE es.event_id IN (${eventIdsSql})
+               AND et.slug = ?
+               AND es.advancement_status <> 'withdrawn'
+               AND w.visibility = 'published'
+          )
+          SELECT * FROM dedup
+           WHERE dedup_rank = 1
+           ORDER BY submission_order ASC, COALESCE(initial_published_at, '') ASC, id ASC`,
+    args: [...eventIds, options.trackSlug],
   });
 
   const workIds = workRes.rows.map((r) => String(r["id"]));
@@ -211,16 +231,19 @@ export async function loadPaginatedReviewWorkGroups(options: {
                 JOIN works w ON w.id = es.work_id
                 JOIN work_authors wa ON wa.work_id = w.id
                 JOIN authors a ON a.id = wa.author_id
-               WHERE es.event_id = ? AND a.claimed_by_user_id = ?`,
-        args: [eventId, options.actorId],
+               WHERE es.event_id IN (${eventIdsSql}) AND a.claimed_by_user_id = ?`,
+        args: [...eventIds, options.actorId],
       }),
       client.execute({
-        sql: "SELECT id FROM reviews WHERE event_id = ? AND reviewer_user_id = ? AND deleted_at IS NULL",
-        args: [eventId, options.actorId],
+        sql: `SELECT id FROM reviews
+               WHERE event_id IN (${eventIdsSql})
+                 AND reviewer_user_id = ? AND deleted_at IS NULL`,
+        args: [...eventIds, options.actorId],
       }),
       client.execute({
-        sql: "SELECT 1 FROM event_judges WHERE event_id = ? AND user_id = ? LIMIT 1",
-        args: [eventId, options.actorId],
+        sql: `SELECT 1 FROM event_judges
+               WHERE event_id IN (${eventIdsSql}) AND user_id = ? LIMIT 1`,
+        args: [...eventIds, options.actorId],
       }),
     ]);
     viewerSubmittedSlugs = new Set(subRes.rows.map((r) => String(r["slug"])));
@@ -237,14 +260,15 @@ export async function loadPaginatedReviewWorkGroups(options: {
                  a.slug AS judge_author_slug, a.display_name AS judge_author_name
             FROM reviews r
             JOIN event_submissions es ON es.id = r.submission_id
+            JOIN event_tracks et ON et.id = r.track_id
             LEFT JOIN event_judges ej ON ej.id = r.judge_id
             LEFT JOIN authors a ON a.id = ej.author_id
-           WHERE r.event_id = ?
-             AND r.track_id = ?
+           WHERE r.event_id IN (${eventIdsSql})
+             AND et.slug = ?
              AND r.deleted_at IS NULL
              AND es.work_id IN (${placeholders})
            ORDER BY r.created_at ASC, r.id ASC`,
-    args: [eventId, trackId, ...sliceWorkIds],
+    args: [...eventIds, options.trackSlug, ...sliceWorkIds],
   });
 
   const reviewIds = reviewRes.rows.map((r) => String(r["id"]));
@@ -504,23 +528,38 @@ export async function loadReviewEventPageBundle(options: {
   if (!view) return null;
 
   const activeTrackSlug = view.activeTrackSlug;
+  const scopeRes = await client.execute({
+    sql: "SELECT id, slug, edition_number FROM events WHERE slug = ? LIMIT 1",
+    args: [options.eventSlug],
+  });
+  const scopeRow = scopeRes.rows[0];
+  const eventIds = scopeRow
+    ? await loadEditionEventIds(client, {
+        id: String(scopeRow["id"]),
+        slug: String(scopeRow["slug"] ?? ""),
+        edition_number:
+          scopeRow["edition_number"] === null || scopeRow["edition_number"] === undefined
+            ? null
+            : Number(scopeRow["edition_number"]),
+      })
+    : [];
+  const eventIdsSql = eventIds.map(() => "?").join(", ");
 
   // Count total eligible works in the active track & fetch viewer auxiliary metadata
   const [trackTotalRes, askboxItems, viewerAux] = await Promise.all([
     activeTrackSlug
       ? client.execute({
-          sql: `SELECT COUNT(*) AS n
+          sql: `SELECT COUNT(DISTINCT w.id) AS n
                   FROM event_submissions es
-                  JOIN events e ON e.id = es.event_id
                   JOIN event_tracks et ON et.id = es.track_id
                   JOIN works w ON w.id = es.work_id
-                 WHERE e.slug = ? AND et.slug = ?
+                 WHERE es.event_id IN (${eventIdsSql}) AND et.slug = ?
                    AND es.advancement_status <> 'withdrawn'
                    AND w.visibility = 'published'
                    AND NOT EXISTS (
                      SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.is_revealed <> 1
                    )`,
-          args: [options.eventSlug, activeTrackSlug],
+          args: [...eventIds, activeTrackSlug],
         })
       : Promise.resolve({ rows: [{ n: view.workGroups.length }] }),
     loadEventPublicAskbox(client, options.eventSlug, options.actor ? "member" : "guest"),
@@ -536,8 +575,9 @@ export async function loadReviewEventPageBundle(options: {
                     JOIN events e ON e.id = r.event_id
                     JOIN event_submissions es ON es.id = r.submission_id
                     JOIN works w ON w.id = es.work_id
-                   WHERE e.slug = ? AND r.reviewer_user_id = ? AND r.deleted_at IS NULL`,
-            args: [options.eventSlug, options.actor.id],
+                   WHERE r.event_id IN (${eventIdsSql})
+                     AND r.reviewer_user_id = ? AND r.deleted_at IS NULL`,
+            args: [...eventIds, options.actor.id],
           }),
         ])
       : Promise.resolve(null),
