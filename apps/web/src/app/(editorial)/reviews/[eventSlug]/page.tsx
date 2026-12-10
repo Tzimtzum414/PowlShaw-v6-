@@ -2,10 +2,15 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { cacheLife, cacheTag } from "next/cache";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { CACHE_TAGS, isCacheTag, type EventDto } from "@powlshaw/contracts";
 import { getOptionalServerActor } from "@/app/(editorial)/desk/_data";
-import { loadReviewEventPageBundle } from "@/app/(editorial)/reviews/_data";
+import {
+  confirmReviewDeepLinkTarget,
+  loadReviewEventPageBundle,
+  resolveLegacyFriendshipAlias,
+  reviewWorkspaceKey,
+} from "@/app/(editorial)/reviews/_data";
 import { DelayedLoadingText, RouteHeadingFocus } from "@/components/primitives";
 import { ReviewWorkspaceClient } from "@/components/reviews/ReviewWorkspaceClient";
 import { P4_UI_COPY } from "@/config/site-copy";
@@ -89,10 +94,29 @@ async function ReviewEventServerBody({
   const initialWorkSlug = typeof query.work === "string" ? query.work : undefined;
   const revealFolded = query.reveal === "1";
 
+  // Two archived fifth-edition friendship works moved to the main edition. Their
+  // old bookmarks keep the archived URL, so confirm the target through the same
+  // public projection first and only then hand the reader to the new address.
+  const alias = resolveLegacyFriendshipAlias({ eventSlug, workSlug: initialWorkSlug, trackSlug });
+  if (alias !== null) {
+    const confirmed = await confirmReviewDeepLinkTarget({
+      eventSlug: alias.eventSlug,
+      trackSlug: alias.trackSlug,
+      workSlug: alias.workSlug,
+      ...(actor ? { actorId: actor.id } : {}),
+    });
+    if (confirmed) {
+      redirect(
+        `/reviews/${encodeURIComponent(alias.eventSlug)}?track=${encodeURIComponent(alias.trackSlug)}&work=${encodeURIComponent(alias.workSlug)}`,
+      );
+    }
+  }
+
   const bundle = await loadReviewEventPageBundle({
     eventSlug,
     trackSlug,
     revealFolded,
+    ...(initialWorkSlug ? { initialWorkSlug } : {}),
     actor: actor ? { id: actor.id, role: actor.role } : null,
   });
 
@@ -102,9 +126,16 @@ async function ReviewEventServerBody({
 
   return (
     <ReviewWorkspaceClient
-      key={`${bundle.view.event.slug}:${bundle.view.activeTrackSlug}`}
+      key={reviewWorkspaceKey({
+        eventSlug: bundle.view.event.slug,
+        trackSlug: bundle.view.activeTrackSlug,
+        workSlug: initialWorkSlug,
+        peersRevealed: bundle.revealAccepted,
+      })}
       initialBundle={bundle}
       initialWorkSlug={initialWorkSlug}
+      initialPeersRevealed={bundle.revealAccepted}
+      pinnedGroup={bundle.pinnedGroup}
       siteCopy={siteCopy}
     />
   );

@@ -2,7 +2,7 @@
 
 /**
  * Refactoring UI Workflow B Constraint Brief (`05 §3.1`, `D69`, `D71`, `D73`, `D74`, `D75`, Phase B pure-typography lock):
- * - Primary content: Elevated pure-white continuous single-page anthology sheet (`#FFFFFF` / night `#1C1A18`, `2px` vermilion top rule), zero round tabs, minimalist track section headers (`奇幻组 / 科幻组 / 外场` & 10th-edition `'literary'`), icon-free `WorkIndexRow` entries.
+ * - Primary content: Continuous single-event anthology, with stage headings and archival genre subheadings.
  * - Secondary content: Desktop `>= 1024px` sticky vertical 7-slot `CycleWheel` (zero header above wheel, `1px dashed` seam, `↑/↓` keyboard); `< 1024px` independent horizontal `EditionStrip` (`>= 44×44px` hit targets); volume quick actions (`当届评议 ↗` / `整卷加入订书机` / `当届创作谈提问箱`).
  * - Tertiary content: Generation evolution note, offline keywords, optional `talkSummaryThreadId` Creator Talk summary link, archived errata footer, inline `#askbox` `WashiAskbox`.
  * - Tokens: `--bg-page`, `--bg-sheet`, `--bg-whisper`, `--accent-vermilion`, `--accent-vermilion-ink`, `--border-hair`, `--border-control`.
@@ -72,21 +72,91 @@ function mainEditionRuleNote(
   return powlshawCopy.ruleGen10Plus;
 }
 
-const SPECIAL_EVENT_ACCENTS = [
-  "shiqing",
-  "canglv",
-  "tuorong",
-  "jiangzi",
-  "zheshi",
-  "tenghuang",
-] as const;
+type Track = EventVolumeViewDto["sections"][number];
 
-function resolveSpecialEventAccent(slug: string): (typeof SPECIAL_EVENT_ACCENTS)[number] {
-  let hash = 0;
-  for (let i = 0; i < slug.length; i += 1) {
-    hash = (hash * 31 + slug.charCodeAt(i)) >>> 0;
+function groupStages(sections: readonly Track[], main: boolean, edition: number | null) {
+  const groups = new Map<
+    string,
+    {
+      title: string;
+      tracks: { section: Track; subtitle: string | null }[];
+      count: number;
+      friendship: boolean;
+    }
+  >();
+  for (const section of sections) {
+    if (!section.entries.length) continue;
+    const cut = main ? section.title.indexOf("·") : -1;
+    const title = cut > 0 ? section.title.slice(0, cut).trim() : section.title;
+    const friendship = main && title === P4_UI_COPY.events.friendship;
+    const subtitle =
+      cut > 0
+        ? (edition === 1 && P4_UI_COPY.events.firstEditionRoundNotes[section.title]) ||
+          section.title.slice(cut + 1).trim()
+        : null;
+    const key = cut > 0 ? `stage:${title}` : section.sectionKey;
+    const group = groups.get(key) ?? {
+      title: friendship && edition === 5 ? P4_UI_COPY.events.fifthFriendship : title,
+      tracks: [],
+      count: 0,
+      friendship,
+    };
+    group.tracks.push({ section, subtitle });
+    group.count += section.entries.length;
+    groups.set(key, group);
   }
-  return SPECIAL_EVENT_ACCENTS[hash % SPECIAL_EVENT_ACCENTS.length] ?? "shiqing";
+  // Preserve the source order within each set; the friendship appendix alone moves.
+  return [...groups.values()].sort((a, b) => Number(a.friendship) - Number(b.friendship));
+}
+
+function ActivityDirectory({
+  items,
+  activeId,
+}: {
+  items: readonly CycleWheelItem[];
+  activeId: string;
+}) {
+  const editions = new Map<number | undefined, CycleWheelItem[]>();
+  for (const item of items) {
+    const group = editions.get(item.editionNumber) ?? [];
+    group.push(item);
+    editions.set(item.editionNumber, group);
+  }
+  if (!editions.size) return null;
+  return (
+    <details className="mt-5 border-t border-[var(--border-hair)] pt-1">
+      <summary className="w-fit cursor-pointer py-3 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] [@media(pointer:coarse)]:min-h-[44px]">
+        {P4_UI_COPY.events.activitiesByEdition}
+      </summary>
+      <nav
+        aria-label={P4_UI_COPY.events.activitiesByEdition}
+        className="divide-y divide-[var(--border-hair)]"
+      >
+        {[...editions].map(([edition, entries]) => (
+          <div key={edition ?? "other"} className="grid gap-x-5 py-2 sm:grid-cols-[5rem_1fr]">
+            <h3 className="m-0 py-2 font-[family-name:var(--font-display-serif)] text-[15px] font-normal">
+              {edition === undefined
+                ? P4_UI_COPY.events.unnumberedEdition
+                : formatSiteCopy(P4_UI_COPY.events.editionBadge, { n: edition })}
+            </h3>
+            <ul className="m-0 flex list-none flex-wrap items-baseline gap-x-4 p-0">
+              {entries.map((item) => (
+                <li key={item.id}>
+                  <Link
+                    aria-current={item.id === activeId ? "page" : undefined}
+                    href={item.href}
+                    className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] underline decoration-[var(--border-control)] underline-offset-4"
+                  >
+                    {item.title ?? item.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </nav>
+    </details>
+  );
 }
 
 function renderManifestoParagraphs(markdown: string): readonly string[] {
@@ -147,10 +217,10 @@ export function EventVolumeClient({
     });
   };
 
-  const specialAccent = isMain ? undefined : resolveSpecialEventAccent(event.slug);
+  const stages = groupStages(sections, isMain, event.editionNumber);
 
   return (
-    <div data-zone="core" data-event-accent={specialAccent} className="flex flex-col gap-6">
+    <div data-zone="core" className="flex min-w-0 flex-col gap-6">
       <RouteHeadingFocus targetId="event-volume-heading" />
 
       {/* `< 1024px` Independent Horizontal Scrollable EditionStrip (unmounts cleanly on desktop) */}
@@ -174,11 +244,7 @@ export function EventVolumeClient({
         </div>
 
         {/* Right 9 Cols Elevated Pure-White Continuous Anthology Sheet (`2px` vermilion or special-event palette top rule) */}
-        <article
-          className={`relative overflow-x-clip border border-[var(--border-hair)] border-t-2 bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10 lg:col-span-9 ${
-            isMain ? "border-t-[var(--accent-vermilion)]" : "border-t-[var(--ev-accent)]"
-          }`}
-        >
+        <article className="relative min-w-0 overflow-x-clip border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10 lg:col-span-9">
           {/* Subtle Controlled 5-Tone Inverted Tokyo Tower Plate (optional visual emblem) */}
           {event.emblemAssetKey ? (
             <TowerPlate
@@ -196,11 +262,7 @@ export function EventVolumeClient({
             }`.trim()}
           >
             <div className="mb-2 flex flex-wrap items-center gap-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
-              <span
-                className={`tracking-[0.14em] ${
-                  isMain ? "text-[var(--accent-vermilion-ink)]" : "text-[var(--ev-accent-ink)]"
-                }`}
-              >
+              <span className="tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
                 {isMain ? powlshawCopy.eyebrow : eventsCopy.eyebrow}
               </span>
               <span aria-hidden="true" className="text-[var(--ink-muted)]">
@@ -312,106 +374,117 @@ export function EventVolumeClient({
             ) : null}
           </header>
 
-          {/* Continuous Single-Page Anthology Stream (ZERO round tabs; Phase B icon-free pure typography) */}
+          {!isMain && <ActivityDirectory items={wheelItems} activeId={activeWheelId} />}
+          {/* Continuous anthology; no tabs or repeated stage headings. */}
           <div className="mt-8 flex flex-col gap-10">
             {!hasAnyEntries ? (
               <EmptyState message={siteCopy.empty.eventTrackSubmissions} />
             ) : (
-              sections.map((section) => {
-                if (section.entries.length === 0) return null;
+              stages.map((stage) => {
                 return (
-                  <section key={section.sectionKey} aria-label={section.title}>
-                    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-hair)] pb-2">
-                      <div className="flex items-baseline gap-2.5">
-                        <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12.5px] font-medium tracking-[0.14em] text-[var(--ink-primary)]">
-                          {section.title}
-                        </h2>
-                        {section.roundCode ? (
-                          <span className="font-[family-name:var(--font-mono)] text-[11px] text-[var(--ink-muted)]">
-                            {section.roundCode}
-                          </span>
-                        ) : null}
-                      </div>
-                      <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                        {formatSiteCopy(p4Copy.sectionCountTemplate, {
-                          count: section.entries.length,
-                        })}
+                  <section
+                    key={stage.tracks[0]!.section.sectionKey}
+                    aria-label={stage.title}
+                    className="min-w-0 border-t border-[var(--border-hair)] pt-4"
+                  >
+                    <header className="flex items-baseline justify-between gap-4 pb-2">
+                      <h2 className="m-0 font-[family-name:var(--font-display-serif)] text-[22px] font-normal tracking-[0.06em] text-[var(--ink-primary)]">
+                        {stage.title}
+                      </h2>
+                      <span className="shrink-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
+                        {formatSiteCopy(p4Copy.sectionCountTemplate, { count: stage.count })}
                       </span>
-                    </div>
-
-                    <div className="flex flex-col">
-                      {section.entries.map((entry, idx) => {
-                        if ("kind" in entry) {
-                          return (
-                            <div
-                              key={`internal-${section.sectionKey}-${idx}`}
-                              className="flex min-h-[46px] items-center border-b border-[var(--border-hair)] px-3 py-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] last:border-b-0"
-                            >
-                              {entry.label}
-                            </div>
-                          );
-                        }
-
-                        const bylineText =
-                          entry.bylines.kind === "signed"
-                            ? entry.bylines.authors.map((a) => a.displayName).join(" · ")
-                            : entry.bylines.stageAliasCode;
-                        const inBasket = basket.has(entry.slug);
-
-                        return (
-                          <div
-                            key={entry.slug}
-                            className="flex flex-col sm:flex-row sm:items-center sm:gap-2"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <WorkIndexRow
-                                indexLabel={entry.indexLabel}
-                                href={`/works/${encodeURIComponent(entry.slug)}`}
-                                title={entry.title}
-                                subtitleHook={entry.subtitleHook}
-                                trackVariant={entry.trackVariant}
-                                motifTag={entry.motifTag || null}
-                                authorLabel={bylineText}
-                                wordCount={entry.wordCount}
-                                publishedDateLabel={entry.publishedDateLabel}
-                                stampBadge={entry.stampBadge}
-                                isFinalist={entry.isFinalist}
-                                totalRowsInBlock={section.entries.length}
-                                isLast={idx === section.entries.length - 1}
-                              />
-                            </div>
-
-                            <div className="mb-2 flex shrink-0 items-center gap-2 pl-3 sm:mb-0 sm:pl-0">
-                              {entry.reviewsHref ? (
-                                <Link
-                                  href={entry.reviewsHref}
-                                  className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:underline"
-                                >
-                                  {p4Copy.workReviewLink}
-                                </Link>
-                              ) : null}
-                              <button
-                                type="button"
-                                aria-pressed={inBasket}
-                                onClick={() => basket.toggle(entry.slug)}
-                                className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
-                                  inBasket
-                                    ? "text-[var(--accent-vermilion-ink)] underline"
-                                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
-                                }`}
-                              >
-                                <Icon name="bookmark" size={12} />
-                                <span>
-                                  {inBasket
-                                    ? siteCopy.pages.search.removeFromBasket
-                                    : workCopy.addToBasketAction}
-                                </span>
-                              </button>
-                            </div>
+                    </header>
+                    {stage.tracks.map(({ section, subtitle }) => (
+                      <div key={section.sectionKey} className="min-w-0 not-first:mt-5">
+                        {subtitle && (
+                          <div className="flex items-baseline gap-2 pb-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                            <h3 className="m-0 font-[family-name:var(--font-display-serif)] text-[15px] font-normal tracking-[0.04em]">
+                              {subtitle}
+                            </h3>
+                            <span>
+                              {formatSiteCopy(p4Copy.sectionCountTemplate, {
+                                count: section.entries.length,
+                              })}
+                            </span>
                           </div>
-                        );
-                      })}
-                    </div>
+                        )}
+
+                        <div className="flex flex-col">
+                          {section.entries.map((entry, idx) => {
+                            if ("kind" in entry) {
+                              return (
+                                <div
+                                  key={`internal-${section.sectionKey}-${idx}`}
+                                  className="flex min-h-[46px] items-center border-b border-[var(--border-hair)] px-3 py-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] last:border-b-0"
+                                >
+                                  {entry.label}
+                                </div>
+                              );
+                            }
+
+                            const bylineText =
+                              entry.bylines.kind === "signed"
+                                ? entry.bylines.authors.map((a) => a.displayName).join(" · ")
+                                : entry.bylines.stageAliasCode;
+                            const inBasket = basket.has(entry.slug);
+
+                            return (
+                              <div
+                                key={entry.slug}
+                                className="flex flex-col sm:flex-row sm:items-center sm:gap-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <WorkIndexRow
+                                    indexLabel={entry.indexLabel}
+                                    href={`/works/${encodeURIComponent(entry.slug)}`}
+                                    title={entry.title}
+                                    subtitleHook={entry.subtitleHook}
+                                    trackVariant={entry.trackVariant}
+                                    motifTag={entry.motifTag || null}
+                                    authorLabel={bylineText}
+                                    wordCount={entry.wordCount}
+                                    publishedDateLabel={entry.publishedDateLabel}
+                                    stampBadge={entry.stampBadge}
+                                    isFinalist={entry.isFinalist}
+                                    totalRowsInBlock={section.entries.length}
+                                    isLast={idx === section.entries.length - 1}
+                                  />
+                                </div>
+
+                                <div className="mb-2 flex shrink-0 items-center gap-2 pl-3 sm:mb-0 sm:pl-0">
+                                  {entry.reviewsHref ? (
+                                    <Link
+                                      href={entry.reviewsHref}
+                                      className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:underline"
+                                    >
+                                      {p4Copy.workReviewLink}
+                                    </Link>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    aria-pressed={inBasket}
+                                    onClick={() => basket.toggle(entry.slug)}
+                                    className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                                      inBasket
+                                        ? "text-[var(--accent-vermilion-ink)] underline"
+                                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
+                                    }`}
+                                  >
+                                    <Icon name="bookmark" size={12} />
+                                    <span>
+                                      {inBasket
+                                        ? siteCopy.pages.search.removeFromBasket
+                                        : workCopy.addToBasketAction}
+                                    </span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
                   </section>
                 );
               })

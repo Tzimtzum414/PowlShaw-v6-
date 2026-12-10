@@ -15,6 +15,7 @@ import type { CycleWheelItem } from "@/components/primitives/CycleWheel";
 import { getOptionalServerActor } from "@/app/(editorial)/desk/_data";
 import { getDatabase } from "@/server/db";
 import { getEventVolumeView } from "@/server/events/queries";
+import { formatSiteCopy, P4_UI_COPY } from "@/config/site-copy";
 
 export interface EventCatalogEntry {
   readonly id: string;
@@ -56,14 +57,19 @@ function extractSeasonGlyph(row: EventCatalogEntry): string {
   if (slugLower.includes("summer")) return "夏";
   if (slugLower.includes("autumn") || slugLower.includes("fall")) return "秋";
   if (slugLower.includes("spring")) return "春";
-  return row.title.slice(0, 1) || "活";
+  if (/人月/u.test(row.title)) return "月";
+  if (/破壁/u.test(row.title)) return "破";
+  if (/实验室/u.test(row.title)) return "实";
+  return row.title.replace(/^第[\d一二三四五六七八九十]+届/u, "").slice(0, 1) || "活";
 }
 
-function extractTwoDigitYear(row: EventCatalogEntry): string {
+function extractTwoDigitYear(row: EventCatalogEntry): string | undefined {
   const fromSlug = /(20\d{2})/.exec(row.slug);
   if (fromSlug?.[1]) return fromSlug[1].slice(2);
   const fromTitle = /(20\d{2})/.exec(row.title);
   if (fromTitle?.[1]) return fromTitle[1].slice(2);
+  // Migrated rows share an import timestamp, not a historical event date.
+  if (/^legacy-\d+(?:-|$)/.test(row.slug)) return undefined;
   return row.createdAt.slice(2, 4) || "26";
 }
 
@@ -91,7 +97,10 @@ function buildCategoryWheelItems(
   }
 
   const sorted = [...rows].sort(
-    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.sortOrder - a.sortOrder,
+    (a, b) =>
+      (b.editionNumber ?? 0) - (a.editionNumber ?? 0) ||
+      b.sortOrder - a.sortOrder ||
+      b.createdAt.localeCompare(a.createdAt),
   );
   return sorted.map((row) => {
     const glyph = extractSeasonGlyph(row);
@@ -99,9 +108,17 @@ function buildCategoryWheelItems(
     return {
       id: row.slug,
       label: glyph,
-      sup,
+      ...(sup === undefined ? {} : { sup }),
+      title: row.title,
+      ...(row.editionNumber === null ? {} : { editionNumber: row.editionNumber }),
       href: `/events/${encodeURIComponent(row.slug)}`,
-      ariaLabel: `${row.title}（${glyph} 20${sup}）`,
+      ariaLabel: [
+        row.title,
+        ...(row.editionNumber === null
+          ? []
+          : [formatSiteCopy(P4_UI_COPY.events.editionBadge, { n: row.editionNumber })]),
+        sup === undefined ? glyph : `${glyph} 20${sup}`,
+      ].join(" · "),
     };
   });
 }
@@ -243,16 +260,26 @@ export async function loadEventVolumePageBundle(options: {
   const catalog = await listEventsByCategoryCached(options.category);
   if (catalog.length === 0) return null;
 
-  const wheelItems = buildCategoryWheelItems(catalog, options.category);
+  // Only these six archived events moved to the main editions. An exact old
+  // permalink still resolves in the full catalog, even when it has no wheel slot.
+  const listed = catalog.filter(
+    (row) =>
+      !(
+        row.category === "special_event" &&
+        row.status === "archived" &&
+        /^legacy-[2-7]-friendship$/.test(row.slug)
+      ),
+  );
+  const wheelItems = buildCategoryWheelItems(listed, options.category);
 
   let targetEntry: EventCatalogEntry | undefined;
   const rawParam = options.targetParam?.trim() ?? "";
   if (rawParam.length === 0) {
     // Prefer latest active/non-prep event, else first item in descending order
     targetEntry =
-      catalog.find(
+      listed.find(
         (row) => row.status === "writing" || row.status === "review" || row.status === "talk",
-      ) ?? catalog[0];
+      ) ?? listed.find((row) => row.slug === wheelItems[0]?.id);
   } else if (options.category === "powlshaw_main" && /^\d+$/.test(rawParam)) {
     const edNum = Number.parseInt(rawParam, 10);
     targetEntry = catalog.find((row) => row.editionNumber === edNum);
@@ -288,21 +315,29 @@ export async function loadEventVolumePageBundle(options: {
 
   const anthologySlugs: string[] = [];
   const workOptions: { slug: string; title: string }[] = [];
-  const enrichedSections = volume.sections.map((section) => ({
-    ...section,
-    entries: section.entries.map((entry) => {
-      if ("kind" in entry) return entry;
-      anthologySlugs.push(entry.slug);
-      workOptions.push({ slug: entry.slug, title: entry.title });
-      return {
-        ...entry,
-        reviewsHref:
-          volume.reviewCount > 0
-            ? `/reviews/${encodeURIComponent(volume.event.slug)}?work=${encodeURIComponent(entry.slug)}`
-            : null,
-      };
-    }),
-  }));
+  const enrichedSections = volume.sections.map((section) => {
+    // The public single-event projection keys a section as `trackSlug:roundCode`.
+    // Remove only that documented suffix to preserve the exact original track slug.
+    const suffix = `:${section.roundCode ?? ""}`;
+    const track = section.sectionKey.endsWith(suffix)
+      ? section.sectionKey.slice(0, -suffix.length)
+      : section.sectionKey;
+    return {
+      ...section,
+      entries: section.entries.map((entry) => {
+        if ("kind" in entry) return entry;
+        anthologySlugs.push(entry.slug);
+        workOptions.push({ slug: entry.slug, title: entry.title });
+        return {
+          ...entry,
+          reviewsHref:
+            volume.reviewCount > 0
+              ? `/reviews/${encodeURIComponent(volume.event.slug)}?${new URLSearchParams({ track, work: entry.slug })}`
+              : null,
+        };
+      }),
+    };
+  });
 
   return {
     volume: {

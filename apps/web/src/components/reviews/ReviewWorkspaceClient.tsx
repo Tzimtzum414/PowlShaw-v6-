@@ -25,16 +25,59 @@ import {
   type ComposerWorkOption,
 } from "@/components/reviews/ReviewComposerPanel";
 import { ReviewSilkCanvas } from "@/components/reviews/ReviewSilkCanvas";
-import { SITE_COPY } from "@/config/site-copy";
+import { P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import type { ReviewDraftCitation } from "@/lib/ui/review-draft-idb";
 
 export interface ReviewWorkspaceClientProps {
   readonly initialBundle: ReviewEventPageBundle;
   readonly initialWorkSlug?: string | undefined;
+  /** Deep-linked target that sits past the continuous first batch. */
+  readonly pinnedGroup?: ReviewWorkGroupDto | null;
+  /** Server-accepted unfold state of this page, seeded from the verified session. */
+  readonly initialPeersRevealed?: boolean | undefined;
   readonly siteCopy?: SiteCopyCatalog;
 }
 
 type ReviewMode = "silk" | "reader";
+
+/** Explicit, user-initiated unfold of the *same* verified deep link. No new route or
+ *  API: it only re-enters the existing dynamic page with the already-supported flag. */
+export function reviewRevealHref(input: {
+  readonly eventSlug: string;
+  readonly trackSlug: string;
+  readonly workSlug?: string | undefined;
+}): string {
+  const params = new URLSearchParams({ track: input.trackSlug, reveal: "1" });
+  if (input.workSlug !== undefined && input.workSlug.length > 0) params.set("work", input.workSlug);
+  return `/reviews/${encodeURIComponent(input.eventSlug)}?${params.toString()}`;
+}
+
+/**
+ * After an in-place unfold the action returns a refreshed first batch. A target that
+ * "加载更多" already absorbed into the continuous batch is simply part of that batch,
+ * so the honest decision must come from the refreshed groups and the work the reader
+ * currently has selected — never from the pre-click pin. Re-entering the existing
+ * reveal entry is only needed when that selected work is still outside the batch, and
+ * it always keeps the same event/track/work instead of the original bookmark.
+ */
+export function reviewRevealReentryHref(input: {
+  readonly eventSlug: string;
+  readonly trackSlug: string;
+  readonly selectedWorkSlug: string | null | undefined;
+  readonly refreshedGroups: readonly ReviewWorkGroupDto[];
+}): string | null {
+  const workSlug = input.selectedWorkSlug;
+  if (typeof workSlug !== "string" || workSlug.length === 0) return null;
+  const insideRefreshedBatch = input.refreshedGroups.some(
+    (group) => group.work.kind === "work" && group.work.workSlug === workSlug,
+  );
+  if (insideRefreshedBatch) return null;
+  return reviewRevealHref({
+    eventSlug: input.eventSlug,
+    trackSlug: input.trackSlug,
+    workSlug,
+  });
+}
 
 function subscribeDesktop(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
@@ -51,6 +94,8 @@ function getDesktopSnapshot(): boolean {
 export function ReviewWorkspaceClient({
   initialBundle,
   initialWorkSlug,
+  initialPeersRevealed = false,
+  pinnedGroup,
   siteCopy = SITE_COPY,
 }: Readonly<ReviewWorkspaceClientProps>) {
   const router = useRouter();
@@ -62,7 +107,7 @@ export function ReviewWorkspaceClient({
   const [totalWorksOverride, setTotalWorksOverride] = useState<number | null>(null);
   const [hasMoreOverride, setHasMoreOverride] = useState<boolean | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [peersRevealed, setPeersRevealed] = useState(false);
+  const [peersRevealed, setPeersRevealed] = useState(initialPeersRevealed);
   const [revealingPeers, setRevealingPeers] = useState(false);
 
   const [manualMode, setManualMode] = useState<ReviewMode | null>(
@@ -91,6 +136,24 @@ export function ReviewWorkspaceClient({
   }, [extraGroups, view.workGroups]);
   const totalWorksInTrack = totalWorksOverride ?? initialBundle.totalWorksInTrack;
   const hasMoreGroups = hasMoreOverride ?? totalWorksInTrack > workGroups.length;
+  // The deep-link target is only a lookup entry: it never joins `workGroups`, so the
+  // reader keeps reporting the real batch size and the continuation offset stays exact.
+  const pinnedSelectable = useMemo(
+    () =>
+      pinnedGroup !== null &&
+      pinnedGroup !== undefined &&
+      !workGroups.some((group) => group.groupKey === pinnedGroup.groupKey)
+        ? pinnedGroup
+        : null,
+    [pinnedGroup, workGroups],
+  );
+  const targetUnresolved =
+    initialWorkSlug !== undefined &&
+    initialWorkSlug.length > 0 &&
+    !workGroups.some(
+      (group) => group.work.kind === "work" && group.work.workSlug === initialWorkSlug,
+    ) &&
+    !(pinnedSelectable?.work.kind === "work");
   const reviewedWorkSlugs = useMemo(
     () => Array.from(new Set([...initialBundle.viewerReviewedWorkSlugs, ...localReviewedSlugs])),
     [initialBundle.viewerReviewedWorkSlugs, localReviewedSlugs],
@@ -102,7 +165,7 @@ export function ReviewWorkspaceClient({
 
   const workOptions: readonly ComposerWorkOption[] = useMemo(() => {
     const opts: ComposerWorkOption[] = [];
-    for (const g of workGroups) {
+    for (const g of pinnedSelectable === null ? workGroups : [...workGroups, pinnedSelectable]) {
       if (g.work.kind === "work") {
         opts.push({
           slug: g.work.workSlug,
@@ -112,15 +175,15 @@ export function ReviewWorkspaceClient({
       }
     }
     return opts;
-  }, [workGroups]);
+  }, [pinnedSelectable, workGroups]);
 
   const totalReviewCount = useMemo(
     () =>
       workGroups.reduce(
         (sum, g) => sum + (g.work.kind === "work" ? g.work.reviewCount : 0),
         view.teaRoomReviews.length,
-      ),
-    [view.teaRoomReviews.length, workGroups],
+      ) + (pinnedSelectable?.work.kind === "work" ? pinnedSelectable.work.reviewCount : 0),
+    [view.teaRoomReviews.length, pinnedSelectable, workGroups],
   );
 
   const isEventCompletelyEmpty = totalReviewCount === 0;
@@ -163,6 +226,15 @@ export function ReviewWorkspaceClient({
         setExtraGroups([]);
         setHasMoreOverride(totalWorksInTrack > res.data.view.workGroups.length);
         setPeersRevealed(true);
+        // The action refreshes only the first Core batch, so a target outside it would
+        // keep its folded DTO. Re-enter the same verified page explicitly for it.
+        const reentry = reviewRevealReentryHref({
+          eventSlug: view.event.slug,
+          trackSlug: view.activeTrackSlug,
+          selectedWorkSlug,
+          refreshedGroups: res.data.view.workGroups,
+        });
+        if (reentry !== null) router.replace(reentry);
       }
     } finally {
       setRevealingPeers(false);
@@ -207,8 +279,29 @@ export function ReviewWorkspaceClient({
     setComposerOpen(true);
   };
 
+  if (targetUnresolved) {
+    return (
+      <div className="flex min-h-[68vh] flex-col gap-6" data-review-deeplink="unresolved">
+        <div className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-10">
+          <p className="m-0 font-[family-name:var(--font-ui)] text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+            {P4_UI_COPY.reviews.targetUnavailableNotice}
+          </p>
+          <Link
+            href={`/reviews/${encodeURIComponent(view.event.slug)}?track=${encodeURIComponent(view.activeTrackSlug)}`}
+            className="mt-4 inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] underline underline-offset-[0.2em] hover:text-[var(--accent-vermilion-ink)]"
+          >
+            {P4_UI_COPY.reviews.backToTrackLink}
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex min-h-[68vh] flex-col gap-6">
+    <div
+      data-review-reveal-accepted={peersRevealed ? "1" : "0"}
+      className="flex min-h-[68vh] flex-col gap-6"
+    >
       {/* Top Dual-Mode Switcher + Track Switcher + Strictly Member-Only Write Review CTA */}
       <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
         <div className="flex flex-wrap items-center gap-4">
@@ -329,6 +422,7 @@ export function ReviewWorkspaceClient({
           enablePassTicket={view.enablePassTicket}
           isBeforeReviewDeadline={view.isBeforeReviewDeadline}
           workGroups={workGroups}
+          pinnedGroup={pinnedSelectable}
           matrixRows={view.matrixRows}
           teaRoomReviews={view.teaRoomReviews}
           totalWorksInTrack={totalWorksInTrack}

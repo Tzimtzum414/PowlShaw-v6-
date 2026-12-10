@@ -30,15 +30,87 @@ import {
   getReviewsIndexView,
   type ReviewsIndexView,
 } from "@/server/reviews/queries";
+import { realJudgeExistsSql } from "@/server/events/judge-visibility";
 import { blindOrderKey, isBlindEvent } from "@/server/works/adjacent";
 import { loadWorkCreditsByWorkIds } from "@/server/works/credits";
 
 export const REVIEWS_PAGE_BATCH_SIZE = 30;
 
+/**
+ * Round 6 data migration moved three archived fifth-edition friendship works into
+ * the main edition's `友谊赛` track. Their old review bookmarks still arrive with
+ * `legacy-5-friendship`, so only these exact works are re-pointed; every other
+ * archived bookmark keeps its own event (the star-girl work still lives there).
+ */
+export const LEGACY_FRIENDSHIP_REVIEW_ALIAS = {
+  eventSlug: "legacy-5-friendship",
+  archivedTrackSlug: "legacy-5-friendship-special",
+  targetEventSlug: "legacy-5",
+  targetTrackSlug: "legacy-5-friendship",
+  workSlugs: ["legacy-5-79c23dff", "legacy-5-b6e0d944", "legacy-5-33132594"],
+} as const;
+
+export interface ReviewDeepLinkAlias {
+  readonly eventSlug: string;
+  readonly trackSlug: string;
+  readonly workSlug: string;
+}
+
+/** Pure matcher; the caller still has to confirm the target in the public projection. */
+export function resolveLegacyFriendshipAlias(input: {
+  readonly eventSlug: string;
+  readonly workSlug?: string | null | undefined;
+  readonly trackSlug?: string | null | undefined;
+}): ReviewDeepLinkAlias | null {
+  if (input.eventSlug !== LEGACY_FRIENDSHIP_REVIEW_ALIAS.eventSlug) return null;
+  const workSlug = input.workSlug ?? "";
+  if (!LEGACY_FRIENDSHIP_REVIEW_ALIAS.workSlugs.some((slug) => slug === workSlug)) return null;
+  const trackSlug = input.trackSlug ?? null;
+  if (
+    trackSlug !== null &&
+    trackSlug.length > 0 &&
+    trackSlug !== LEGACY_FRIENDSHIP_REVIEW_ALIAS.archivedTrackSlug
+  ) {
+    return null;
+  }
+  return {
+    eventSlug: LEGACY_FRIENDSHIP_REVIEW_ALIAS.targetEventSlug,
+    trackSlug: LEGACY_FRIENDSHIP_REVIEW_ALIAS.targetTrackSlug,
+    workSlug,
+  };
+}
+
+/** Remounts the workspace when the explicit target changes, so two same-track URLs
+ *  can never inherit each other's selection or unfolded state. The accepted unfold
+ *  state is part of the identity too: a back/forward step or an explicit close must
+ *  remount instead of keeping the previous page's unfolded projection. */
+export function reviewWorkspaceKey(input: {
+  readonly eventSlug: string;
+  readonly trackSlug: string;
+  readonly workSlug?: string | undefined;
+  readonly peersRevealed?: boolean | undefined;
+}): string {
+  return `${input.eventSlug}:${input.trackSlug}:${input.workSlug ?? ""}:${
+    input.peersRevealed === true ? "unfolded" : "folded"
+  }`;
+}
+
 export interface ReviewEventPageBundle {
   readonly view: ReviewEventViewDto;
   readonly totalWorksInTrack: number;
   readonly hasMoreGroups: boolean;
+  /**
+   * The deep-linked target when it sits past the continuous first batch. It is
+   * deliberately kept out of `view.workGroups`: the client derives its next
+   * `offset` from the rendered batch, so an injected group would shift the cursor.
+   */
+  readonly pinnedGroup: ReviewWorkGroupDto | null;
+  /**
+   * The explicit unfold is only accepted together with the server-verified session:
+   * `?reveal=1` is a request, never a read grant. This seeds the client's initial
+   * state so a refresh does not silently fall back to a folded projection.
+   */
+  readonly revealAccepted: boolean;
   readonly viewerRole: "member" | "curator" | "admin" | null;
   readonly viewerOwnAuthors: readonly {
     readonly slug: string;
@@ -119,10 +191,17 @@ export async function loadPaginatedReviewWorkGroups(options: {
   readonly limit?: number;
   readonly actorId?: string | undefined;
   readonly revealFolded?: boolean | undefined;
+  /** Trusted Core view already proved an active viewer; otherwise the same row is re-checked. */
+  readonly viewerIsActive?: boolean | undefined;
+  /** Locate this work inside the already-published, already-ordered track set. */
+  readonly targetWorkSlug?: string | undefined;
+  /** Fetch only the located target; the continuous batch stays empty. */
+  readonly targetOnly?: boolean | undefined;
 }): Promise<{
   readonly groups: readonly ReviewWorkGroupDto[];
   readonly totalWorks: number;
   readonly hasMore: boolean;
+  readonly targetGroup: ReviewWorkGroupDto | null;
 }> {
   const handle = await getDatabase();
   const client = handle.client;
@@ -133,7 +212,7 @@ export async function loadPaginatedReviewWorkGroups(options: {
     args: [options.eventSlug],
   });
   const evRow = evRes.rows[0];
-  if (!evRow) return { groups: [], totalWorks: 0, hasMore: false };
+  if (!evRow) return { groups: [], totalWorks: 0, hasMore: false, targetGroup: null };
   const eventId = String(evRow["id"]);
   const nowIso = new Date().toISOString();
   const reviewDeadlineAt =
@@ -145,7 +224,7 @@ export async function loadPaginatedReviewWorkGroups(options: {
     args: [eventId, options.trackSlug],
   });
   const trackRow = trackRes.rows[0];
-  if (!trackRow) return { groups: [], totalWorks: 0, hasMore: false };
+  if (!trackRow) return { groups: [], totalWorks: 0, hasMore: false, targetGroup: null };
   const trackId = String(trackRow["id"]);
   const trackVariant = String(trackRow["track_variant"]) as TrackVariant;
 
@@ -161,8 +240,18 @@ export async function loadPaginatedReviewWorkGroups(options: {
     args: [eventId, trackId],
   });
 
-  const workIds = workRes.rows.map((r) => String(r["id"]));
-  const credits = await loadWorkCreditsByWorkIds(client, workIds);
+  const eventWorkIdRes = await client.execute({
+    sql: `SELECT w.id FROM event_submissions es JOIN works w ON w.id = es.work_id
+           WHERE es.event_id = ?
+             AND es.advancement_status <> 'withdrawn'
+             AND w.visibility = 'published'`,
+    args: [eventId],
+  });
+  // Core derives the blind flag from every work in the event, never from one track.
+  const credits = await loadWorkCreditsByWorkIds(
+    client,
+    eventWorkIdRes.rows.map((row) => String(row["id"])),
+  );
   const blind =
     isBlindEvent(evRow as never, nowIso) ||
     [...credits.values()].some((bylines) => bylines.some(({ credit }) => credit.is_revealed !== 1));
@@ -195,10 +284,32 @@ export async function loadPaginatedReviewWorkGroups(options: {
   }
 
   const totalWorks = eligibleWorks.length;
-  const slice = eligibleWorks.slice(options.offset, options.offset + limit);
-  if (slice.length === 0) {
-    return { groups: [], totalWorks, hasMore: false };
+  const targetEntry =
+    options.targetWorkSlug === undefined
+      ? null
+      : (eligibleWorks.find((entry) => entry.work.slug === options.targetWorkSlug) ?? null);
+  const slice =
+    options.targetOnly === true ? [] : eligibleWorks.slice(options.offset, options.offset + limit);
+  const pageWorkIds = slice.map((entry) => entry.work.id);
+  const targetOutsideSlice = targetEntry !== null && !pageWorkIds.includes(targetEntry.work.id);
+  const buildEntries = targetOutsideSlice ? [...slice, targetEntry] : slice;
+  if (buildEntries.length === 0) {
+    return { groups: [], totalWorks, hasMore: false, targetGroup: null };
   }
+
+  // Core folds only for an active viewer; an inactive or unknown session must never
+  // inherit an unfolded read, so the same predicate is re-checked when the caller
+  // cannot hand over the trusted view.
+  const viewerIsActive =
+    options.viewerIsActive === true ||
+    (options.viewerIsActive === undefined &&
+      options.actorId !== undefined &&
+      (
+        await client.execute({
+          sql: "SELECT 1 FROM users WHERE id = ? AND status = 'active' AND is_active = 1 LIMIT 1",
+          args: [options.actorId],
+        })
+      ).rows.length > 0);
 
   // Optional viewer anti-conformity & editable refs
   let viewerIsJudge = false;
@@ -219,7 +330,7 @@ export async function loadPaginatedReviewWorkGroups(options: {
         args: [eventId, options.actorId],
       }),
       client.execute({
-        sql: "SELECT 1 FROM event_judges WHERE event_id = ? AND user_id = ? LIMIT 1",
+        sql: realJudgeExistsSql(),
         args: [eventId, options.actorId],
       }),
     ]);
@@ -228,8 +339,8 @@ export async function loadPaginatedReviewWorkGroups(options: {
     viewerIsJudge = judgeRes.rows.length > 0;
   }
 
-  const sliceWorkIds = slice.map((s) => s.work.id);
-  const placeholders = sliceWorkIds.map(() => "?").join(", ");
+  const batchedWorkIds = buildEntries.map((s) => s.work.id);
+  const placeholders = batchedWorkIds.map(() => "?").join(", ");
   const reviewRes = await client.execute({
     sql: `SELECT r.id, r.judge_id, r.judge_display_name, r.body_markdown, r.body_html,
                  r.pass_vote, r.is_long_review, r.created_at,
@@ -237,14 +348,16 @@ export async function loadPaginatedReviewWorkGroups(options: {
                  a.slug AS judge_author_slug, a.display_name AS judge_author_name
             FROM reviews r
             JOIN event_submissions es ON es.id = r.submission_id
-            LEFT JOIN event_judges ej ON ej.id = r.judge_id
+            LEFT JOIN event_judges ej ON ej.id = r.judge_id AND ej.event_id = r.event_id
             LEFT JOIN authors a ON a.id = ej.author_id
            WHERE r.event_id = ?
              AND r.track_id = ?
              AND r.deleted_at IS NULL
+             AND es.event_id = r.event_id
+             AND es.track_id = r.track_id
              AND es.work_id IN (${placeholders})
            ORDER BY r.created_at ASC, r.id ASC`,
-    args: [eventId, trackId, ...sliceWorkIds],
+    args: [eventId, trackId, ...batchedWorkIds],
   });
 
   const reviewIds = reviewRes.rows.map((r) => String(r["id"]));
@@ -287,17 +400,42 @@ export async function loadPaginatedReviewWorkGroups(options: {
     const revPlaceholders = reviewIds.map(() => "?").join(", ");
     const [citRes, psRes, secRes] = await Promise.all([
       client.execute({
+        // The citing review only has to belong to the event through its own track: a
+        // review written in another track of the same event, or a free-standing
+        // same-event review with no submission, is still a legitimate incoming
+        // citation. Its submission gate (when one exists) is unchanged, and the
+        // cited target keeps the same strict gate below.
         sql: `SELECT c.*, fr.judge_display_name AS from_name
                 FROM review_citations c
                 JOIN reviews fr ON fr.id = c.from_review_id
+                JOIN event_tracks fet ON fet.id = fr.track_id
+                LEFT JOIN event_submissions fes ON fes.id = fr.submission_id
+                LEFT JOIN works fw ON fw.id = fes.work_id
                 LEFT JOIN reviews tr ON tr.id = c.to_review_id
+                LEFT JOIN event_tracks tet ON tet.id = tr.track_id
                 LEFT JOIN event_submissions tes ON tes.id = tr.submission_id
                 LEFT JOIN works tw ON tw.id = tes.work_id
                WHERE fr.deleted_at IS NULL
+                 AND fr.event_id = ?
+                 AND fet.event_id = fr.event_id
+                 AND (fr.submission_id IS NULL OR (
+                   fes.id IS NOT NULL
+                   AND fes.event_id = fr.event_id
+                   AND fes.track_id = fr.track_id
+                   AND fes.advancement_status <> 'withdrawn'
+                   AND fw.visibility = 'published'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM work_authors fwa WHERE fwa.work_id = fw.id AND fwa.is_revealed <> 1
+                   )
+                 ))
                  AND (c.to_review_id IS NULL OR (
                    tr.deleted_at IS NULL
+                   AND tr.event_id = fr.event_id
+                   AND tet.event_id = tr.event_id
                    AND (tr.submission_id IS NULL OR (
-                     tes.advancement_status <> 'withdrawn'
+                     tes.event_id = tr.event_id
+                     AND tes.track_id = tr.track_id
+                     AND tes.advancement_status <> 'withdrawn'
                      AND tw.visibility = 'published'
                      AND NOT EXISTS (
                        SELECT 1 FROM work_authors wa WHERE wa.work_id = tw.id AND wa.is_revealed <> 1
@@ -306,7 +444,7 @@ export async function loadPaginatedReviewWorkGroups(options: {
                  ))
                  AND (c.from_review_id IN (${revPlaceholders})
                   OR c.to_review_id IN (${revPlaceholders}))`,
-        args: [...reviewIds, ...reviewIds],
+        args: [eventId, ...reviewIds, ...reviewIds],
       }),
       client.execute({
         sql: `SELECT id, review_id, display_alias, is_work_author, content_text, created_at
@@ -399,12 +537,12 @@ export async function loadPaginatedReviewWorkGroups(options: {
     rowsByWork.set(wid, list);
   }
 
-  const groups: ReviewWorkGroupDto[] = slice.map(({ work, bylines, indexLabel }) => {
+  const built: ReviewWorkGroupDto[] = buildEntries.map(({ work, bylines, indexLabel }) => {
     const workRevs = rowsByWork.get(work.id) ?? [];
     const folded =
       isBeforeReviewDeadline &&
       options.revealFolded !== true &&
-      options.actorId !== undefined &&
+      viewerIsActive &&
       !viewerIsJudge &&
       !viewerSubmittedSlugs.has(work.slug);
 
@@ -475,33 +613,72 @@ export async function loadPaginatedReviewWorkGroups(options: {
     };
   });
 
+  const groups = built.slice(0, slice.length);
+  // The located target is returned separately so the continuation cursor and the
+  // rendered batch length never include it.
+  const targetGroup = targetOutsideSlice ? (built[built.length - 1] ?? null) : null;
+
   return {
     groups,
     totalWorks,
-    hasMore: options.offset + slice.length < totalWorks,
+    hasMore: options.targetOnly !== true && options.offset + slice.length < totalWorks,
+    targetGroup,
   };
+}
+
+/**
+ * Confirms an aliased deep link through the very same public projection used to
+ * render the receiving page: same event, same track, not withdrawn, published,
+ * every credit revealed, judged with the caller's actual viewer context. A link
+ * parameter never upgrades into a read grant.
+ */
+export async function confirmReviewDeepLinkTarget(input: {
+  readonly eventSlug: string;
+  readonly trackSlug: string;
+  readonly workSlug: string;
+  readonly actorId?: string | undefined;
+}): Promise<boolean> {
+  const handle = await getDatabase();
+  const view = await getReviewEventView(handle.client, {
+    eventSlug: input.eventSlug,
+    trackSlug: input.trackSlug,
+    ...(input.actorId === undefined ? {} : { actorId: input.actorId }),
+  });
+  if (view === null) return false;
+  // Presence in the already-qualified public projection is the whole check: no body,
+  // no `reveal` parameter and no wider read is needed to decide the destination.
+  return view.workGroups.some(
+    (group) => group.work.kind === "work" && group.work.workSlug === input.workSlug,
+  );
 }
 
 export async function loadReviewEventPageBundle(options: {
   readonly eventSlug: string;
   readonly trackSlug?: string | undefined;
   readonly revealFolded?: boolean | undefined;
+  /** Deep-linked work from `?work=`; only fetched when it sits past the first batch. */
+  readonly initialWorkSlug?: string | undefined;
   readonly actor: { readonly id: string; readonly role: "member" | "curator" | "admin" } | null;
 }): Promise<ReviewEventPageBundle | null> {
   await connection();
   const handle = await getDatabase();
   const client = handle.client;
 
+  // A bare `?reveal=1` never grants the unfold on its own: it is only honored for a
+  // server-verified session, and the resulting projection is what accepts it.
+  const unfoldRequested = options.revealFolded === true && options.actor !== null;
+
   const view = options.actor
     ? await getReviewEventView(client, {
         eventSlug: options.eventSlug,
         actorId: options.actor.id,
         ...(options.trackSlug ? { trackSlug: options.trackSlug } : {}),
-        ...(options.revealFolded ? { revealFolded: true } : {}),
+        ...(unfoldRequested ? { revealFolded: true } : {}),
       })
     : await loadPublicReviewEventViewCached(options.eventSlug, options.trackSlug);
 
   if (!view) return null;
+  const revealAccepted = unfoldRequested && view.viewerState !== null;
 
   const activeTrackSlug = view.activeTrackSlug;
 
@@ -559,10 +736,37 @@ export async function loadReviewEventPageBundle(options: {
     ? viewerAux[1].rows.map((r) => String(r["slug"] ?? "")).filter(Boolean)
     : [];
 
+  // Deep link beyond the continuous first batch: fetch that single eligible target
+  // only. Ordinary visits and in-batch targets cost no extra query.
+  const initialWorkSlug = options.initialWorkSlug;
+  const needsPinnedTarget =
+    initialWorkSlug !== undefined &&
+    initialWorkSlug.length > 0 &&
+    activeTrackSlug !== undefined &&
+    !view.workGroups.some(
+      (group) => group.work.kind === "work" && group.work.workSlug === initialWorkSlug,
+    );
+  const pinnedGroup = needsPinnedTarget
+    ? (
+        await loadPaginatedReviewWorkGroups({
+          eventSlug: options.eventSlug,
+          trackSlug: activeTrackSlug,
+          offset: 0,
+          targetWorkSlug: initialWorkSlug,
+          targetOnly: true,
+          viewerIsActive: view.viewerState !== null,
+          ...(options.actor ? { actorId: options.actor.id } : {}),
+          ...(revealAccepted ? { revealFolded: true } : {}),
+        })
+      ).targetGroup
+    : null;
+
   return {
     view,
     totalWorksInTrack,
     hasMoreGroups: totalWorksInTrack > view.workGroups.length,
+    pinnedGroup,
+    revealAccepted,
     viewerRole: options.actor?.role ?? null,
     viewerOwnAuthors,
     viewerReviewedWorkSlugs,

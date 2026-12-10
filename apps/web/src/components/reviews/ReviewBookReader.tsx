@@ -49,6 +49,8 @@ export interface ReviewBookReaderProps {
   readonly enablePassTicket: boolean;
   readonly isBeforeReviewDeadline: boolean;
   readonly workGroups: readonly ReviewWorkGroupDto[];
+  /** Deep-linked target outside the loaded batch; selectable but never counted. */
+  readonly pinnedGroup?: ReviewWorkGroupDto | null;
   readonly matrixRows: readonly ReviewMatrixRowDto[];
   readonly teaRoomReviews: readonly ReviewEntryViewDto[];
   readonly totalWorksInTrack: number;
@@ -93,6 +95,7 @@ export function ReviewBookReader({
   enablePassTicket,
   isBeforeReviewDeadline,
   workGroups,
+  pinnedGroup,
   matrixRows,
   teaRoomReviews,
   totalWorksInTrack,
@@ -162,10 +165,15 @@ export function ReviewBookReader({
 
   const reviewBodyRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const selectableWorks = useMemo(
-    () => workGroups.filter((g) => g.work.kind === "work"),
-    [workGroups],
-  );
+  const selectableWorks = useMemo(() => {
+    const loaded = workGroups.filter((g) => "workSlug" in g.work);
+    const loadedSlugs = new Set(loaded.map((g) => ("workSlug" in g.work ? g.work.workSlug : "")));
+    const extraGroup = pinnedGroup ?? null;
+    const extraSlug =
+      extraGroup !== null && "workSlug" in extraGroup.work ? extraGroup.work.workSlug : null;
+    if (extraGroup === null || extraSlug === null || loadedSlugs.has(extraSlug)) return loaded;
+    return [...loaded, extraGroup];
+  }, [pinnedGroup, workGroups]);
 
   const activeGroup = useMemo(() => {
     if (selectableWorks.length === 0) return null;

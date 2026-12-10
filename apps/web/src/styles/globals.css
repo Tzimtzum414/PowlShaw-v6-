@@ -1350,3 +1350,14 @@ html[data-bindery-dock-open="true"] .ps-selection-float-bar {
     animation-duration: 0s;
   }
 }
+
+/* While the non-modal bottom sheet is open, even the last focusable footer
+   control can scroll above it. No scroll lock, backdrop or permanent spacer. */
+@media (width < 1024px) {
+  body:has(dialog[data-silk-reader][open])::after {
+    content: "";
+    display: block;
+    block-size: calc(50dvh + 1rem);
+    pointer-events: none;
+  }
+}

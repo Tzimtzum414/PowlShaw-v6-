@@ -3,6 +3,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import type { CycleWheelItem } from "./CycleWheel";
+import { formatSiteCopy, P4_UI_COPY } from "@/config/site-copy";
 
 export interface EditionStripProps {
   items: readonly CycleWheelItem[];
@@ -66,7 +67,7 @@ export function EditionStrip({
       aria-label={ariaLabel}
       data-component="edition-strip"
       data-mode={mode}
-      className={`ps-hide-scrollbar overflow-x-auto border-b border-[var(--border-hair)] bg-[var(--bg-page)] lg:hidden ${className}`.trim()}
+      className={`ps-hide-scrollbar w-full min-w-0 max-w-full overflow-x-auto border-b border-[var(--border-hair)] bg-[var(--bg-page)] lg:hidden ${className}`.trim()}
     >
       <ol className="m-0 flex list-none items-center gap-1 px-1 py-1.5">
         {items.map((item) => {
@@ -110,6 +111,11 @@ export function EditionStrip({
                     {item.sup}
                   </sup>
                 ) : null}
+                {mode === "season" && item.editionNumber !== undefined && (
+                  <span className="ml-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap text-[var(--ink-secondary)]">
+                    {formatSiteCopy(P4_UI_COPY.events.editionBadge, { n: item.editionNumber })}
+                  </span>
+                )}
               </Link>
             </li>
           );

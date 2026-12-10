@@ -9,12 +9,15 @@ import {
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { formatSiteCopy, P4_UI_COPY } from "@/config/site-copy";
 
 export interface CycleWheelItem {
   readonly id: string;
   readonly label: string;
   /** Optional superscript year for `/events` season wheel (e.g. `26` -> `冬²⁶`). */
   readonly sup?: string;
+  readonly editionNumber?: number;
+  readonly title?: string;
   readonly href: string;
   readonly ariaLabel: string;
 }
@@ -113,8 +116,8 @@ function slotTypographyClass(offset: number, mode: "edition" | "season"): string
  * Layer 2 Desktop `>= 1024px` Sticky Vertical 7-Slot Circular CycleWheel (`02 §6`, `05 §3.1`, `D71`, `D74`, `D75`).
  * - Strictly vertical `flex-direction: column`, `position: sticky; top: calc(var(--shell-total-h) + 2rem)`, zero header above wheel.
  * - Unmounts completely on `< 1024px` (`isDesktop === false`) so zero hidden DOM holds `view-transition-name`.
- * - Renders a `1px dashed var(--border-control)` seam divider wherever the circular window wraps between oldest and newest entries.
- * - Uses `var(--accent-vermilion)` (`#B2342C` / night `#CC6258`) for the right-side `2.5px` focus bar (never `#9E3E37`).
+ * - Renders a `1px dashed var(--border-hair)` seam divider wherever the circular window wraps between oldest and newest entries.
+ * - The focus mark has its own geometry, independent of glyph metrics.
  * - Supports native `<nav><ol><Link>`, `aria-current="page"`, and `ArrowUp` / `ArrowDown` keyboard cycling.
  */
 export function CycleWheel({
@@ -165,17 +168,12 @@ export function CycleWheel({
     return null;
   }
 
-  const slots =
-    items.length >= WINDOW_OFFSETS.length
-      ? WINDOW_OFFSETS.map((offset) => {
-          const itemIndex = wrapIndex(activeIndex + offset, items.length);
-          return { offset, itemIndex, item: items[itemIndex]! };
-        })
-      : items.map((item, itemIndex) => ({
-          offset: itemIndex - activeIndex,
-          itemIndex,
-          item,
-        }));
+  const count = Math.min(items.length, WINDOW_OFFSETS.length);
+  const first = Math.max(0, 2 - Math.floor((count - 1) / 2));
+  const slots = WINDOW_OFFSETS.slice(first, first + count).map((offset) => {
+    const itemIndex = wrapIndex(activeIndex + offset, items.length);
+    return { offset, itemIndex, item: items[itemIndex]! };
+  });
 
   const canAttachViewTransition =
     isDesktop === true && !reducedMotion && Boolean(focusViewTransitionName);
@@ -190,19 +188,22 @@ export function CycleWheel({
       aria-label={ariaLabel}
       data-component="cycle-wheel"
       data-mode={mode}
-      className={`sticky top-[calc(var(--shell-total-h)+2rem)] hidden flex-col items-end pr-4 select-none lg:flex ${className}`.trim()}
+      className={`sticky top-[calc(var(--shell-total-h)+2rem)] hidden w-full min-w-0 max-w-[184px] flex-col select-none lg:flex ${className}`.trim()}
     >
       <ol
         ref={listRef}
         onKeyDown={handleKeyDown}
-        className="m-0 flex list-none flex-col items-end gap-2 p-0"
+        className="m-0 flex w-full list-none flex-col gap-2 p-0"
       >
         {slots.map((slot, slotIdx) => {
           const prevSlot = slotIdx > 0 ? (slots[slotIdx - 1] ?? null) : null;
           const showSeam =
             prevSlot !== null && isWrapSeam(prevSlot.itemIndex, slot.itemIndex, items.length);
-          const isFocus = slot.offset === 0;
-          const typoClass = slotTypographyClass(slot.offset, mode);
+          const isFocus = slot.item.id === activeId;
+          const typoClass = slotTypographyClass(
+            slot.offset === 0 && !isFocus ? 1 : slot.offset,
+            mode,
+          );
 
           const labelInner = (
             <span
@@ -239,17 +240,16 @@ export function CycleWheel({
             );
 
           return (
-            <li key={slot.offset} className="flex w-full flex-col items-end">
+            <li
+              key={slot.offset}
+              className={`relative flex w-full items-center ${slot.offset === 0 ? "h-[136px]" : Math.abs(slot.offset) === 1 ? "h-[56px]" : "h-[48px]"}`}
+            >
               {showSeam ? (
                 <div
                   aria-hidden="true"
                   data-wheel-seam="true"
-                  className="my-1.5 flex w-24 items-center justify-end gap-1.5 border-t border-dashed border-[var(--border-control)] pt-1"
-                >
-                  <span className="font-[family-name:var(--font-mono)] text-[10px] tracking-[0.08em] text-[var(--ink-muted)]">
-                    CYCLE
-                  </span>
-                </div>
+                  className="pointer-events-none absolute -top-1 right-[12px] left-[18.5px] h-0 border-t border-dashed border-[var(--border-hair)]"
+                />
               ) : null}
 
               <Link
@@ -264,13 +264,24 @@ export function CycleWheel({
                       },
                     }
                   : {})}
-                className={`group relative inline-flex items-center justify-end py-0.5 pr-3.5 no-underline transition-opacity duration-[140ms] hover:opacity-100 ${
-                  isFocus
-                    ? "border-r-[2.5px] border-r-[var(--accent-vermilion)]"
-                    : "border-r-[2.5px] border-r-transparent hover:border-r-[var(--border-control)]"
-                }`}
+                className="group relative flex h-full w-full items-center pr-[12px] pl-[18.5px] no-underline [@media(pointer:coarse)]:min-h-[44px]"
               >
+                {isFocus && (
+                  <span
+                    aria-hidden="true"
+                    data-wheel-focus-mark=""
+                    className="absolute top-1/2 right-0 h-[96px] w-[2.5px] -translate-y-1/2 bg-[var(--accent-vermilion)]"
+                  />
+                )}
                 {renderedLabel}
+                {mode === "season" && slot.item.editionNumber !== undefined && (
+                  <span
+                    data-wheel-edition=""
+                    className="absolute top-[3px] right-[12px] inline-flex h-[18px] items-baseline border-b border-[var(--border-control)] px-0.5 font-[family-name:var(--font-ui)] text-[12px] leading-[16px] font-medium whitespace-nowrap text-[var(--ink-secondary)]"
+                  >
+                    {formatSiteCopy(P4_UI_COPY.events.editionBadge, { n: slot.item.editionNumber })}
+                  </span>
+                )}
               </Link>
             </li>
           );

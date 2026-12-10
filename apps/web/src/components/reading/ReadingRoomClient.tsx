@@ -78,7 +78,6 @@ export function ReadingRoomClient({
   const [advancingChapter, setAdvancingChapter] = useState<boolean>(false);
   const [savingQuickPrivate, setSavingQuickPrivate] = useState<boolean>(false);
   const [markingDone, setMarkingDone] = useState<boolean>(false);
-  const [markedDone, setMarkedDone] = useState<boolean>(false);
   const [bannerNotice, setBannerNotice] = useState<{
     readonly variant: "success" | "error" | "info";
     readonly text: string;
@@ -342,34 +341,41 @@ export function ReadingRoomClient({
     }
   };
 
-  const handleMarkBookDone = async () => {
-    if (markingDone || markedDone) return;
+  const finalIndex = currentChapter.chapterIndex;
+  const markedDone = viewerEnrollment.completedChapterIndices.includes(finalIndex);
+  const handleFinishChapter = async () => {
+    if (!viewerEnrollment.isEnrolled || !currentChapter.isFinalChapter || markingDone || markedDone)
+      return;
     setMarkingDone(true);
+    setBannerNotice(null);
     try {
-      const res = await fetch(`/api/works/${encodeURIComponent(book.slug)}/mark`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          targetType: "reading_book",
-          targetSlug: book.slug,
-          authorSlug: ownAuthors[0]?.slug ?? null,
-          liked: false,
-          readStatus: "done",
-          tags: [],
-          shortMemo: "",
-          isPublic: true,
-        }),
-      });
-      if (res.ok) {
-        setMarkedDone(true);
-        setBannerNotice({ variant: "success", text: p5.finishBookMarkedNotice });
-      } else if (res.status === 429) {
-        const errPayload = await res.json().catch(() => null);
-        const seconds = parseRetryAfterSeconds(res, errPayload);
-        setBannerNotice({ variant: "error", text: formatRetryAfterMessage(seconds) });
+      // Finishing a chapter is a progress update, never a publication or a blanket mark on unread chapters.
+      const completed = [
+        ...new Set([...viewerEnrollment.completedChapterIndices, finalIndex]),
+      ].sort((a, b) => a - b);
+      const result = await postReadingProgress(
+        buildProgressPayload({ completedChapterIndices: completed }),
+      );
+      if (!result.ok) {
+        setBannerNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
+        return;
       }
-    } catch {
-      setBannerNotice({ variant: "error", text: SITE_COPY.errors.serviceUnavailableDescription });
+      setWorkbench((previous) => ({
+        ...previous,
+        viewerEnrollment: {
+          ...previous.viewerEnrollment,
+          completedChapterIndices: [
+            ...new Set([
+              ...previous.viewerEnrollment.completedChapterIndices,
+              ...(result.data?.completedChapterIndices ?? completed),
+            ]),
+          ].sort((a, b) => a - b),
+        },
+        tocChapters: previous.tocChapters.map((ch) =>
+          ch.chapterIndex === finalIndex ? { ...ch, isCompleted: true } : ch,
+        ),
+      }));
+      setBannerNotice({ variant: "success", text: p5.finishBookMarkedNotice });
     } finally {
       setMarkingDone(false);
     }
@@ -596,17 +602,21 @@ export function ReadingRoomClient({
       {/* Final Chapter Completion Prompt */}
       {currentChapter.isFinalChapter ? (
         <section className="mt-8 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-whisper)] p-5">
-          <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.8] text-[var(--ink-primary)]">
-            {readingCopy.finishBookMarkPrompt}
-          </p>
+          {viewerEnrollment.isEnrolled && (
+            <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.8] text-[var(--ink-primary)]">
+              {readingCopy.finishBookMarkPrompt}
+            </p>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <PaperButton
-              variant="primary"
-              disabled={markingDone || markedDone}
-              onClick={() => void handleMarkBookDone()}
-            >
-              {markedDone ? p5.matrixStateDone : p5.finishBookMarkAction}
-            </PaperButton>
+            {viewerEnrollment.isEnrolled && (
+              <PaperButton
+                variant="secondary"
+                disabled={markingDone || markedDone}
+                onClick={() => void handleFinishChapter()}
+              >
+                {markedDone ? p5.finishChapterRecorded : p5.finishBookMarkAction}
+              </PaperButton>
+            )}
             <ArictiaButton
               href={`/reading/${encodeURIComponent(book.slug)}/essays/new`}
               tone="zone"
