@@ -187,7 +187,24 @@ export async function upsertWorkMark(
   const updatedAt = now.toISOString();
 
   await client.execute({
-    sql: `
+    // Preserving callers (e.g. the reading-wall progress ping) must not clobber
+    // curation the member typed in the studio: a conflict refreshes only
+    // `read_status` / `is_public` / `updated_at` and keeps the stored
+    // `author_id`, `liked`, `tags_json` and `short_memo`. A first-time insert
+    // still writes every column, so the create path stays identical.
+    sql:
+      input.preserveMarkMetadata === true
+        ? `
+      INSERT INTO work_marks (
+        id, user_id, author_id, target_type, target_id,
+        liked, read_status, tags_json, short_memo, is_public, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET
+        read_status = excluded.read_status,
+        is_public = excluded.is_public,
+        updated_at = excluded.updated_at
+    `
+        : `
       INSERT INTO work_marks (
         id, user_id, author_id, target_type, target_id,
         liked, read_status, tags_json, short_memo, is_public, updated_at
