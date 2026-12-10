@@ -209,6 +209,13 @@ export const upsertWorkMarkInputSchema = z.object({
   tags: z.array(z.string().min(1).max(WORK_MARK_MAX_TAG_LENGTH)).max(WORK_MARK_MAX_TAGS),
   shortMemo: z.string().max(WORK_MARK_MAX_MEMO_LENGTH),
   isPublic: z.boolean(),
+  /**
+   * Keep the stored tags, memo, liked flag and pen-name attribution when this
+   * upsert only flips `read_status`/`is_public` (e.g. publishing a private
+   * progress mark to the reading wall). Off by default so existing callers keep
+   * the full overwrite semantics.
+   */
+  preserveMarkMetadata: z.boolean().optional(),
 });
 export type UpsertWorkMarkInput = z.input<typeof upsertWorkMarkInputSchema>;
 
