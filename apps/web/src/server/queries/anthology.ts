@@ -169,7 +169,8 @@ export async function loadAnthologyBundle(
     const creditResult = await client.execute({
       sql: `SELECT wa.work_id AS work_id, wa.sort_order AS sort_order,
                    wa.stage_alias_code AS stage_alias_code, wa.is_revealed AS is_revealed,
-                   CASE WHEN wa.is_revealed = 1 THEN a.display_name ELSE '' END AS display_name
+                   CASE WHEN wa.is_revealed = 1 AND a.claimed_by_user_id IS NOT NULL
+                     THEN a.display_name ELSE '' END AS display_name
               FROM work_authors wa
               JOIN authors a ON a.id = wa.author_id
              WHERE wa.work_id IN (${creditPlaceholders})

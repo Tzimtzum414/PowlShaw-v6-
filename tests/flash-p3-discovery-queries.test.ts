@@ -190,15 +190,18 @@ describe("loadPrologueData", () => {
 describe("loadHomePageData", () => {
   async function seedHomeFixtures(nowMs = Date.parse(P2_NOW)): Promise<void> {
     const editorId = await seedUser(client, { id: "user-editor", username: "secret-editor-name" });
+    const writerId = await seedUser(client, { id: "user-writer", username: "home-writer" });
     const authorA = await seedAuthor(client, {
       id: "author-a",
       slug: "su-wan",
       displayName: "苏晚",
+      claimedByUserId: writerId,
     });
     const authorB = await seedAuthor(client, {
       id: "author-b",
       slug: "shen-zhou",
       displayName: "沈舟",
+      claimedByUserId: writerId,
     });
     for (let index = 0; index < 14; index += 1) {
       const workId = await seedWork(client, {
@@ -430,10 +433,15 @@ describe("loadWanderFragments", () => {
   ].join("");
 
   async function seedWanderFixtures(): Promise<void> {
+    const writerId = await seedUser(client, {
+      id: "user-wander-writer",
+      username: "wander-writer",
+    });
     const revealed = await seedAuthor(client, {
       id: "author-revealed",
       slug: "su-wan",
       displayName: "苏晚",
+      claimedByUserId: writerId,
     });
     const hidden = await seedAuthor(client, {
       id: "author-hidden",
@@ -637,16 +645,19 @@ describe("searchDirectoryWorks", () => {
       id: "author-a",
       slug: "author-a",
       displayName: "甲",
+      claimedByUserId: "user-reader",
     });
     const authorB = await seedAuthor(client, {
       id: "author-b",
       slug: "author-b",
       displayName: "乙",
+      claimedByUserId: "user-reader",
     });
     const authorC = await seedAuthor(client, {
       id: "author-c",
       slug: "author-c",
       displayName: "丙",
+      claimedByUserId: "user-reader",
     });
     await seedEventExtra(client, {
       id: "event-ed3",

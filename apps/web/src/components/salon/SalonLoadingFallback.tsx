@@ -30,9 +30,9 @@ export function SalonLoadingFallback({ variant }: Readonly<SalonLoadingFallbackP
     return (
       <div
         aria-busy="true"
-        className="mx-auto min-h-[62vh] w-full max-w-[760px] border border-[var(--border-hair)] border-t-2 border-t-[var(--zone-accent)] bg-[var(--bg-sheet)] px-6 py-10 sm:px-10"
+        className="min-h-[62vh] w-full border border-[var(--border-hair)] border-t-2 border-t-[var(--zone-accent)] bg-[var(--bg-sheet)] px-6 py-10 sm:px-10"
       >
-        <div className="mx-auto max-w-[680px]">
+        <div className="mx-auto max-w-[720px]">
           <div className="mb-5 h-7 w-2/3 bg-[var(--bg-whisper)]" />
           <div className="py-14 text-center">
             <DelayedLoadingText delayMs={400} />

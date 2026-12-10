@@ -1436,10 +1436,10 @@ describe("F · cacheTag / CACHE_TAGS / SalonCacheChannel 契约命名", () => {
 // ---------------------------------------------------------------------------
 
 describe("G · /lab 静态总厅 DTO 与 constraints 常量一致", () => {
-  it("buildLabHallView：7 项、键集、状态映射与 LAB_CATALOG_IDS/STATUS_BY_ID 一致", () => {
+  it("buildLabHallView：6 项、键集、状态映射与 LAB_CATALOG_IDS/STATUS_BY_ID 一致", () => {
     const hall = buildLabHallView();
     expect(sortedKeys(hall)).toEqual(["eyebrow", "items", "lead", "title"]);
-    expect(hall.items).toHaveLength(7);
+    expect(hall.items).toHaveLength(6);
     expect(hall.items).toHaveLength(LAB_CATALOG_IDS.length);
     expect(hall.items.map((item) => item.id)).toEqual([...LAB_CATALOG_IDS]);
     for (const item of hall.items) {
@@ -1456,7 +1456,7 @@ describe("G · /lab 静态总厅 DTO 与 constraints 常量一致", () => {
   it("barrel 暴露 buildLabHallView + getLabHallViewCached（D73 唯一入口）", () => {
     expect(typeof salonApi.buildLabHallView).toBe("function");
     expect(typeof salonApi.getLabHallViewCached).toBe("function");
-    expect(LAB_CATALOG_STATUS_BY_ID["bp_duel"]).toBe("coming_soon");
+    expect(LAB_CATALOG_IDS).not.toContain("bp_duel");
     expect(LAB_CATALOG_STATUS_BY_ID["pawlkmon_go"]).toBe("planning");
   });
 });

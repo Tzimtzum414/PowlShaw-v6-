@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { loadReviewsOverviewData } from "@/app/(editorial)/reviews/_data";
-import { EmptyState, RouteHeadingFocus, SectionRule } from "@/components/primitives";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
+import { ArictiaButton, EmptyState, RouteHeadingFocus } from "@/components/primitives";
 import { formatSiteCopy, P4_UI_COPY } from "@/config/site-copy";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 import type { ReviewsIndexItem } from "@/server/reviews/queries";
@@ -25,10 +26,10 @@ function titleNamesEdition(title: string, displayCode: string): boolean {
 }
 
 export async function generateMetadata(): Promise<Metadata> {
-  const copy = await getResolvedSiteCopyCached();
+  const copy = (await getResolvedSiteCopyCached()).pages.reviews;
   return {
-    title: copy.pages.reviews.overviewTitle,
-    description: copy.pages.reviews.overviewLead,
+    title: copy.overviewTitle,
+    description: copy.overviewLead,
     robots: { index: false, follow: false },
   };
 }
@@ -40,7 +41,7 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
         <li key={item.eventSlug}>
           <Link
             href={item.href}
-            className="ps-work-row group relative flex min-h-[54px] flex-col justify-between gap-2 px-3 py-3 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:flex-row sm:items-baseline sm:gap-4"
+            className="ps-work-row group relative flex min-h-[56px] flex-col justify-between gap-2 px-4 py-3 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:flex-row sm:items-baseline sm:gap-4"
           >
             <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
               {item.displayCode && !titleNamesEdition(item.eventTitle, item.displayCode) ? (
@@ -58,8 +59,10 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
                 {formatSiteCopy(P4_UI_COPY.reviews.overviewMetaTemplate, {
                   works: item.workCount,
                   reviews: item.reviewCount,
-                  longCount: item.longReviewCount,
                 })}
+              </span>
+              <span aria-hidden="true" className="text-[var(--border-control)]">
+                →
               </span>
             </div>
           </Link>
@@ -69,9 +72,24 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
   );
 }
 
+function ArchiveGroup({
+  title,
+  items,
+}: Readonly<{ title: string; items: readonly ReviewsIndexItem[] }>) {
+  if (items.length === 0) return null;
+  return (
+    <section className="border border-[var(--border-hair)] bg-[var(--bg-sheet)]">
+      <div className="border-b border-[var(--border-hair)] bg-[var(--bg-panel)] px-4 py-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]">
+        {title}
+      </div>
+      <ReviewsCatalogList items={items} />
+    </section>
+  );
+}
+
 /**
- * Independent First-Class Reviews Overview (`/reviews`, `06 §3.1`, `06 §6`, `D74`).
- * Strictly `noindex, nofollow`; groups events into `正赛评议` and `活动评议` on elevated pure-white sheets.
+ * Independent reviews overview (`/reviews`, `06 §3.1`, `06 §6`, `D74`).
+ * Strictly `noindex, nofollow`; anchors for the header hover menu (`当期评议` / `往届评议`).
  */
 export default async function ReviewsOverviewPage() {
   const [siteCopy, overview] = await Promise.all([
@@ -84,13 +102,16 @@ export default async function ReviewsOverviewPage() {
   // Reverse chronological so latest editions appear first (`06 §3.1`)
   const mainEventsDesc = [...overview.mainEvents].reverse();
   const specialEventsDesc = [...overview.specialEvents].reverse();
+  const featured = mainEventsDesc[0] ?? specialEventsDesc[0] ?? null;
+  const pastMain = mainEventsDesc.slice(mainEventsDesc.length > 0 ? 1 : 0);
+  const pastSpecial = mainEventsDesc.length > 0 ? specialEventsDesc : specialEventsDesc.slice(1);
+  const hasPast = pastMain.length > 0 || pastSpecial.length > 0;
 
   return (
-    <div
-      data-zone="core"
-      className="mx-auto w-full max-w-[960px] border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-7 sm:px-9 sm:py-10"
-    >
+    <div data-zone="core" className="flex w-full flex-col gap-6">
       <RouteHeadingFocus targetId="reviews-overview-heading" />
+
+      <BreadcrumbBar items={[{ label: "首页", href: "/home" }, { label: "评议" }]} />
 
       <header className="border-b border-[var(--border-hair)] pb-6">
         <p className="m-0 mb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
@@ -109,22 +130,88 @@ export default async function ReviewsOverviewPage() {
       </header>
 
       {isEmpty ? (
-        <div className="mt-8">
-          <EmptyState message={siteCopy.empty.reviewsOverview} />
-        </div>
+        <EmptyState message={siteCopy.empty.reviewsOverview} />
       ) : (
-        <div className="mt-8 flex flex-col gap-10">
-          {mainEventsDesc.length > 0 ? (
-            <section aria-label={copy.groupMainEvents}>
-              <SectionRule eyebrow={copy.groupMainEvents} spacingTop="none" className="mb-3" />
-              <ReviewsCatalogList items={mainEventsDesc} />
+        <div className="flex flex-col gap-10">
+          {featured ? (
+            <section
+              id="current-reviews"
+              aria-label={P4_UI_COPY.reviews.currentReviewsLabel}
+              className="scroll-mt-[calc(var(--shell-total-h)+1.5rem)]"
+            >
+              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
+                <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+                  {P4_UI_COPY.reviews.currentReviewsLabel}
+                </h2>
+                {hasPast ? (
+                  <Link
+                    href="#past-reviews"
+                    className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+                  >
+                    {P4_UI_COPY.reviews.pastReviewsLabel} ↓
+                  </Link>
+                ) : null}
+              </div>
+
+              <article className="flex flex-col gap-4 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-6 shadow-[var(--shadow-sheet-subtle)] transition-colors duration-[140ms] hover:border-[var(--border-subtle-strong)] sm:px-7">
+                <div className="flex flex-col gap-2">
+                  <p
+                    lang="en"
+                    className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--accent-vermilion-ink)]"
+                  >
+                    PAWLSHAWL
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <h3 className="m-0 min-w-0 font-[family-name:var(--font-display-serif)] text-[clamp(1.25rem,2.4vw,1.6rem)] leading-[1.35] font-normal text-[var(--ink-primary)]">
+                      <Link
+                        href={featured.href}
+                        className="text-inherit no-underline transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)]"
+                      >
+                        {featured.eventTitle}
+                      </Link>
+                    </h3>
+                    <ArictiaButton
+                      href={featured.href}
+                      tone="zone"
+                      leadingGlyph="✥"
+                      className="shrink-0"
+                    >
+                      进入评议 →
+                    </ArictiaButton>
+                  </div>
+                </div>
+                <p className="m-0 flex flex-wrap items-baseline gap-3 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+                  {formatSiteCopy(P4_UI_COPY.reviews.overviewMetaTemplate, {
+                    works: featured.workCount,
+                    reviews: featured.reviewCount,
+                  })}
+                </p>
+              </article>
             </section>
           ) : null}
 
-          {specialEventsDesc.length > 0 ? (
-            <section aria-label={copy.groupSpecialEvents}>
-              <SectionRule eyebrow={copy.groupSpecialEvents} spacingTop="none" className="mb-3" />
-              <ReviewsCatalogList items={specialEventsDesc} />
+          {hasPast ? (
+            <section
+              id="past-reviews"
+              aria-label={P4_UI_COPY.reviews.pastReviewsLabel}
+              className="flex scroll-mt-[calc(var(--shell-total-h)+1.5rem)] flex-col gap-4"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
+                <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+                  {P4_UI_COPY.reviews.pastReviewsLabel}
+                </h2>
+                {featured ? (
+                  <Link
+                    href="#current-reviews"
+                    className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+                  >
+                    {P4_UI_COPY.reviews.currentReviewsLabel} ↑
+                  </Link>
+                ) : null}
+              </div>
+
+              <ArchiveGroup title={copy.groupMainEvents} items={pastMain} />
+              <ArchiveGroup title={copy.groupSpecialEvents} items={pastSpecial} />
             </section>
           ) : null}
         </div>

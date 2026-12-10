@@ -19,7 +19,7 @@ import {
 } from "@/app/(editorial)/salon/actions";
 import type { ViewerAuthorOption } from "@/app/(editorial)/reading/_data";
 import { Icon, StatusNotice } from "@/components/primitives";
-import { formatSiteCopy, P5_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
+import { formatSiteCopy, P6_UI_COPY } from "@/config/site-copy";
 import { useRetryCooldown } from "@/lib/ui/use-retry-cooldown";
 
 const MAX_MENTION_HITS = 6;
@@ -131,9 +131,7 @@ export function SalonComposer({
   onCancel,
 }: Readonly<SalonComposerProps>) {
   const router = useRouter();
-  const salonCopy = SITE_COPY.pages.salon;
   const p6 = P6_UI_COPY.salon;
-  const p5 = P5_UI_COPY.reading;
 
   const inlineListboxId = useId();
   const toolbarListboxId = useId();
@@ -593,7 +591,7 @@ export function SalonComposer({
       {channel === "threads" ? (
         <div className="mb-3.5">
           <label className="mb-1.5 block font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-            {p6.threadTitleLabel}
+            标题
           </label>
           <input
             type="text"
@@ -605,7 +603,7 @@ export function SalonComposer({
             }}
             maxLength={120}
             required
-            placeholder={p6.threadTitlePlaceholder}
+            placeholder="拟一则标题……"
             className="w-full border border-[var(--border-control)] bg-[var(--bg-page)] px-3 py-2 font-[family-name:var(--font-display-serif)] text-[1.02rem] text-[var(--ink-primary)] focus:border-[var(--zone-accent)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
         </div>
@@ -614,7 +612,7 @@ export function SalonComposer({
       <div className="relative">
         {channel === "threads" ? (
           <label className="mb-1.5 block font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
-            {p6.threadBodyLabel}
+            正文
           </label>
         ) : null}
 
@@ -624,6 +622,8 @@ export function SalonComposer({
             <button
               type="button"
               disabled={isFormDisabled}
+              aria-label="关联作品"
+              title="关联作品"
               aria-expanded={toolbarMentionOpen}
               onClick={handleToggleToolbarMention}
               className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[120ms] disabled:cursor-not-allowed disabled:opacity-60 [@media(pointer:coarse)]:min-h-[44px] ${
@@ -632,18 +632,18 @@ export function SalonComposer({
                   : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--zone-accent)] hover:text-[var(--zone-accent-ink)]"
               }`}
             >
-              <Icon name="book-open" size={13} />
-              <span>{p6.mentionWorkAction}</span>
+              <span aria-hidden="true">@</span>
             </button>
 
             <button
               type="button"
               disabled={isFormDisabled}
+              aria-label="剧透黑幕"
+              title="剧透黑幕"
               onClick={handleInsertHeimu}
               className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-transparent px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors duration-[120ms] hover:border-[var(--zone-accent)] hover:text-[var(--zone-accent-ink)] disabled:cursor-not-allowed disabled:opacity-60 [@media(pointer:coarse)]:min-h-[44px]"
             >
-              <Icon name="eye-off" size={13} />
-              <span>{p6.insertHeimuAction}</span>
+              <Icon name="eye-off" size={14} />
             </button>
           </div>
 
@@ -676,7 +676,7 @@ export function SalonComposer({
                 }}
                 onKeyDown={handleToolbarSearchKeyDown}
                 placeholder={p6.mentionSearchPlaceholder}
-                aria-label={p6.mentionWorkAction}
+                aria-label="关联作品"
                 aria-autocomplete="list"
                 aria-controls={toolbarListboxId}
                 className="min-h-[34px] min-w-0 flex-1 border-0 border-b border-[var(--border-control)] bg-transparent px-1 font-[family-name:var(--font-body-serif)] text-[0.9rem] text-[var(--ink-primary)] focus:border-[var(--zone-accent)] focus:outline-none [@media(pointer:coarse)]:min-h-[44px]"
@@ -703,7 +703,7 @@ export function SalonComposer({
               <div
                 id={toolbarListboxId}
                 role="listbox"
-                aria-label={p6.mentionWorkAction}
+                aria-label="关联作品"
                 className="mt-2 divide-y divide-[var(--border-hair)] border-t border-[var(--border-hair)]"
               >
                 {toolbarResults.map((work, idx) => {
@@ -780,9 +780,7 @@ export function SalonComposer({
           maxLength={channel === "notes" ? 4000 : 20000}
           required
           aria-controls={inlineOpen ? inlineListboxId : undefined}
-          placeholder={
-            channel === "notes" ? salonCopy.newNotePlaceholder : p6.threadBodyPlaceholder
-          }
+          placeholder="写下……"
           className={`w-full resize-y border border-[var(--border-control)] bg-[var(--bg-page)] px-3 py-2.5 text-[0.95rem] leading-[1.82] text-[var(--ink-primary)] focus:border-[var(--zone-accent)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
             channel === "notes"
               ? "font-[family-name:var(--font-marginalia)]"
@@ -799,7 +797,7 @@ export function SalonComposer({
                   ? p6.mentionSearching
                   : inlineSearched && inlineResults.length === 0
                     ? p6.mentionEmpty
-                    : p6.mentionWorkAction}
+                    : "关联作品"}
               </span>
               <button
                 type="button"
@@ -816,7 +814,7 @@ export function SalonComposer({
               <div
                 id={inlineListboxId}
                 role="listbox"
-                aria-label={p6.mentionWorkAction}
+                aria-label="关联作品"
                 className="divide-y divide-[var(--border-hair)]"
               >
                 {inlineResults.map((work, idx) => {
@@ -901,9 +899,7 @@ export function SalonComposer({
               <option value="">{p6.authorIdentityAccount}</option>
               {ownAuthors.map((author) => (
                 <option key={author.slug} value={author.slug}>
-                  {author.linkVisibility === "strictly_isolated"
-                    ? `${author.displayName}（${p5.enrollIsolatedBadge}）`
-                    : author.displayName}
+                  {author.displayName}
                 </option>
               ))}
             </select>
@@ -928,18 +924,10 @@ export function SalonComposer({
             {submitting
               ? p6.submittingAction
               : cooldownSeconds > 0
-                ? `${
-                    editPostId
-                      ? p6.saveEditAction
-                      : channel === "notes"
-                        ? salonCopy.publishNoteAction
-                        : p6.submitThreadAction
-                  } (${cooldownSeconds}s)`
+                ? `${editPostId ? p6.saveEditAction : "发布"} (${cooldownSeconds}s)`
                 : editPostId
                   ? p6.saveEditAction
-                  : channel === "notes"
-                    ? salonCopy.publishNoteAction
-                    : p6.submitThreadAction}
+                  : "发布"}
           </button>
         </div>
       </div>

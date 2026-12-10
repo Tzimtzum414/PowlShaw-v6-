@@ -185,13 +185,12 @@
       }
     },
     {
-      "name": "sealed work engaged judge-admin forbidden",
+      "name": "sealed work engaged judge-admin allowed",
       "path": "/works/w-sealed",
       "actor": "judgeAdmin",
       "expect": {
-        "kind": "rewrite",
-        "status": 403,
-        "target": "/_forbidden"
+        "kind": "pass",
+        "private": true
       }
     },
     {
@@ -340,13 +339,21 @@
       }
     },
     {
-      "name": "reading unknown slug passthrough",
+      "name": "reading unknown slug is a real 404",
       "path": "/reading/missing/1",
       "actor": "member",
       "expect": {
-        "kind": "pass",
-        "reason": "reading_book_not_found_passthrough",
-        "private": true
+        "kind": "deny",
+        "status": 404
+      }
+    },
+    {
+      "name": "reading unknown overview is a real 404",
+      "path": "/reading/missing",
+      "actor": "anon",
+      "expect": {
+        "kind": "deny",
+        "status": 404
       }
     }
   ]

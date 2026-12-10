@@ -351,7 +351,11 @@ describe("P3 | search privacy", () => {
 
 describe("P3 | public discovery surfaces", () => {
   it("keeps mixed credits, sealed and members-only prose out of the wander pool", async () => {
-    const publicAuthor = await seedAuthor(handle.client, { displayName: "公开笔名" });
+    const writerId = await seedUser(handle.client, { username: "wander-public-account" });
+    const publicAuthor = await seedAuthor(handle.client, {
+      displayName: "公开笔名",
+      claimedByUserId: writerId,
+    });
     const hiddenAuthor = await seedAuthor(handle.client, { displayName: "隐藏笔名" });
     const cases = [
       ["fully-signed", "公开长句春日来信从北方缓缓飘来。", "published"],

@@ -1,7 +1,7 @@
 /**
  * P6 — `/lab` 纯静态实验室总厅（08 §3.4 / §4 R2 / `D73` / §MT-P6-04）。
  *
- * `buildLabHallView` 必须是零数据库调用的纯函数：7 项固定编目只读
+ * `buildLabHallView` 必须是零数据库调用的纯函数：6 项固定编目只读
  * `SITE_COPY.lab` 与 contracts 的 `LAB_CATALOG_IDS` / `LAB_CATALOG_STATUS_BY_ID`；
  * `getLabHallViewCached` 用 `'use cache'` + `cacheTag('lab')` 包裹同一视图。
  * proxy 纯函数边界：`/lab/*` 一律 404，`/lore` 与 `/lore/*` 永久 308 到 `/lab`。
@@ -52,10 +52,6 @@ const ITEM_COPY: Record<LabCatalogId, { readonly title: string; readonly lead: s
     title: SITE_COPY.pages.lab.itemMapTitle,
     lead: SITE_COPY.pages.lab.itemMapLead,
   },
-  bp_duel: {
-    title: SITE_COPY.pages.lab.itemBpTitle,
-    lead: SITE_COPY.pages.lab.itemBpLead,
-  },
   pawlkmon_go: {
     title: SITE_COPY.pages.lab.itemPawlkmonTitle,
     lead: SITE_COPY.pages.lab.itemPawlkmonLead,
@@ -77,14 +73,14 @@ beforeEach(() => {
   mocks.cacheTag.mockClear();
 });
 
-describe("buildLabHallView — 7 项静态编目", () => {
-  it("按 contracts 顺序陈列 7 项，id 精确匹配", () => {
+describe("buildLabHallView — 6 项静态编目", () => {
+  it("按 contracts 顺序陈列 6 项，id 精确匹配", () => {
     const view = buildLabHallView();
-    expect(LAB_CATALOG_IDS).toHaveLength(7);
+    expect(LAB_CATALOG_IDS).toHaveLength(6);
     expect(view.items.map((item) => item.id)).toEqual([...LAB_CATALOG_IDS]);
   });
 
-  it("状态取 LAB_CATALOG_STATUS_BY_ID：6 项待上线 + pawlkmon go 策划中", () => {
+  it("状态取 LAB_CATALOG_STATUS_BY_ID：5 项待上线 + pawlkmon go 策划中", () => {
     const view = buildLabHallView();
     const statuses = Object.fromEntries(view.items.map((item) => [item.id, item.status]));
     expect(statuses).toEqual({
@@ -93,17 +89,16 @@ describe("buildLabHallView — 7 项静态编目", () => {
       exchange_writing: "coming_soon",
       relay_writing: "coming_soon",
       literary_map: "coming_soon",
-      bp_duel: "coming_soon",
       pawlkmon_go: "planning",
     });
-    expect(view.items.filter((item) => item.status === "coming_soon")).toHaveLength(6);
+    expect(view.items.filter((item) => item.status === "coming_soon")).toHaveLength(5);
     expect(view.items.filter((item) => item.status === "planning")).toHaveLength(1);
     for (const item of view.items) {
       expect(item.status).toBe(LAB_CATALOG_STATUS_BY_ID[item.id]);
     }
     const planning = view.items.find((item) => item.id === "pawlkmon_go");
     expect(planning?.statusLabel).toBe("策划中");
-    expect(view.items.find((item) => item.id === "bp_duel")?.statusLabel).toBe("待上线");
+    expect(LAB_CATALOG_IDS as readonly string[]).not.toContain("bp_duel");
   });
 
   it("标题与导语逐项取自 SITE_COPY.lab 既有键", () => {

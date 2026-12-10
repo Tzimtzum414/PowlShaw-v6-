@@ -9,7 +9,12 @@
  */
 import { randomUUID } from "node:crypto";
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
-import { submitPenNameClaimInputSchema, type AuthorRow, type CacheTag } from "@powlshaw/contracts";
+import {
+  cacheTag,
+  submitPenNameClaimInputSchema,
+  type AuthorRow,
+  type CacheTag,
+} from "@powlshaw/contracts";
 import { withWriteTransaction } from "./identity";
 import { mergePendingTagsInTransaction, type PendingTagsSnapshot } from "../cache/pending-tags.ts";
 import { enforceNamedAction } from "./rate-limit";
@@ -19,6 +24,7 @@ type Executor = Pick<LibsqlClient, "execute">;
 
 const CLAIM_EXCERPT_MAX = 100;
 const CLAIMABLE_AUTHORS_LIMIT = 20;
+const CLAIMABLE_WORKS_LIMIT = 30;
 const CLAIM_TARGET_URL = "/desk/claims";
 
 export type ClaimErrorCode =
@@ -50,6 +56,7 @@ export interface SubmitPenNameClaimInput {
 export interface SubmitPenNameClaimSuccess {
   claimId: string;
   authorSlug: string;
+  preferredPenName: string | null;
 }
 
 export interface ClaimDecisionSuccess {
@@ -75,6 +82,71 @@ export interface OwnPenNameClaim {
 export interface ClaimableAuthor {
   slug: string;
   displayName: string;
+}
+
+export interface ClaimableWork {
+  workId: string;
+  workSlug: string;
+  workTitle: string;
+  eventTitle: string | null;
+  sourceAuthorSlug: string;
+  createdAt: string;
+}
+
+export interface OwnPenName {
+  slug: string;
+  displayName: string;
+}
+
+export interface ClaimProofMeta {
+  penName: string | null;
+  note: string;
+}
+
+export type ClaimMode = "legacy" | "work_first";
+
+const CLAIM_META_PREFIX = /^\[PS_CLAIM_V1:(legacy|work_first):([^\]\n]*)\]\n?/u;
+const STRUCTURED_NOTE_PREFIX = /^\[(?:PS_CLAIM_V1|PEN_NAME):/u;
+
+function escapeClaimNote(note: string): string {
+  return STRUCTURED_NOTE_PREFIX.test(note) ? `\\${note}` : note;
+}
+
+function restoreClaimNote(note: string): string {
+  return note.startsWith("\\") && STRUCTURED_NOTE_PREFIX.test(note.slice(1)) ? note.slice(1) : note;
+}
+
+/** Clean structured proof metadata stored inside `proof_note` (no schema change). */
+export function parseClaimProofMeta(proofNote: string): ClaimProofMeta {
+  const match = CLAIM_META_PREFIX.exec(proofNote);
+  if (!match) return { penName: null, note: restoreClaimNote(proofNote) };
+  let decoded = "";
+  try {
+    decoded = decodeURIComponent(match[2] ?? "");
+  } catch {
+    decoded = "";
+  }
+  return {
+    penName: decoded.trim() || null,
+    note: restoreClaimNote(proofNote.slice(match[0].length)),
+  };
+}
+
+export function parseClaimMode(proofNote: string): ClaimMode | null {
+  const match = CLAIM_META_PREFIX.exec(proofNote);
+  if (!match) return null;
+  return match[1] === "legacy" ? "legacy" : "work_first";
+}
+
+export function formatClaimProofNote(
+  penName: string | null,
+  note: string,
+  mode: ClaimMode = "work_first",
+): string {
+  const trimmedName = penName?.trim() ?? "";
+  const trimmedNote = escapeClaimNote(note.trim());
+  const prefix = `[PS_CLAIM_V1:${mode}:${encodeURIComponent(trimmedName)}]\n`;
+  return `${prefix}${trimmedNote.slice(0, Math.max(0, 2000 - prefix.length))}`;
 }
 
 function readString(row: RowRecord, key: string): string {
@@ -187,6 +259,194 @@ async function resolveTargetWorkIds(
   return { ok: true, ids: [...new Set(ids)] };
 }
 
+interface UnclaimedTargetResolution {
+  readonly ids: string[];
+  readonly sourceAuthorId: string;
+  readonly sourceAuthorSlug: string;
+  readonly sourceAuthorIds: string[];
+}
+
+async function resolveUnclaimedWorkTargets(
+  executor: Executor,
+  slugs: readonly string[],
+): Promise<{ ok: true; value: UnclaimedTargetResolution } | ClaimFailure> {
+  const uniqueSlugs = [...new Set(slugs)];
+  if (uniqueSlugs.length === 0) return failure("invalid_target", 400);
+  const result = await executor.execute({
+    sql: `SELECT w.id AS work_id, w.slug AS work_slug,
+                 a.id AS author_id, a.slug AS author_slug
+            FROM works w
+            JOIN work_authors wa ON wa.work_id = w.id
+            JOIN authors a ON a.id = wa.author_id
+           WHERE w.slug IN (${placeholders(uniqueSlugs.length)})
+             AND w.visibility IN ('published', 'members_only')
+             AND wa.is_revealed = 1
+             AND a.claimed_by_user_id IS NULL
+             AND a.is_claimable = 1
+           ORDER BY w.slug ASC, wa.sort_order ASC, wa.id ASC`,
+    args: uniqueSlugs,
+  });
+  const bySlug = new Map<string, { workId: string; authors: { id: string; slug: string }[] }>();
+  for (const row of result.rows) {
+    const record: RowRecord = row;
+    const slug = readString(record, "work_slug");
+    const entry = bySlug.get(slug) ?? { workId: readString(record, "work_id"), authors: [] };
+    const authorId = readString(record, "author_id");
+    if (!entry.authors.some((author) => author.id === authorId)) {
+      entry.authors.push({ id: authorId, slug: readString(record, "author_slug") });
+    }
+    bySlug.set(slug, entry);
+  }
+  if (uniqueSlugs.some((slug) => (bySlug.get(slug)?.authors.length ?? 0) === 0)) {
+    return failure("invalid_target", 400);
+  }
+  const ordered = uniqueSlugs.map((slug) => bySlug.get(slug)!);
+  const first = ordered[0]!;
+  return {
+    ok: true,
+    value: {
+      ids: ordered.map((entry) => entry.workId),
+      sourceAuthorId: first.authors[0]!.id,
+      sourceAuthorSlug: first.authors[0]!.slug,
+      sourceAuthorIds: [
+        ...new Set(ordered.flatMap((entry) => entry.authors.map((author) => author.id))),
+      ],
+    },
+  };
+}
+
+function slugBaseFromPenName(name: string): string {
+  const ascii = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 40);
+  return ascii.length >= 2 ? ascii : `pen-${randomUUID().slice(0, 8)}`;
+}
+
+async function ensureUniqueAuthorSlug(executor: Executor, base: string): Promise<string> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const candidate = attempt === 0 ? base : `${base}-${attempt + 1}`;
+    const existing = await executor.execute({
+      sql: "SELECT 1 FROM authors WHERE slug = ? LIMIT 1",
+      args: [candidate],
+    });
+    if (existing.rows.length === 0) return candidate;
+  }
+  return `pen-${randomUUID()}`;
+}
+
+async function createClaimantPen(
+  executor: Executor,
+  input: { userId: string; displayName: string; now: Date },
+): Promise<{ id: string; slug: string; displayName: string }> {
+  const id = randomUUID();
+  const slug = await ensureUniqueAuthorSlug(executor, slugBaseFromPenName(input.displayName));
+  await executor.execute({
+    sql: `INSERT INTO authors
+            (id, slug, display_name, bio_markdown, claimed_by_user_id, is_claimable,
+             link_visibility, allow_robots_index, askbox_enabled, askbox_allow_anonymous,
+             inbox_rss_token_hash, created_at)
+          VALUES (?, ?, ?, '', ?, 0, 'public_grouped', 0, 1, 1, NULL, ?)`,
+    args: [id, slug, input.displayName, input.userId, input.now.toISOString()],
+  });
+  return { id, slug, displayName: input.displayName };
+}
+
+interface WorkCreditCandidate {
+  readonly creditId: string;
+  readonly authorId: string;
+  readonly isRevealed: boolean;
+  readonly claimedUserId: string | null;
+  readonly isClaimable: boolean;
+}
+
+interface WorkTargetRows {
+  readonly slug: string;
+  readonly visibility: string;
+  readonly credits: readonly WorkCreditCandidate[];
+}
+
+interface RevalidatedWorkTargets {
+  readonly creditsByWork: ReadonlyMap<string, WorkTargetRows>;
+  readonly chosenByWork: ReadonlyMap<string, WorkCreditCandidate>;
+  readonly workSlugs: readonly string[];
+}
+
+/**
+ * Re-check every selected work inside the approval transaction. The chosen row
+ * is exactly one still-eligible unclaimed credit per work, so approval never
+ * deletes or rewrites another coauthor's credit.
+ */
+async function revalidateWorkTargets(
+  executor: Executor,
+  input: { claimAuthorId: string; claimUserId: string; targetWorkIds: readonly string[] },
+): Promise<{ ok: true; value: RevalidatedWorkTargets } | ClaimFailure> {
+  const result = await executor.execute({
+    sql: `SELECT w.id AS work_id, w.slug AS work_slug, w.visibility AS work_visibility,
+                 wa.id AS credit_id, wa.author_id AS author_id, wa.is_revealed AS is_revealed,
+                 a.claimed_by_user_id AS claimed_user_id, a.is_claimable AS is_claimable
+            FROM works w
+            LEFT JOIN work_authors wa ON wa.work_id = w.id
+            LEFT JOIN authors a ON a.id = wa.author_id
+           WHERE w.id IN (${placeholders(input.targetWorkIds.length)})
+           ORDER BY w.id ASC, wa.sort_order ASC, wa.id ASC`,
+    args: [...input.targetWorkIds],
+  });
+
+  const creditsByWork = new Map<string, WorkTargetRows>();
+  for (const row of result.rows) {
+    const record: RowRecord = row;
+    const workId = readString(record, "work_id");
+    const creditId = readString(record, "credit_id");
+    const existing = creditsByWork.get(workId);
+    const credits = existing === undefined ? [] : [...existing.credits];
+    if (creditId.length > 0) {
+      credits.push({
+        creditId,
+        authorId: readString(record, "author_id"),
+        isRevealed: readNumber(record, "is_revealed") === 1,
+        claimedUserId: readNullableString(record, "claimed_user_id"),
+        isClaimable: readNumber(record, "is_claimable") === 1,
+      });
+    }
+    creditsByWork.set(workId, {
+      slug: existing?.slug || readString(record, "work_slug"),
+      visibility: existing?.visibility || readString(record, "work_visibility"),
+      credits,
+    });
+  }
+
+  const chosenByWork = new Map<string, WorkCreditCandidate>();
+  const workSlugs: string[] = [];
+  for (const workId of input.targetWorkIds) {
+    const work = creditsByWork.get(workId);
+    if (work === undefined) return failure("invalid_target", 400);
+    if (work.visibility !== "published" && work.visibility !== "members_only") {
+      return failure("invalid_target", 400);
+    }
+    const eligible = work.credits.filter(
+      (credit) => credit.isRevealed && credit.claimedUserId === null && credit.isClaimable,
+    );
+    if (eligible.length === 0) {
+      const claimedByAnother = work.credits.some(
+        (credit) => credit.claimedUserId !== null && credit.claimedUserId !== input.claimUserId,
+      );
+      return claimedByAnother
+        ? failure("author_already_claimed", 409)
+        : failure("invalid_target", 400);
+    }
+    chosenByWork.set(
+      workId,
+      eligible.find((credit) => credit.authorId === input.claimAuthorId) ?? eligible[0]!,
+    );
+    if (work.slug.length > 0) workSlugs.push(work.slug);
+  }
+
+  return { ok: true, value: { creditsByWork, chosenByWork, workSlugs } };
+}
+
 /**
  * Submit a historical pen-name claim. Duplicate *pending* claims are rejected;
  * a rejected claim may be resubmitted because the partial index only covers
@@ -205,25 +465,42 @@ export async function submitPenNameClaim(
   }
 
   const data = parsed.data;
-  const authorResult = await client.execute({
-    sql: "SELECT id, slug, display_name, is_claimable, claimed_by_user_id FROM authors WHERE slug = ? LIMIT 1",
-    args: [data.authorSlug],
-  });
-  const authorRow = authorResult.rows[0];
-  if (!authorRow) return failure("not_found", 404);
+  const claimMode: ClaimMode = data.authorSlug !== undefined ? "legacy" : "work_first";
+  let authorId: string;
+  let authorSlug: string;
+  let targetWorkIds: string[];
 
-  const authorRecord: RowRecord = authorRow;
-  const authorId = readString(authorRecord, "id");
-  const authorSlug = readString(authorRecord, "slug");
-  if (readNumber(authorRecord, "is_claimable") !== 1) {
-    return failure("author_not_claimable", 409);
-  }
-  if (readNullableString(authorRecord, "claimed_by_user_id") !== null) {
-    return failure("author_already_claimed", 409);
+  if (data.authorSlug !== undefined) {
+    const authorResult = await client.execute({
+      sql: "SELECT id, slug, display_name, is_claimable, claimed_by_user_id FROM authors WHERE slug = ? LIMIT 1",
+      args: [data.authorSlug],
+    });
+    const authorRow = authorResult.rows[0];
+    if (!authorRow) return failure("not_found", 404);
+
+    const authorRecord: RowRecord = authorRow;
+    authorId = readString(authorRecord, "id");
+    authorSlug = readString(authorRecord, "slug");
+    if (readNumber(authorRecord, "is_claimable") !== 1) {
+      return failure("author_not_claimable", 409);
+    }
+    if (readNullableString(authorRecord, "claimed_by_user_id") !== null) {
+      return failure("author_already_claimed", 409);
+    }
+
+    const resolved = await resolveTargetWorkIds(client, authorId, data.targetWorkSlugs);
+    if (!resolved.ok) return resolved;
+    targetWorkIds = resolved.ids;
+  } else {
+    const resolved = await resolveUnclaimedWorkTargets(client, data.targetWorkSlugs);
+    if (!resolved.ok) return resolved;
+    authorId = resolved.value.sourceAuthorId;
+    authorSlug = resolved.value.sourceAuthorSlug;
+    targetWorkIds = resolved.value.ids;
   }
 
-  const resolved = await resolveTargetWorkIds(client, authorId, data.targetWorkSlugs);
-  if (!resolved.ok) return resolved;
+  const preferredPenName = data.preferredPenName?.trim() || data.targetAuthorSlug?.trim() || null;
+  const proofNote = formatClaimProofNote(preferredPenName, data.proofNote, claimMode);
 
   try {
     return await withWriteTransaction(client, async (tx) => {
@@ -245,13 +522,13 @@ export async function submitPenNameClaim(
           claimId,
           input.userId,
           authorId,
-          JSON.stringify(resolved.ids),
+          JSON.stringify(targetWorkIds),
           data.requestedLinkVisibility,
-          data.proofNote,
+          proofNote,
           input.now.toISOString(),
         ],
       });
-      return { ok: true, claimId, authorSlug };
+      return { ok: true, claimId, authorSlug, preferredPenName };
     });
   } catch (error) {
     if (isClaimUniqueViolation(error)) return failure("claim_exists", 409);
@@ -269,13 +546,17 @@ async function loadPendingClaim(
   authorSlug: string;
   authorDisplayName: string;
   requestedLinkVisibility: AuthorRow["link_visibility"];
+  targetWorkIds: string[];
+  proofNote: string;
   status: "pending" | "approved" | "rejected";
 } | null> {
   const result = await executor.execute({
     sql: `SELECT c.id AS claim_id,
                  c.user_id AS user_id,
                  c.author_id AS author_id,
+                 c.target_work_ids_json AS target_work_ids_json,
                  c.requested_link_visibility AS requested_link_visibility,
+                 c.proof_note AS proof_note,
                  c.status AS status,
                  a.slug AS author_slug,
                  a.display_name AS author_display_name
@@ -296,6 +577,8 @@ async function loadPendingClaim(
     authorSlug: readString(record, "author_slug"),
     authorDisplayName: readString(record, "author_display_name"),
     requestedLinkVisibility: toLinkVisibility(readString(record, "requested_link_visibility")),
+    targetWorkIds: parseTargetWorkIds(readString(record, "target_work_ids_json")),
+    proofNote: readString(record, "proof_note"),
     status: status === "approved" ? "approved" : status === "rejected" ? "rejected" : "pending",
   };
 }
@@ -310,13 +593,184 @@ export async function approvePenNameClaim(
     if (claim === null) return failure("not_found", 404);
     if (claim.status !== "pending") return failure("claim_not_pending", 409);
 
-    const claimed = await tx.execute({
-      sql: `UPDATE authors
-               SET claimed_by_user_id = ?, link_visibility = ?
-             WHERE id = ? AND claimed_by_user_id IS NULL`,
-      args: [claim.userId, claim.requestedLinkVisibility, claim.authorId],
-    });
-    if (claimed.rowsAffected !== 1) return failure("author_already_claimed", 409);
+    const proofMeta = parseClaimProofMeta(claim.proofNote);
+    const claimMode =
+      parseClaimMode(claim.proofNote) ??
+      (claim.targetWorkIds.length === 0 ? "legacy" : "work_first");
+    let targetAuthorId = claim.authorId;
+    let targetAuthorSlug = claim.authorSlug;
+    let targetAuthorDisplayName = claim.authorDisplayName;
+    const workSlugs: string[] = [];
+    const eventSlugs = new Set<string>();
+    const touchedSourceAuthorIds = new Set<string>();
+
+    if (claimMode === "legacy") {
+      // Explicit `authorSlug` claims keep their original meaning: the whole
+      // historical pen name changes owner, so every work under it follows.
+      const claimed = await tx.execute({
+        sql: `UPDATE authors
+                 SET claimed_by_user_id = ?, link_visibility = ?
+               WHERE id = ? AND claimed_by_user_id IS NULL`,
+        args: [claim.userId, claim.requestedLinkVisibility, claim.authorId],
+      });
+      if (claimed.rowsAffected !== 1) return failure("author_already_claimed", 409);
+
+      if (claim.targetWorkIds.length > 0) {
+        const workRows = await tx.execute({
+          sql: `SELECT id, slug FROM works WHERE id IN (${placeholders(claim.targetWorkIds.length)})`,
+          args: claim.targetWorkIds,
+        });
+        for (const row of workRows.rows) {
+          const slug = readString(row as RowRecord, "slug");
+          if (slug.length > 0) workSlugs.push(slug);
+        }
+        for (const workId of claim.targetWorkIds) {
+          await tx.execute({
+            sql: "UPDATE works SET needs_search_reindex = 1 WHERE id = ?",
+            args: [workId],
+          });
+        }
+      }
+    } else {
+      if (claim.targetWorkIds.length === 0) return failure("invalid_target", 400);
+
+      // Resolve the pen name before touching credits. The target is either an
+      // existing owned pen, an explicitly requested new pen, or a fresh pen
+      // named after the claimant. The historical source pen is never absorbed.
+      const preferredPenName = proofMeta.penName;
+      let existing: RowRecord | undefined;
+      if (preferredPenName !== null) {
+        const found = await tx.execute({
+          sql: `SELECT id, slug, display_name FROM authors
+                 WHERE claimed_by_user_id = ? AND (display_name = ? OR slug = ?)
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 1`,
+          args: [claim.userId, preferredPenName, preferredPenName],
+        });
+        existing = found.rows[0] as RowRecord | undefined;
+      } else {
+        const primary = await tx.execute({
+          sql: `SELECT id, slug, display_name FROM authors
+                 WHERE claimed_by_user_id = ?
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 1`,
+          args: [claim.userId],
+        });
+        existing = primary.rows[0] as RowRecord | undefined;
+      }
+
+      const revalidated = await revalidateWorkTargets(tx, {
+        claimAuthorId: claim.authorId,
+        claimUserId: claim.userId,
+        targetWorkIds: claim.targetWorkIds,
+      });
+      if (!revalidated.ok) return revalidated;
+      const { creditsByWork, chosenByWork, workSlugs: targetSlugs } = revalidated.value;
+      workSlugs.push(...targetSlugs);
+
+      let createdFreshPen = false;
+      if (existing !== undefined) {
+        targetAuthorId = readString(existing, "id");
+        targetAuthorSlug = readString(existing, "slug");
+        targetAuthorDisplayName = readString(existing, "display_name");
+      } else if (preferredPenName !== null) {
+        const pen = await createClaimantPen(tx, {
+          userId: claim.userId,
+          displayName: preferredPenName,
+          now: input.now,
+        });
+        targetAuthorId = pen.id;
+        targetAuthorSlug = pen.slug;
+        targetAuthorDisplayName = pen.displayName;
+      } else {
+        const userResult = await tx.execute({
+          sql: "SELECT username FROM users WHERE id = ? LIMIT 1",
+          args: [claim.userId],
+        });
+        const userRow = userResult.rows[0] as RowRecord | undefined;
+        const username = (userRow === undefined ? "" : readString(userRow, "username")).trim();
+        const pen = await createClaimantPen(tx, {
+          userId: claim.userId,
+          displayName: username || "claimant",
+          now: input.now,
+        });
+        targetAuthorId = pen.id;
+        targetAuthorSlug = pen.slug;
+        targetAuthorDisplayName = pen.displayName;
+        createdFreshPen = true;
+      }
+
+      for (const workId of claim.targetWorkIds) {
+        const work = creditsByWork.get(workId);
+        const chosen = chosenByWork.get(workId);
+        if (work === undefined || chosen === undefined) {
+          return failure("invalid_target", 400);
+        }
+        touchedSourceAuthorIds.add(chosen.authorId);
+        if (chosen.authorId !== targetAuthorId) {
+          const targetAlreadyCredited = work.credits.some(
+            (credit) => credit.authorId === targetAuthorId,
+          );
+          if (targetAlreadyCredited) {
+            // Merging into a pen that already holds a credit on this work must
+            // remove only the selected duplicate, never another coauthor.
+            await tx.execute({
+              sql: "DELETE FROM work_authors WHERE id = ?",
+              args: [chosen.creditId],
+            });
+          } else {
+            await tx.execute({
+              sql: "UPDATE work_authors SET author_id = ? WHERE id = ?",
+              args: [targetAuthorId, chosen.creditId],
+            });
+          }
+        }
+        await tx.execute({
+          sql: "UPDATE works SET needs_search_reindex = 1 WHERE id = ?",
+          args: [workId],
+        });
+      }
+
+      // Empty source pen names are closed to further claiming. A first-time
+      // work-first claimant must not inherit the historical pen itself.
+      for (const authorId of touchedSourceAuthorIds) {
+        if (authorId === targetAuthorId) continue;
+        const remaining = await tx.execute({
+          sql: "SELECT COUNT(*) AS n FROM work_authors WHERE author_id = ?",
+          args: [authorId],
+        });
+        if (Number(remaining.rows[0]?.["n"] ?? 0) === 0) {
+          if (createdFreshPen) {
+            await tx.execute({
+              sql: `UPDATE authors SET is_claimable = 0
+                     WHERE id = ? AND claimed_by_user_id IS NULL`,
+              args: [authorId],
+            });
+          } else {
+            await tx.execute({
+              sql: `UPDATE authors
+                       SET claimed_by_user_id = ?, link_visibility = 'public_grouped', is_claimable = 0
+                     WHERE id = ? AND claimed_by_user_id IS NULL`,
+              args: [claim.userId, authorId],
+            });
+          }
+        }
+      }
+    }
+
+    if (claim.targetWorkIds.length > 0) {
+      const eventRows = await tx.execute({
+        sql: `SELECT DISTINCT e.slug AS slug
+                FROM event_submissions es
+                JOIN events e ON e.id = es.event_id
+               WHERE es.work_id IN (${placeholders(claim.targetWorkIds.length)})`,
+        args: claim.targetWorkIds,
+      });
+      for (const row of eventRows.rows) {
+        const slug = readString(row as RowRecord, "slug");
+        if (slug.length > 0) eventSlugs.add(slug);
+      }
+    }
 
     await tx.execute({
       sql: `UPDATE pen_name_claims
@@ -326,8 +780,8 @@ export async function approvePenNameClaim(
     });
     await insertClaimNotification(tx, {
       recipientUserId: claim.userId,
-      authorId: claim.authorId,
-      authorDisplayName: claim.authorDisplayName,
+      authorId: targetAuthorId,
+      authorDisplayName: targetAuthorDisplayName,
       claimId: claim.claimId,
       approved: true,
       now: input.now,
@@ -360,25 +814,34 @@ export async function approvePenNameClaim(
       if (!affectedUserIds.includes(otherUserId)) affectedUserIds.push(otherUserId);
     }
 
-    // 03 §4 R2/R3: only the claiming account's own public_grouped profiles are
-    // aggregated partners. The reviewer's unrelated pen names must not leak into
-    // this tag set (otherwise an unrelated profile gets flushed on every claim).
     const related = await tx.execute({
       sql: `SELECT slug FROM authors
-             WHERE claimed_by_user_id = ?
-               AND link_visibility = 'public_grouped'`,
+             WHERE claimed_by_user_id = ?`,
       args: [claim.userId],
     });
-    const cacheTags = new Set<CacheTag>([`author:${claim.authorSlug}`]);
+    const cacheTags = new Set<CacheTag>([
+      cacheTag.author(targetAuthorSlug),
+      cacheTag.author(claim.authorSlug),
+      cacheTag.home(),
+      cacheTag.searchFacets(),
+      cacheTag.feed(),
+      cacheTag.eventsIndex(),
+      cacheTag.reviewsIndex(),
+    ]);
     for (const row of related.rows) {
       const slug = readString(row as RowRecord, "slug");
-      if (slug.length > 0) cacheTags.add(`author:${slug}`);
+      if (slug.length > 0) cacheTags.add(cacheTag.author(slug));
+    }
+    for (const slug of workSlugs) cacheTags.add(cacheTag.work(slug));
+    for (const slug of eventSlugs) {
+      cacheTags.add(cacheTag.event(slug));
+      cacheTags.add(cacheTag.reviews(slug));
     }
 
     const merge = await mergePendingTagsInTransaction(tx, [...cacheTags], input.now);
     return {
       ok: true,
-      authorSlug: claim.authorSlug,
+      authorSlug: targetAuthorSlug,
       affectedUserIds,
       cacheTags: [...cacheTags],
       cacheSnapshot: merge.snapshot,
@@ -479,6 +942,78 @@ export async function listClaimableAuthors(
            ORDER BY display_name ASC, id ASC
            LIMIT ?`,
     args: [pattern, pattern, CLAIMABLE_AUTHORS_LIMIT],
+  });
+  return result.rows.map((row) => {
+    const record: RowRecord = row;
+    return {
+      slug: readString(record, "slug"),
+      displayName: readString(record, "display_name"),
+    };
+  });
+}
+
+/**
+ * Work-first claim discovery: search public works whose credited author is
+ * still unclaimed. Users never need to know a raw slug, so an empty query
+ * returns the most recent claimable works.
+ */
+export async function listClaimableWorks(
+  client: LibsqlClient,
+  query: string,
+): Promise<ClaimableWork[]> {
+  const term = query.trim();
+  const pattern = `%${escapeLike(term)}%`;
+  const result = await client.execute({
+    sql: `SELECT w.id AS work_id, w.slug AS work_slug, w.title AS work_title,
+                 w.created_at AS created_at,
+                 MIN(a.slug) AS source_author_slug,
+                 (SELECT e.title FROM event_submissions es
+                    JOIN events e ON e.id = es.event_id
+                   WHERE es.work_id = w.id
+                   ORDER BY e.created_at DESC, e.id DESC
+                   LIMIT 1) AS event_title
+            FROM works w
+            JOIN work_authors wa ON wa.work_id = w.id
+            JOIN authors a ON a.id = wa.author_id
+           WHERE a.claimed_by_user_id IS NULL
+             AND a.is_claimable = 1
+             AND wa.is_revealed = 1
+             AND w.visibility IN ('published', 'members_only')
+             AND (
+               w.title LIKE ? ESCAPE '\\'
+               OR a.display_name LIKE ? ESCAPE '\\'
+               OR a.slug LIKE ? ESCAPE '\\'
+               OR EXISTS (
+                 SELECT 1 FROM event_submissions es
+                   JOIN events e ON e.id = es.event_id
+                  WHERE es.work_id = w.id AND e.title LIKE ? ESCAPE '\\'
+               )
+             )
+           GROUP BY w.id
+           ORDER BY w.created_at DESC, w.id DESC
+           LIMIT ?`,
+    args: [pattern, pattern, pattern, pattern, CLAIMABLE_WORKS_LIMIT],
+  });
+  return result.rows.map((row) => {
+    const record: RowRecord = row;
+    return {
+      workId: readString(record, "work_id"),
+      workSlug: readString(record, "work_slug"),
+      workTitle: readString(record, "work_title"),
+      eventTitle: readNullableString(record, "event_title"),
+      sourceAuthorSlug: readString(record, "source_author_slug"),
+      createdAt: readString(record, "created_at"),
+    };
+  });
+}
+
+/** The account's existing pen names, for the work-first claim picker. */
+export async function listOwnPenNames(client: LibsqlClient, userId: string): Promise<OwnPenName[]> {
+  const result = await client.execute({
+    sql: `SELECT slug, display_name FROM authors
+           WHERE claimed_by_user_id = ?
+           ORDER BY created_at ASC, id ASC`,
+    args: [userId],
   });
   return result.rows.map((row) => {
     const record: RowRecord = row;

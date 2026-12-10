@@ -137,11 +137,12 @@ describe("Phase 0c · V6.0 site-copy.ts, CopyOverrideKey & Prologue 12-epigraph 
     expect(DEFAULT_CHARTER_MD).toContain("实验室");
   });
 
-  it("locks V6 4 paper themes, 5 zones, 4 skin groups covering 8+2 layouts, 7 lab items, and 6 search groups", () => {
+  it("locks V6 4 paper themes, 5 zones, 4 skin groups covering 8+2 layouts, 6 lab items, and 6 search groups", () => {
     expect(PAPER_THEMES).toEqual(["washi", "porcelain", "dawn", "gallery"]);
     expect(ZONE_IDS).toEqual(["core", "prologue", "salon", "wander", "works"]);
     expect(TRACK_VARIANTS).toEqual(["literary", "fantasy", "scifi", "out_of_comp", "special"]);
-    expect(LAB_CATALOG_IDS).toHaveLength(7);
+    expect(LAB_CATALOG_IDS).toHaveLength(6);
+    expect(LAB_CATALOG_IDS).not.toContain("bp_duel");
     expect(SEARCH_PUBLIC_GROUPS).toEqual([
       "works",
       "authors",
@@ -188,11 +189,11 @@ describe("Phase 0c · V6.0 site-copy.ts, CopyOverrideKey & Prologue 12-epigraph 
     expect(normalizeFleuronStyle("feather")).toBe("feather");
 
     expect(SITE_COPY.desk.editor.fleuronLabel).toBe("章节尾花");
-    expect(SITE_COPY.desk.editor.fleuronCjkRings).toBe("东亚古典三连零（〇〇〇）");
-    expect(SITE_COPY.desk.editor.fleuronFeather).toBe("破晓白鸟孤羽");
-    expect(SITE_COPY.desk.editor.fleuronTwig).toBe("东亚折枝新芽");
-    expect(SITE_COPY.desk.editor.fleuronEclipsePhases).toBe("日蚀三阶微相");
-    expect(SITE_COPY.desk.editor.fleuronArchPortal).toBe("微雕石拱门印");
+    expect(SITE_COPY.desk.editor.fleuronCjkRings).toBe("三连零 〇〇〇");
+    expect(SITE_COPY.desk.editor.fleuronFeather).toBe("孤羽");
+    expect(SITE_COPY.desk.editor.fleuronTwig).toBe("折枝");
+    expect(SITE_COPY.desk.editor.fleuronEclipsePhases).toBe("日蚀");
+    expect(SITE_COPY.desk.editor.fleuronArchPortal).toBe("拱门");
   });
 });
 

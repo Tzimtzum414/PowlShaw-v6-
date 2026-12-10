@@ -32,15 +32,11 @@ export function toPublicRelatedAuthorsDto(
   author: AuthorRow,
   candidates: readonly AuthorRow[],
 ): PublicAuthorLinkDto[] {
-  if (author.link_visibility !== "public_grouped" || author.claimed_by_user_id === null) {
-    return [];
-  }
+  if (author.claimed_by_user_id === null) return [];
   return candidates
     .filter(
       (candidate) =>
-        candidate.id !== author.id &&
-        candidate.link_visibility === "public_grouped" &&
-        candidate.claimed_by_user_id === author.claimed_by_user_id,
+        candidate.id !== author.id && candidate.claimed_by_user_id === author.claimed_by_user_id,
     )
     .map(toPublicAuthorLinkDto);
 }

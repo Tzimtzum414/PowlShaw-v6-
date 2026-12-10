@@ -7,6 +7,7 @@ import {
   AskboxManageDrawer,
   type AskboxManageAuthorOption,
 } from "@/components/askbox/AskboxManageDrawer";
+import { DeskAdminShell } from "@/components/desk/DeskAdminShell";
 import {
   ArictiaButton,
   EmptyState,
@@ -32,10 +33,20 @@ export interface PrivateDrawerWorkDraft {
   readonly updatedAt: string;
 }
 
+export interface PrivateDrawerSourceMeta {
+  readonly title: string;
+  readonly href: string | null;
+}
+
 export interface PrivateDrawerClientProps {
   readonly workDrafts: readonly PrivateDrawerWorkDraft[];
   readonly drawer: PrivateDrawerView;
   readonly authors: readonly AskboxManageAuthorOption[];
+  readonly bubbleSources: Readonly<Record<string, PrivateDrawerSourceMeta>>;
+  readonly actor: {
+    readonly role: "member" | "curator" | "admin";
+    readonly username: string;
+  };
 }
 
 type DrawerTabKey = "drafts" | "highlights" | "askbox";
@@ -56,6 +67,8 @@ export function PrivateDrawerClient({
   workDrafts,
   drawer,
   authors,
+  bubbleSources,
+  actor,
 }: Readonly<PrivateDrawerClientProps>) {
   const router = useRouter();
   const drawerCopy = SITE_COPY.desk.drawer;
@@ -83,46 +96,27 @@ export function PrivateDrawerClient({
       }
       const inNote = item.noteText.toLowerCase().includes(normalizedQuery);
       const inBookSlug = (item.bookSlug ?? "").toLowerCase().includes(normalizedQuery);
-      return inNote || inBookSlug;
+      const inSourceTitle = (bubbleSources[item.bubbleRef]?.title ?? "")
+        .toLowerCase()
+        .includes(normalizedQuery);
+      return inNote || inBookSlug || inSourceTitle;
     });
-  }, [drawer.myBubbles, highlightQuery, sourceFilter]);
+  }, [bubbleSources, drawer.myBubbles, highlightQuery, sourceFilter]);
 
   return (
-    <div className="mx-auto w-full max-w-[920px]">
-      <RouteHeadingFocus targetId="desk-drawer-heading" />
+    <DeskAdminShell
+      activeSection="drawer"
+      role={actor.role}
+      username={actor.username}
+      title="私密抽屉"
+    >
+      <RouteHeadingFocus targetId="desk-shell-heading" />
 
-      <article className="border border-[var(--border-hair)] border-t-2 border-t-[var(--ink-primary)] bg-[var(--bg-sheet)] p-6 sm:p-8">
-        <header>
-          <Link
-            href="/desk"
-            className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.22em] transition-colors duration-[120ms] hover:text-[var(--ink-primary)] hover:underline"
-          >
-            {p5Copy.backToDeskLink}
-          </Link>
-
-          <p className="m-0 mt-2 flex items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-            <Icon name="lock" size={12} />
-            <span>{p5Copy.eyebrow}</span>
-          </p>
-
-          <h1
-            id="desk-drawer-heading"
-            tabIndex={-1}
-            className="m-0 mt-1.5 flex items-center gap-2.5 font-[family-name:var(--font-display-serif)] text-[clamp(1.55rem,2.5vw,2rem)] leading-[1.3] font-normal tracking-[0.03em] text-[var(--ink-primary)] outline-none"
-          >
-            <Icon name="lock" size={12} />
-            <span>{drawerCopy.title}</span>
-          </h1>
-
-          <p className="m-0 mt-2.5 max-w-[42rem] font-[family-name:var(--font-body-serif)] text-[0.98rem] leading-[1.82] text-[var(--ink-secondary)]">
-            {p5Copy.lead}
-          </p>
-        </header>
-
+      <div className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-5 shadow-[var(--shadow-sheet-subtle)] sm:p-6">
         <div
           role="tablist"
-          aria-label={drawerCopy.title}
-          className="mt-6 flex flex-wrap items-center gap-1 border-b border-[var(--border-hair)]"
+          aria-label="私密抽屉"
+          className="flex flex-wrap items-center gap-1 border-b border-[var(--border-hair)]"
         >
           <IndexTab
             active={activeTab === "drafts"}
@@ -214,7 +208,8 @@ export function PrivateDrawerClient({
 
                               <Link
                                 href={`/desk/editor/${encodeURIComponent(work.id)}`}
-                                className="inline-flex min-h-[44px] shrink-0 items-center border border-[var(--ink-primary)] px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)]"
+                                data-tone="core"
+                                className="ps-action-btn min-h-[44px] shrink-0 px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline"
                               >
                                 {p5Copy.openEditorAction}
                               </Link>
@@ -281,7 +276,8 @@ export function PrivateDrawerClient({
 
                             <Link
                               href={`/reading/${encodeURIComponent(draft.bookSlug)}/essays/new`}
-                              className="inline-flex min-h-[44px] shrink-0 items-center border border-[var(--ink-primary)] px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--ink-primary)] hover:text-[var(--bg-sheet)]"
+                              data-tone="core"
+                              className="ps-action-btn min-h-[44px] shrink-0 px-3.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline"
                             >
                               {p5Copy.openEditorAction}
                             </Link>
@@ -349,11 +345,16 @@ export function PrivateDrawerClient({
                 ) : (
                   <ul className="m-0 list-none space-y-3 p-0">
                     {filteredBubbles.map((item) => {
-                      const canJump = Boolean(item.bookSlug && item.chapterIndex);
+                      const meta = bubbleSources[item.bubbleRef];
+                      const jumpHref = meta?.href ?? null;
+                      const jumpLabel =
+                        item.targetType === "book_chapter"
+                          ? p5Copy.jumpToChapterAction
+                          : "回到原作品 ↗";
                       return (
                         <li
                           key={item.bubbleRef}
-                          className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-4"
+                          className="border border-[var(--border-hair)] bg-[var(--bg-panel)] p-4"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
@@ -371,18 +372,24 @@ export function PrivateDrawerClient({
                               ) : null}
                             </div>
 
-                            {canJump && item.bookSlug ? (
+                            {jumpHref ? (
                               <Link
-                                href={`/reading/${encodeURIComponent(item.bookSlug)}/${item.chapterIndex}`}
+                                href={jumpHref}
                                 className="inline-flex min-h-[44px] items-center font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline underline-offset-[0.2em] hover:underline"
                               >
-                                {p5Copy.jumpToChapterAction}
+                                {jumpLabel}
                               </Link>
                             ) : null}
                           </div>
 
+                          {meta?.title ? (
+                            <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                              {meta.title}
+                            </p>
+                          ) : null}
+
                           <p
-                            className={`m-0 mt-2.5 whitespace-pre-wrap break-words font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.8] ${
+                            className={`m-0 mt-2 whitespace-pre-wrap break-words font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.8] ${
                               item.isWithdrawnPlaceholder
                                 ? "italic text-[var(--ink-muted)]"
                                 : "text-[var(--ink-primary)]"
@@ -406,7 +413,7 @@ export function PrivateDrawerClient({
               <EmptyState message={emptyCopy.drawerAskboxQueue} />
             ) : (
               <div className="space-y-4">
-                <div className="flex flex-col justify-between gap-4 border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-5 sm:flex-row sm:items-center">
+                <div className="flex flex-col justify-between gap-4 border border-[var(--border-hair)] bg-[var(--bg-panel)] p-5 sm:flex-row sm:items-center">
                   <p className="m-0 font-[family-name:var(--font-body-serif)] text-[0.98rem] leading-[1.75] text-[var(--ink-primary)]">
                     {formatSiteCopy(p5Copy.askboxPendingSummaryTemplate, {
                       count: drawer.pendingAskboxCount,
@@ -427,7 +434,7 @@ export function PrivateDrawerClient({
             )}
           </section>
         ) : null}
-      </article>
+      </div>
 
       {authors.length > 0 ? (
         <AskboxManageDrawer
@@ -437,6 +444,6 @@ export function PrivateDrawerClient({
           onChanged={() => router.refresh()}
         />
       ) : null}
-    </div>
+    </DeskAdminShell>
   );
 }

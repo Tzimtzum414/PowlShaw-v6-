@@ -54,8 +54,12 @@ async function seedCardWork(input: SeedCardWorkInput): Promise<string> {
     title: input.title ?? input.slug,
     visibility: input.visibility ?? "published",
   });
+  const ownerId = (input.credits?.length ?? 0) > 0 ? await seedUser(client) : null;
   for (const [sortOrder, credit] of (input.credits ?? []).entries()) {
-    const authorId = await seedAuthor(client, { displayName: credit.name });
+    const authorId = await seedAuthor(client, {
+      displayName: credit.name,
+      claimedByUserId: ownerId,
+    });
     await seedWorkAuthor(client, {
       workId,
       authorId,

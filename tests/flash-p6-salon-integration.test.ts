@@ -98,7 +98,11 @@ async function seedWorkWithCredit(input: {
   readonly displayName: string;
   readonly withChapter?: boolean;
 }): Promise<SeededWork> {
-  const authorId = await seedAuthor(db.client, { displayName: input.displayName });
+  const ownerId = await seedUser(db.client);
+  const authorId = await seedAuthor(db.client, {
+    displayName: input.displayName,
+    claimedByUserId: ownerId,
+  });
   const slug = `p6-${input.title.replace(/\s+/gu, "-")}-${randomUUID().slice(0, 6)}`;
   const workId = await seedWork(db.client, {
     slug,
@@ -764,11 +768,11 @@ describe("MT-P6-07 端到端：发帖 → 读模型 → 微匣 → 通知 → �
     expect((await postRow(reply.postId)).replies_count).toBe(0);
   });
 
-  it("/lab 与 8 张休眠表：静态总厅 7 项零 DB，全流程后休眠表仍 0 行", async () => {
+  it("/lab 与 8 张休眠表：静态总厅 6 项零 DB，全流程后休眠表仍 0 行", async () => {
     const world = await bootstrapWorld();
     const hall = buildLabHallView();
     expect(hall.items.map((item) => item.id)).toEqual([...LAB_CATALOG_IDS]);
-    expect(hall.items).toHaveLength(7);
+    expect(hall.items).toHaveLength(6);
     expect(hall.items.every((item) => item.status === LAB_CATALOG_STATUS_BY_ID[item.id])).toBe(
       true,
     );

@@ -265,7 +265,9 @@ export function bylineLabel(bylines: PublicWorkBylinesDto): string {
   const names = bylines.authors
     .map((author) => author.displayName.trim())
     .filter((name) => name.length > 0);
-  return names.length > 0 ? names.join("、") : UNKNOWN_STAGE_ALIAS;
+  // Unclaimed historical pen names are omitted from the public byline. Keep
+  // that surface genuinely blank rather than substituting a placeholder.
+  return names.join("、");
 }
 
 export function audienceCanSee(work: WorkRow, viewer: WorksViewer | null): boolean {

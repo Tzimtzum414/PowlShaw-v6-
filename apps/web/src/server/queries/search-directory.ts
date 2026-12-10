@@ -442,6 +442,7 @@ async function loadFacets(client: LibsqlClient): Promise<SearchPageViewDto["face
               JOIN work_authors wa ON wa.author_id = a.id
               JOIN works w ON w.id = wa.work_id
              WHERE w.visibility = 'published' AND wa.is_revealed = 1
+               AND a.claimed_by_user_id IS NOT NULL
              ORDER BY a.display_name ASC, a.slug ASC`,
       args: [],
     }),

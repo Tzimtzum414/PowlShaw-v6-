@@ -24,7 +24,7 @@ export default async function EventsIndexPage() {
 
   if (!bundle) {
     return (
-      <div className="mx-auto max-w-[900px] border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-10">
+      <div className="w-full border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-10">
         <RouteHeadingFocus targetId="events-empty-heading" />
         <h1
           id="events-empty-heading"

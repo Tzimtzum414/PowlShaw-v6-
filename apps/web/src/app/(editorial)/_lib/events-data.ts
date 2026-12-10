@@ -14,8 +14,7 @@ import {
 import type { CycleWheelItem } from "@/components/primitives/CycleWheel";
 import { getOptionalServerActor } from "@/app/(editorial)/desk/_data";
 import { getDatabase } from "@/server/db";
-import { getEventVolumeView } from "@/server/events/queries";
-import { formatSiteCopy, P4_UI_COPY } from "@/config/site-copy";
+import { getEventVolumeView, selectEditionEntry } from "@/server/events/queries";
 
 export interface EventCatalogEntry {
   readonly id: string;
@@ -28,6 +27,7 @@ export interface EventCatalogEntry {
   readonly coverNumeral: string | null;
   readonly createdAt: string;
   readonly sortOrder: number;
+  readonly workCount: number;
 }
 
 export interface EventPublicAskboxEntry extends AskboxItemDto {
@@ -44,33 +44,37 @@ export interface EventVolumePageBundle {
   readonly isBlindImmediate: boolean;
 }
 
-const SEASON_GLYPH_REGEX = /(冬|夏|秋|春)/u;
+const SEASON_GLYPHS = [
+  [/友谊|friendship/iu, "友"],
+  [/人月|human[-\s]+moon/iu, "月"],
+  [/舒适圈|破壁|comfort[-\s]+zone/iu, "破"],
+  [/实验室|writing[-\s]+lab/iu, "实"],
+  [/虚构|fiction/iu, "虚"],
+  [/冬|winter/iu, "冬"],
+  [/夏|summer/iu, "夏"],
+  [/秋|autumn|fall/iu, "秋"],
+  [/春|spring/iu, "春"],
+] as const;
 
 function extractSeasonGlyph(row: EventCatalogEntry): string {
-  if (row.coverNumeral && row.coverNumeral.trim().length > 0) {
-    return row.coverNumeral.trim().slice(0, 2);
-  }
-  const matched = SEASON_GLYPH_REGEX.exec(row.title);
-  if (matched?.[1]) return matched[1];
-  const slugLower = row.slug.toLowerCase();
-  if (slugLower.includes("winter")) return "冬";
-  if (slugLower.includes("summer")) return "夏";
-  if (slugLower.includes("autumn") || slugLower.includes("fall")) return "秋";
-  if (slugLower.includes("spring")) return "春";
-  if (/人月/u.test(row.title)) return "月";
-  if (/破壁/u.test(row.title)) return "破";
-  if (/实验室/u.test(row.title)) return "实";
-  return row.title.replace(/^第[\d一二三四五六七八九十]+届/u, "").slice(0, 1) || "活";
+  const theme = `${row.title} ${row.slug}`;
+  const matched = SEASON_GLYPHS.find(([pattern]) => pattern.test(theme));
+  if (matched) return matched[1];
+
+  const title = row.title
+    .trim()
+    .replace(/^(?:(?:第[0-9一二三四五六七八九十百]+届破晓|20\d{2}年?)[·\s]*)+/u, "");
+  return /(?!第)\p{L}/u.exec(title)?.[0] ?? "活";
 }
 
 function extractTwoDigitYear(row: EventCatalogEntry): string | undefined {
+  // Migrated legacy rows share an import timestamp, not a historical event date.
+  if (/^legacy-\d+(?:-|$)/.test(row.slug)) return undefined;
   const fromSlug = /(20\d{2})/.exec(row.slug);
   if (fromSlug?.[1]) return fromSlug[1].slice(2);
   const fromTitle = /(20\d{2})/.exec(row.title);
   if (fromTitle?.[1]) return fromTitle[1].slice(2);
-  // Migrated rows share an import timestamp, not a historical event date.
-  if (/^legacy-\d+(?:-|$)/.test(row.slug)) return undefined;
-  return row.createdAt.slice(2, 4) || "26";
+  return undefined;
 }
 
 function buildCategoryWheelItems(
@@ -78,30 +82,34 @@ function buildCategoryWheelItems(
   category: EventCategory,
 ): CycleWheelItem[] {
   if (category === "powlshaw_main") {
-    // Latest edition first (10 -> 09 -> ... -> 01) for vertical CycleWheel & EditionStrip
-    const sorted = [...rows].sort((a, b) => {
-      const edDiff = (b.editionNumber ?? 0) - (a.editionNumber ?? 0);
-      if (edDiff !== 0) return edDiff;
-      return b.sortOrder - a.sortOrder || b.createdAt.localeCompare(a.createdAt);
-    });
-    return sorted.map((row, idx) => {
-      const editionNum = row.editionNumber ?? sorted.length - idx;
+    // One wheel item per edition, newest first (10 -> 01). The canonical
+    // `legacy-<n>` row wins; otherwise use the same-edition activity with the
+    // most distinct works, never a zero-work sub-activity.
+    const editions = [
+      ...new Set(
+        rows
+          .filter((row) => row.editionNumber !== null && row.workCount > 0)
+          .map((row) => row.editionNumber!),
+      ),
+    ].sort((a, b) => b - a);
+    return editions.flatMap((editionNum) => {
+      const row = selectEditionEntry(rows, editionNum);
+      if (row === undefined) return [];
       const padded = String(editionNum).padStart(2, "0");
-      return {
-        id: row.slug,
-        label: padded,
-        href: `/powlshaw/${editionNum}`,
-        ariaLabel: `${row.title}（第 ${editionNum} 届）`,
-      };
+      return [
+        {
+          id: row.slug,
+          label: padded,
+          href: `/powlshaw/${editionNum}`,
+          ariaLabel: `${row.title}（第 ${editionNum} 届）`,
+        },
+      ];
     });
   }
 
-  const sorted = [...rows].sort(
-    (a, b) =>
-      (b.editionNumber ?? 0) - (a.editionNumber ?? 0) ||
-      b.sortOrder - a.sortOrder ||
-      b.createdAt.localeCompare(a.createdAt),
-  );
+  const sorted = [...rows]
+    .filter((row) => row.workCount > 0)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.sortOrder - a.sortOrder);
   return sorted.map((row) => {
     const glyph = extractSeasonGlyph(row);
     const sup = extractTwoDigitYear(row);
@@ -109,16 +117,8 @@ function buildCategoryWheelItems(
       id: row.slug,
       label: glyph,
       ...(sup === undefined ? {} : { sup }),
-      title: row.title,
-      ...(row.editionNumber === null ? {} : { editionNumber: row.editionNumber }),
       href: `/events/${encodeURIComponent(row.slug)}`,
-      ariaLabel: [
-        row.title,
-        ...(row.editionNumber === null
-          ? []
-          : [formatSiteCopy(P4_UI_COPY.events.editionBadge, { n: row.editionNumber })]),
-        sup === undefined ? glyph : `${glyph} 20${sup}`,
-      ].join(" · "),
+      ariaLabel: `${row.title}（${sup === undefined ? glyph : `${glyph} 20${sup}`}）`,
     };
   });
 }
@@ -132,7 +132,12 @@ async function listEventsByCategoryCached(
   const handle = await getDatabase();
   const res = await handle.client.execute({
     sql: `SELECT id, slug, title, category, edition_number, round_code, status,
-                 cover_numeral, created_at, sort_order
+                 cover_numeral, created_at, sort_order,
+                 (SELECT COUNT(DISTINCT es.work_id) FROM event_submissions es
+                   JOIN works w ON w.id = es.work_id
+                   WHERE es.event_id = events.id
+                     AND es.advancement_status <> 'withdrawn'
+                     AND w.visibility IN ('published', 'members_only')) AS work_count
             FROM events
            WHERE category = ?
            ORDER BY edition_number DESC, sort_order DESC, created_at DESC`,
@@ -152,7 +157,17 @@ async function listEventsByCategoryCached(
     coverNumeral: typeof row["cover_numeral"] === "string" ? row["cover_numeral"] : null,
     createdAt: String(row["created_at"] ?? ""),
     sortOrder: Number(row["sort_order"] ?? 0),
+    workCount: Number(row["work_count"] ?? 0),
   }));
+}
+
+/** Resolve a main-edition target through the same selector used by the wheel. */
+export async function loadMainEditionEntry(
+  editionNumber: number,
+): Promise<EventCatalogEntry | null> {
+  await connection();
+  const catalog = await listEventsByCategoryCached("powlshaw_main");
+  return selectEditionEntry(catalog, editionNumber) ?? null;
 }
 
 async function loadPublicEventVolumeCached(eventSlug: string): Promise<{
@@ -260,8 +275,8 @@ export async function loadEventVolumePageBundle(options: {
   const catalog = await listEventsByCategoryCached(options.category);
   if (catalog.length === 0) return null;
 
-  // Only these six archived events moved to the main editions. An exact old
-  // permalink still resolves in the full catalog, even when it has no wheel slot.
+  // Six archived friendship events now live at the end of their main edition; an
+  // exact old permalink still resolves from the full catalog below.
   const listed = catalog.filter(
     (row) =>
       !(
@@ -270,19 +285,30 @@ export async function loadEventVolumePageBundle(options: {
         /^legacy-[2-7]-friendship$/.test(row.slug)
       ),
   );
+
   const wheelItems = buildCategoryWheelItems(listed, options.category);
 
   let targetEntry: EventCatalogEntry | undefined;
   const rawParam = options.targetParam?.trim() ?? "";
   if (rawParam.length === 0) {
-    // Prefer latest active/non-prep event, else first item in descending order
-    targetEntry =
-      listed.find(
-        (row) => row.status === "writing" || row.status === "review" || row.status === "talk",
-      ) ?? listed.find((row) => row.slug === wheelItems[0]?.id);
+    // Prefer a currently active event; otherwise resolve the newest edition's
+    // canonical main activity instead of whatever `sort_order` happens to win.
+    targetEntry = catalog.find(
+      (row) => row.status === "writing" || row.status === "review" || row.status === "talk",
+    );
+    if (targetEntry === undefined) {
+      const latestEdition = catalog.reduce<number | null>(
+        (max, row) =>
+          row.editionNumber !== null && (max === null || row.editionNumber > max)
+            ? row.editionNumber
+            : max,
+        null,
+      );
+      targetEntry = latestEdition === null ? undefined : selectEditionEntry(listed, latestEdition);
+    }
   } else if (options.category === "powlshaw_main" && /^\d+$/.test(rawParam)) {
     const edNum = Number.parseInt(rawParam, 10);
-    targetEntry = catalog.find((row) => row.editionNumber === edNum);
+    targetEntry = selectEditionEntry(catalog, edNum);
   } else {
     targetEntry = catalog.find((row) => row.slug === rawParam);
   }
@@ -317,7 +343,7 @@ export async function loadEventVolumePageBundle(options: {
   const workOptions: { slug: string; title: string }[] = [];
   const enrichedSections = volume.sections.map((section) => {
     // The public single-event projection keys a section as `trackSlug:roundCode`.
-    // Remove only that documented suffix to preserve the exact original track slug.
+    // Remove only that documented suffix to keep the original track slug.
     const suffix = `:${section.roundCode ?? ""}`;
     const track = section.sectionKey.endsWith(suffix)
       ? section.sectionKey.slice(0, -suffix.length)
@@ -339,6 +365,16 @@ export async function loadEventVolumePageBundle(options: {
     };
   });
 
+  // The wheel is keyed by edition, so a direct sub-activity URL still lights the
+  // canonical main-edition slot instead of none.
+  let activeWheelId =
+    options.category === "powlshaw_main" && targetEntry.editionNumber !== null
+      ? (selectEditionEntry(catalog, targetEntry.editionNumber)?.slug ?? targetEntry.slug)
+      : targetEntry.slug;
+  if (!wheelItems.some((item) => item.id === activeWheelId) && wheelItems.length > 0) {
+    activeWheelId = wheelItems[0]!.id;
+  }
+
   return {
     volume: {
       ...volume,
@@ -346,7 +382,7 @@ export async function loadEventVolumePageBundle(options: {
       anthologyWorkSlugs: anthologySlugs,
     },
     wheelItems,
-    activeWheelId: targetEntry.slug,
+    activeWheelId,
     anthologySlugs,
     askboxItems,
     workOptions,

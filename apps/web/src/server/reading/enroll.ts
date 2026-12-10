@@ -189,29 +189,41 @@ export async function syncReadingProgress(
   const result = await client.execute({
     sql: `WITH incoming(chapter, paragraph, completed, spoiler_lock, recorded_at) AS (VALUES (?, ?, ?, ?, ?))
           UPDATE reading_enrollments AS enr
-             SET last_chapter_index = MAX(enr.last_chapter_index, incoming.chapter),
+             SET last_chapter_index = ${
+               input.replaceCompleted === true
+                 ? "MAX(1, incoming.chapter)"
+                 : "MAX(enr.last_chapter_index, incoming.chapter)"
+             },
                  last_scroll_paragraph = CASE WHEN incoming.chapter > enr.last_chapter_index
                    OR (incoming.chapter = enr.last_chapter_index AND incoming.recorded_at >= enr.updated_at)
                    THEN incoming.paragraph ELSE enr.last_scroll_paragraph END,
                  completed_chapters_json = (
                    SELECT json_group_array(chapter) FROM (
-                     SELECT value AS chapter FROM json_each(
+                     ${
+                       input.replaceCompleted === true
+                         ? "SELECT DISTINCT value AS chapter FROM json_each(incoming.completed) WHERE type = 'integer'"
+                         : `SELECT value AS chapter FROM json_each(
                        CASE WHEN json_valid(enr.completed_chapters_json) THEN
                          CASE WHEN json_type(enr.completed_chapters_json) = 'array'
                            THEN enr.completed_chapters_json ELSE '[]' END
                        ELSE '[]' END
                      ) WHERE type = 'integer'
                      UNION
-                     SELECT value AS chapter FROM json_each(incoming.completed) WHERE type = 'integer'
+                     SELECT value AS chapter FROM json_each(incoming.completed) WHERE type = 'integer'`
+                     }
                      ORDER BY chapter
                    ) WHERE chapter >= 1 AND (b.total_chapters <= 0 OR chapter <= b.total_chapters)
                  ),
                  spoiler_lock_enabled = CASE WHEN incoming.recorded_at >= enr.updated_at
                    THEN COALESCE(incoming.spoiler_lock, enr.spoiler_lock_enabled)
                    ELSE enr.spoiler_lock_enabled END,
-                 updated_at = CASE WHEN incoming.chapter >= enr.last_chapter_index
+                 updated_at = ${
+                   input.replaceCompleted === true
+                     ? "MAX(enr.updated_at, incoming.recorded_at)"
+                     : `CASE WHEN incoming.chapter >= enr.last_chapter_index
                    OR incoming.spoiler_lock IS NOT NULL THEN MAX(enr.updated_at, incoming.recorded_at)
-                   ELSE enr.updated_at END
+                   ELSE enr.updated_at END`
+                 }
             FROM reading_books b, incoming
            WHERE enr.book_id = b.id AND b.slug = ? AND b.status <> 'taken_down' AND enr.user_id = ?
              AND (b.total_chapters <= 0 OR incoming.chapter <= b.total_chapters)

@@ -1,0 +1,315 @@
+"use client";
+
+import type { ReactNode } from "react";
+import Link from "next/link";
+import { Icon, type IconName } from "@/components/primitives/Icon";
+import { BreadcrumbBar, type BreadcrumbItem } from "@/components/editorial/BreadcrumbBar";
+
+export type DeskSectionId =
+  | "overview"
+  | "claims"
+  | "drawer"
+  | "inbox"
+  | "curator"
+  | "admin"
+  | "copy"
+  | "bulletins"
+  | "reading";
+
+export interface DeskAdminShellProps {
+  readonly activeSection: DeskSectionId;
+  readonly role: "member" | "curator" | "admin";
+  readonly username?: string;
+  readonly title: string;
+  readonly eyebrow?: string;
+  readonly breadcrumbs?: readonly BreadcrumbItem[];
+  readonly headerActions?: ReactNode;
+  readonly children: ReactNode;
+}
+
+interface NavEntry {
+  readonly id: DeskSectionId;
+  readonly label: string;
+  readonly href: string;
+  readonly icon: IconName;
+  readonly group: "personal" | "editorial" | "club";
+  readonly minRole: "member" | "curator" | "admin";
+}
+
+const DESK_NAV_ITEMS: readonly NavEntry[] = [
+  {
+    id: "overview",
+    label: "账号与笔名",
+    href: "/desk",
+    icon: "user-check",
+    group: "personal",
+    minRole: "member",
+  },
+  {
+    id: "claims",
+    label: "历史作品认领",
+    href: "/desk/claims",
+    icon: "file-text",
+    group: "personal",
+    minRole: "member",
+  },
+  {
+    id: "drawer",
+    label: "私密抽屉",
+    href: "/desk/drawer",
+    icon: "lock",
+    group: "personal",
+    minRole: "member",
+  },
+  {
+    id: "inbox",
+    label: "站内消息",
+    href: "/inbox",
+    icon: "inbox",
+    group: "personal",
+    minRole: "member",
+  },
+  {
+    id: "curator",
+    label: "活动编务",
+    href: "/desk/curator",
+    icon: "layers",
+    group: "editorial",
+    minRole: "curator",
+  },
+  {
+    id: "copy",
+    label: "文案与门廊",
+    href: "/desk/admin/copy",
+    icon: "sliders-horizontal",
+    group: "editorial",
+    minRole: "curator",
+  },
+  {
+    id: "bulletins",
+    label: "公告与关于",
+    href: "/desk/admin/bulletins",
+    icon: "archive",
+    group: "editorial",
+    minRole: "curator",
+  },
+  {
+    id: "admin",
+    label: "社团管理",
+    href: "/desk/admin",
+    icon: "shield",
+    group: "club",
+    minRole: "admin",
+  },
+  {
+    id: "reading",
+    label: "共读书目",
+    href: "/desk/admin/reading",
+    icon: "book-open",
+    group: "club",
+    minRole: "admin",
+  },
+];
+
+const ROLE_WEIGHT: Record<"member" | "curator" | "admin", number> = {
+  member: 1,
+  curator: 2,
+  admin: 3,
+};
+
+const ROLE_LABEL: Record<"member" | "curator" | "admin", string> = {
+  member: "成员",
+  curator: "策划人",
+  admin: "管理员",
+};
+
+/**
+ * Unified Operate-Mode Management Shell (Hybrid A + B):
+ * - Persistent desktop left sidebar (204px) so sibling management modules NEVER disappear
+ * - Restrained breathing hairlines (`--border-hair`) + subtle surface differentiation (`--surface-admin-sidebar` vs `--bg-sheet`)
+ * - Collapses cleanly to a horizontal scrollable pill strip on `< 1024px`
+ */
+export function DeskAdminShell({
+  activeSection,
+  role,
+  username,
+  title,
+  eyebrow,
+  breadcrumbs,
+  headerActions,
+  children,
+}: Readonly<DeskAdminShellProps>) {
+  const allowedWeight = ROLE_WEIGHT[role];
+  const visibleItems = DESK_NAV_ITEMS.filter((item) => ROLE_WEIGHT[item.minRole] <= allowedWeight);
+
+  const personalItems = visibleItems.filter((item) => item.group === "personal");
+  const manageItems = visibleItems.filter((item) => item.group !== "personal");
+
+  const defaultBreadcrumbs: readonly BreadcrumbItem[] = breadcrumbs ?? [
+    { label: "首页", href: "/home" },
+    { label: "工作台", href: "/desk" },
+    { label: title },
+  ];
+
+  return (
+    <div className="mx-auto w-full max-w-[1200px]">
+      <BreadcrumbBar
+        items={defaultBreadcrumbs}
+        backHref={activeSection === "overview" ? "/home" : "/desk"}
+        rightSlot={
+          username ? (
+            <span className="inline-flex items-center gap-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+              <span className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] px-1.5 py-0.5 text-[var(--ink-primary)]">
+                {ROLE_LABEL[role]}
+              </span>
+              <span>当前成员：{username}</span>
+            </span>
+          ) : null
+        }
+      />
+
+      {/* Mobile / Tablet Compact Horizontal Navigation (`< 1024px`) */}
+      <nav
+        aria-label="后台导航"
+        className="mb-4 flex gap-3 overflow-x-auto border-b border-[var(--border-hair)] lg:hidden"
+      >
+        {visibleItems.map((item) => {
+          const active = item.id === activeSection;
+          return (
+            <Link
+              key={item.id}
+              href={item.href}
+              aria-current={active ? "page" : undefined}
+              className={`inline-flex min-h-[42px] shrink-0 items-center gap-1.5 border-b-2 px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap no-underline transition-colors duration-[140ms] ${
+                active
+                  ? "border-b-[var(--accent-vermilion)] text-[var(--accent-vermilion-ink)]"
+                  : "border-b-transparent text-[var(--ink-secondary)] hover:border-b-[var(--border-control)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Icon name={item.icon} size={13} />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
+      {/* Desktop Two-Column Hybrid Shell: Persistent 204px Sidebar + Breathing Workspace */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[204px_minmax(0,1fr)]">
+        <aside
+          aria-label="后台导航栏"
+          className="sticky top-[calc(var(--header-main-h)+1.25rem)] hidden border border-[var(--border-hair)] bg-[var(--surface-admin-sidebar)] p-3 lg:block"
+        >
+          <div className="mb-2 px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            个人工作台
+          </div>
+          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+            {personalItems.map((item) => {
+              const active = item.id === activeSection;
+              return (
+                <li key={item.id}>
+                  <Link
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    className={`flex min-h-[36px] items-center gap-2 border-l-2 px-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[140ms] ${
+                      active
+                        ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] shadow-[var(--shadow-sheet-subtle)]"
+                        : "border-l-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <Icon
+                      name={item.icon}
+                      size={14}
+                      className={
+                        active ? "text-[var(--accent-vermilion-ink)]" : "text-[var(--ink-muted)]"
+                      }
+                    />
+                    <span>{item.label}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+
+          {manageItems.length > 0 ? (
+            <>
+              <div className="my-3 border-t border-[var(--border-hair)]" />
+              <div className="mb-2 px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+                编务与社团管理
+              </div>
+              <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                {manageItems.map((item) => {
+                  const active = item.id === activeSection;
+                  return (
+                    <li key={item.id}>
+                      <Link
+                        href={item.href}
+                        aria-current={active ? "page" : undefined}
+                        className={`flex min-h-[36px] items-center gap-2 border-l-2 px-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[140ms] ${
+                          active
+                            ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] shadow-[var(--shadow-sheet-subtle)]"
+                            : "border-l-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        <Icon
+                          name={item.icon}
+                          size={14}
+                          className={
+                            active
+                              ? "text-[var(--accent-vermilion-ink)]"
+                              : "text-[var(--ink-muted)]"
+                          }
+                        />
+                        <span>{item.label}</span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          ) : null}
+
+          <div className="mt-3 border-t border-[var(--border-hair)] pt-2.5">
+            <Link
+              href="/authors/me"
+              className="flex min-h-[34px] items-center justify-between px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+            >
+              <span>个人主页</span>
+              <Icon name="arrow-up-right" size={13} />
+            </Link>
+            <Link
+              href="/desk/editor"
+              className="flex min-h-[34px] items-center justify-between px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+            >
+              <span>上传作品</span>
+              <Icon name="arrow-up-right" size={13} />
+            </Link>
+          </div>
+        </aside>
+
+        <div className="min-w-0 space-y-5">
+          <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-hair)] pb-3.5">
+            <div className="min-w-0">
+              {eyebrow ? (
+                <p className="m-0 mb-1 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.08em] text-[var(--ink-muted)]">
+                  {eyebrow}
+                </p>
+              ) : null}
+              <h1
+                id="desk-shell-heading"
+                tabIndex={-1}
+                className="m-0 font-[family-name:var(--font-display-serif)] text-[1.6rem] leading-[1.28] font-normal tracking-[0.03em] text-[var(--ink-primary)] outline-none"
+              >
+                {title}
+              </h1>
+            </div>
+            {headerActions ? (
+              <div className="flex flex-wrap items-center gap-2">{headerActions}</div>
+            ) : null}
+          </header>
+
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}

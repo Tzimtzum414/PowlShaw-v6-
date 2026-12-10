@@ -82,9 +82,11 @@ export function WorkIndexRow({
           {isFinalist ? <Stamp variant="finalist" /> : null}
           {stampBadge === "new" ? <Stamp variant="new" /> : null}
           {stampBadge === "updated" ? <Stamp variant="updated" /> : null}
-          <span className="font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]">
-            {authorLabel}
-          </span>
+          {authorLabel.trim().length > 0 ? (
+            <span className="font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)]">
+              {authorLabel}
+            </span>
+          ) : null}
           <span className="inline-flex items-baseline gap-0.5 text-[var(--ink-muted)]">
             <span className="font-[family-name:var(--font-mono)] text-[12px] tabular-nums">
               {formattedCount}

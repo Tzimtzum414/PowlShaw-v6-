@@ -303,6 +303,322 @@ h1[tabindex="-1"]:focus-visible {
   color: currentColor;
 }
 
+.ps-action-btn,
+.ps-sweep-link,
+.ps-btn-bookmark,
+.ps-btn-editorial-rule,
+.ps-btn-ink-bar {
+  --action-hover-ink: var(--accent-vermilion-ink);
+  --action-hover-accent: var(--accent-vermilion);
+  --action-hover-wash: var(--halo-accent);
+}
+
+.ps-action-btn[data-tone="salon"],
+.ps-sweep-link[data-tone="salon"],
+.ps-btn-bookmark[data-tone="salon"],
+.ps-btn-editorial-rule[data-tone="salon"],
+.ps-btn-ink-bar[data-tone="salon"] {
+  --action-hover-ink: var(--zone-salon-ink);
+  --action-hover-accent: var(--zone-salon-accent);
+  --action-hover-wash: color-mix(in oklab, var(--zone-salon-accent) 6%, transparent);
+}
+
+.ps-action-btn[data-tone="wander"],
+.ps-sweep-link[data-tone="wander"],
+.ps-btn-bookmark[data-tone="wander"],
+.ps-btn-editorial-rule[data-tone="wander"],
+.ps-btn-ink-bar[data-tone="wander"] {
+  --action-hover-ink: var(--zone-wander-ink);
+  --action-hover-accent: var(--zone-wander-accent);
+  --action-hover-wash: color-mix(in oklab, var(--zone-wander-accent) 8%, transparent);
+}
+
+.ps-action-btn[data-tone="indigo"],
+.ps-sweep-link[data-tone="indigo"],
+.ps-btn-bookmark[data-tone="indigo"],
+.ps-btn-editorial-rule[data-tone="indigo"],
+.ps-btn-ink-bar[data-tone="indigo"] {
+  --action-hover-ink: var(--accent-indigo-ink);
+  --action-hover-accent: var(--accent-indigo);
+  --action-hover-wash: color-mix(in oklab, var(--accent-indigo) 6%, transparent);
+}
+
+.ps-action-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 16px;
+  border: 1px solid var(--border-control);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color 220ms var(--ease-editorial),
+    border-color 220ms var(--ease-editorial),
+    background-color 220ms var(--ease-editorial);
+}
+
+.ps-action-btn::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: -1px;
+  height: 2px;
+  background-color: var(--action-hover-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+  transition: transform 320ms var(--ease-editorial);
+}
+
+.ps-action-btn:is(:hover, :focus-visible) {
+  background-color: var(--action-hover-wash);
+}
+
+.ps-action-btn--compact {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.ps-btn-bookmark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 14px 4px 12px;
+  border: 1px solid var(--border-control);
+  background: transparent;
+  color: var(--ink-primary);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color 180ms var(--ease-editorial),
+    border-color 180ms var(--ease-editorial),
+    background-color 180ms var(--ease-editorial);
+}
+
+.ps-btn-bookmark::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 6px;
+  height: 6px;
+  border-top: 1.5px solid var(--border-control);
+  border-right: 1.5px solid var(--border-control);
+  pointer-events: none;
+  transition:
+    width 200ms var(--ease-editorial),
+    height 200ms var(--ease-editorial),
+    border-color 200ms var(--ease-editorial);
+}
+
+.ps-btn-bookmark:is(:hover, :focus-visible) {
+  color: var(--action-hover-ink);
+  background-color: var(--action-hover-wash);
+}
+
+.ps-btn-bookmark:is(:hover, :focus-visible)::before {
+  width: 9px;
+  height: 9px;
+  border-color: var(--action-hover-accent);
+}
+
+.ps-btn-editorial-rule {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-block: 1px solid var(--border-control);
+  border-inline: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color 180ms var(--ease-editorial),
+    border-color 180ms var(--ease-editorial),
+    background-color 180ms var(--ease-editorial),
+    letter-spacing 180ms var(--ease-editorial);
+}
+
+.ps-btn-editorial-rule:is(:hover, :focus-visible) {
+  border-color: var(--action-hover-ink);
+  background-color: var(--action-hover-wash);
+  color: var(--action-hover-ink);
+  letter-spacing: 0.05em;
+}
+
+.ps-btn-ink-bar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px 4px 10px;
+  border: 0;
+  border-left: 2px solid var(--border-control);
+  background: transparent;
+  color: var(--ink-primary);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color 180ms var(--ease-editorial),
+    border-color 180ms var(--ease-editorial),
+    background-color 180ms var(--ease-editorial),
+    transform 180ms var(--ease-editorial);
+}
+
+.ps-btn-ink-bar:is(:hover, :focus-visible) {
+  border-left-color: var(--action-hover-accent);
+  color: var(--action-hover-ink);
+  background-color: var(--action-hover-wash);
+  transform: translateX(3px);
+}
+
+.ps-sweep-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-secondary);
+  text-decoration: none;
+  transition: color 220ms var(--ease-editorial);
+}
+
+.ps-sweep-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 1.5px;
+  background-color: currentColor;
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+  transition: transform 320ms var(--ease-editorial);
+}
+
+.ps-action-btn:is(:hover, :focus-visible),
+.ps-sweep-link:is(:hover, :focus-visible) {
+  color: var(--action-hover-ink);
+  text-decoration: none;
+}
+
+.ps-action-btn:is(:hover, :focus-visible)::after,
+.ps-sweep-link:is(:hover, :focus-visible)::after {
+  transform: scaleX(1);
+}
+
+.ps-action-btn:focus-visible,
+.ps-sweep-link:focus-visible,
+.ps-btn-bookmark:focus-visible,
+.ps-btn-editorial-rule:focus-visible,
+.ps-btn-ink-bar:focus-visible {
+  outline: 1px solid var(--border-control);
+  outline-offset: 4px;
+}
+
+@media (pointer: coarse) {
+  .ps-action-btn,
+  .ps-sweep-link,
+  .ps-btn-bookmark,
+  .ps-btn-editorial-rule,
+  .ps-btn-ink-bar {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps-btn-bookmark,
+  .ps-btn-bookmark::before,
+  .ps-btn-editorial-rule,
+  .ps-btn-ink-bar {
+    transition: none;
+  }
+
+  .ps-btn-ink-bar:is(:hover, :focus-visible) {
+    transform: none;
+  }
+
+  .ps-action-btn,
+  .ps-action-btn::after,
+  .ps-sweep-link,
+  .ps-sweep-link::after {
+    transition: none;
+  }
+}
+
+.ps-vertical-review-scroll {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes ps-star-pulse {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes ps-silk-flow {
+    from {
+      stroke-dashoffset: 16;
+    }
+
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes ps-halo-breathe {
+    0%,
+    100% {
+      opacity: 0.34;
+      transform: scale(0.94);
+    }
+
+    50% {
+      opacity: 0.54;
+      transform: scale(1.06);
+    }
+  }
+
+  @keyframes ps-ripple-out {
+    from {
+      opacity: 0.4;
+      transform: scale(1);
+    }
+
+    to {
+      opacity: 0;
+      transform: scale(1.52);
+    }
+  }
+}
+
 /* V6 Primary Ritual Action: Enhanced Arictia Crosshair Wireframe Button (`02 §5.1`, D68) */
 .ps-arictia-btn {
   --offset: 6px;
@@ -460,13 +776,38 @@ h1[tabindex="-1"]:focus-visible {
 }
 
 .ps-spine-action:hover,
-.ps-spine-action:focus-visible {
+.ps-spine-action:focus-visible,
+.ps-spine-action[aria-pressed="true"] {
   color: var(--accent-vermilion-ink);
 }
 
 .ps-spine-action:hover::after,
-.ps-spine-action:focus-visible::after {
+.ps-spine-action:focus-visible::after,
+.ps-spine-action[aria-pressed="true"]::after {
   transform: scaleX(1);
+}
+
+.ps-spine-action--compact {
+  min-height: 32px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.ps-spine-action--compact::before,
+.ps-spine-action--compact::after {
+  bottom: 4px;
+}
+
+@media (pointer: coarse) {
+  .ps-spine-action--compact {
+    min-height: 44px;
+  }
+
+  .ps-spine-action--compact::before,
+  .ps-spine-action--compact::after {
+    bottom: 8px;
+  }
 }
 
 .ps-spine-action:hover .ps-spine-action__arrow,
@@ -762,11 +1103,62 @@ dialog.ps-paper-drawer[open] {
     margin: 0;
     margin-block-start: 8px;
     position-area: block-end span-inline-start;
-    position-try-fallbacks:
-      flip-block,
-      flip-inline,
-      flip-block flip-inline;
+    position-try-fallbacks: flip-block, flip-inline;
   }
+}
+
+/* Back-to-Top Floating Control (44x44px minimum, clear of BinderyDock) */
+.ps-back-to-top {
+  position: fixed;
+  right: max(1.25rem, env(safe-area-inset-right, 0px));
+  bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
+  z-index: 120;
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border-subtle-strong);
+  border-radius: 9999px;
+  background-color: var(--bg-sheet);
+  color: var(--ink-secondary);
+  box-shadow: var(--shadow-sheet-subtle);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-decoration: none;
+  transition:
+    color var(--dur-hover) var(--ease-editorial),
+    border-color var(--dur-hover) var(--ease-editorial),
+    background-color var(--dur-hover) var(--ease-editorial);
+}
+
+.ps-back-to-top:hover,
+.ps-back-to-top:focus-visible {
+  border-color: var(--border-control);
+  color: var(--accent-vermilion-ink);
+}
+
+html[data-bindery-dock-open="true"] .ps-back-to-top {
+  bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps-back-to-top {
+    transition: none;
+  }
+}
+
+/* Balanced 28-character Colophon Notice (15 + 13 chars, flush both edges) */
+.ps-colophon-balanced {
+  max-width: 15.2em;
+  text-align: justify;
+  text-align-last: justify;
 }
 
 /* Work-Skin Canvas Isolation Guard (`02 §3.2`, `04 §4 R3`, Sol P0 Release Gate) */
@@ -934,15 +1326,32 @@ dialog.ps-paper-drawer[open] {
   display: block;
 }
 
-/* V6 `/home` L2 Inverted Tower Architectural Geometry (`>= 1024px`) */
+/* V6 /home L2 Inverted Tower Architectural Geometry (>= 1024px, container-relative) */
 .ps-home-spire-scope {
-  --spire-x-right: calc(0.5 * min(750px, 50vw) - max(24px, 50vw - 576px));
+  --tower-width: 70.2vw;
+  --tower-right: 0px;
+  --spire-clearance: 34px;
+  /* Plate tip sits at 60.08% from the left edge → 39.92% from the figure's right edge. */
+  --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
   --track-mr: 0px;
 }
 
 @media (min-width: 1024px) {
   .ps-home-spire-scope {
-    --track-mr: max(0px, calc(var(--spire-x-right) + clamp(54px, 5vw, 76px)));
+    --tower-width: clamp(720px, 68%, 880px);
+    --tower-right: clamp(-72px, -4vw, -16px);
+    --spire-clearance: clamp(28px, 2.6vw, 42px);
+    --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
+    --track-mr: max(290px, calc(var(--spire-x-right) + var(--spire-clearance) + 1.5rem));
+  }
+  .ps-home-spire-scope,
+  .ps-home-spire-scope > div:has(> figure) {
+    overflow: visible;
+  }
+  .ps-home-spire-scope > div > figure {
+    right: var(--tower-right);
+    width: var(--tower-width);
+    max-width: none;
   }
   .ps-home-track {
     width: calc(100% - var(--track-mr));
@@ -955,17 +1364,25 @@ dialog.ps-paper-drawer[open] {
     background: linear-gradient(
       to left,
       var(--border-hair) 0,
-      var(--border-hair) max(0px, calc(var(--spire-x-right) - 34px)),
-      transparent max(0px, calc(var(--spire-x-right) - 34px)),
-      transparent calc(var(--spire-x-right) + 34px),
-      var(--border-hair) calc(var(--spire-x-right) + 34px),
+      var(--border-hair) max(0px, calc(var(--spire-x-right) - var(--spire-clearance))),
+      transparent max(0px, calc(var(--spire-x-right) - var(--spire-clearance))),
+      transparent calc(var(--spire-x-right) + var(--spire-clearance)),
+      var(--border-hair) calc(var(--spire-x-right) + var(--spire-clearance)),
       var(--border-hair) 100%
     );
   }
   .ps-pierced-rule-2px {
     height: 2px;
-    width: calc(100% - var(--track-mr));
-    background-color: var(--ink-primary);
+    width: 100%;
+    background: linear-gradient(
+      to left,
+      var(--ink-primary) 0,
+      var(--ink-primary) max(0px, calc(var(--spire-x-right) - var(--spire-clearance))),
+      transparent max(0px, calc(var(--spire-x-right) - var(--spire-clearance))),
+      transparent calc(var(--spire-x-right) + var(--spire-clearance)),
+      var(--ink-primary) calc(var(--spire-x-right) + var(--spire-clearance)),
+      var(--ink-primary) 100%
+    );
   }
 }
 

@@ -35,6 +35,7 @@ import {
   PaperDialog,
   StatusNotice,
 } from "@/components/primitives";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
 import { formatSiteCopy, P3_UI_COPY, P6_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import {
@@ -204,7 +205,7 @@ function MaterialIcon({ kind }: Readonly<{ kind: EmptyRoomMaterial }>) {
         strokeLinejoin="miter"
         className="h-[16px] w-[16px]"
       >
-        <rect x="3" y="3" width="11.5" height="11.5" fill="var(--bg-sheet)" />
+        <rect x="3" y="3" width="11.5" height="11.5" fill="var(--wander-swatch-paper)" />
         <path d="M7.5 16.5H16.5V7.5" />
       </svg>
     );
@@ -220,7 +221,7 @@ function MaterialIcon({ kind }: Readonly<{ kind: EmptyRoomMaterial }>) {
       strokeLinejoin="miter"
       className="h-[16px] w-[16px]"
     >
-      <rect x="3.5" y="3.5" width="13" height="13" />
+      <rect x="3.5" y="3.5" width="13" height="13" stroke="var(--wander-swatch-stone)" />
       <path d="M6.5 8.5H13.5" />
       <path d="M6.5 11.5H11.5" />
     </svg>
@@ -262,11 +263,11 @@ function InkIcon({ kind }: Readonly<{ kind: EmptyRoomInkTone }>) {
       className="h-[16px] w-[16px]"
     >
       {kind === "primary" ? (
-        <rect x="4.5" y="4.5" width="11" height="11" fill="currentColor" />
+        <rect x="4.5" y="4.5" width="11" height="11" fill="var(--wander-swatch-ink)" />
       ) : (
         <>
-          <rect x="4.5" y="4.5" width="11" height="11" />
-          <path d="M4.5 15.5L15.5 4.5" />
+          <rect x="4.5" y="4.5" width="11" height="11" stroke="var(--wander-swatch-mist)" />
+          <path d="M4.5 15.5L15.5 4.5" stroke="var(--wander-swatch-vermilion)" />
         </>
       )}
     </svg>
@@ -303,6 +304,7 @@ export function EmptyRoomClient({
 
   const [poolFilter, setPoolFilter] = useState<EmptyRoomDrawPool>("all");
   const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [canvasZoom, setCanvasZoom] = useState<number>(1);
   const [blocks, setBlocks] = useState<RoomCanvasBlock[]>([]);
   const [links, setLinks] = useState<SilkLinkPair[]>([]);
   const [tray, setTray] = useState<WanderFragmentDto[]>([]);
@@ -311,6 +313,10 @@ export function EmptyRoomClient({
   const [noteDialogOpen, setNoteDialogOpen] = useState<boolean>(false);
   const [noteDraft, setNoteDraft] = useState<string>("");
   const [noteTargetPos, setNoteTargetPos] = useState<{ x: number; y: number } | null>(null);
+  const adjustZoom = (delta: number) =>
+    setCanvasZoom((z) => Math.round(clamp(z + delta, 0.6, 1.8) * 100) / 100);
+  const zoomButtonClassName =
+    "ps-icon-action h-[32px] min-w-[32px] cursor-pointer px-1.5 font-[family-name:var(--font-mono)] text-[12px] font-medium tabular-nums disabled:opacity-40 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]";
   const [notice, setNotice] = useState<{
     readonly variant: "info" | "success" | "error";
     readonly text: string;
@@ -1091,6 +1097,7 @@ export function EmptyRoomClient({
       </span>
 
       <div className="flex flex-wrap items-center gap-3">
+        <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--border-hair)] sm:block" />
         {/* Axis 1: Material (Icon-only, zero visible text labels) */}
         <div
           role="group"
@@ -1107,10 +1114,10 @@ export function EmptyRoomClient({
                 title={opt.aria}
                 aria-pressed={active}
                 onClick={() => patchPrimaryBlock((b) => ({ ...b, material: opt.key }))}
-                className={`inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center border-0 transition-colors duration-[140ms] max-sm:h-[44px] max-sm:w-[44px] ${
+                className={`inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center border transition-colors duration-[140ms] max-sm:h-[44px] max-sm:w-[44px] ${
                   active
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
+                    : "border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-hair)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <MaterialIcon kind={opt.key} />
@@ -1118,6 +1125,8 @@ export function EmptyRoomClient({
             );
           })}
         </div>
+
+        <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--border-hair)] sm:block" />
 
         {/* Axis 2: Text Scale (Icon-only, zero visible text labels) */}
         <div
@@ -1135,10 +1144,10 @@ export function EmptyRoomClient({
                 title={opt.aria}
                 aria-pressed={active}
                 onClick={() => patchPrimaryBlock((b) => ({ ...b, scale: opt.key }))}
-                className={`inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center border-0 transition-colors duration-[140ms] max-sm:h-[44px] max-sm:w-[44px] ${
+                className={`inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center border transition-colors duration-[140ms] max-sm:h-[44px] max-sm:w-[44px] ${
                   active
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
+                    : "border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-hair)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <ScaleIcon kind={opt.key} />
@@ -1146,6 +1155,8 @@ export function EmptyRoomClient({
             );
           })}
         </div>
+
+        <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--border-hair)] sm:block" />
 
         {/* Axis 3: Ink Depth (Icon-only, zero visible text labels) */}
         <div
@@ -1163,10 +1174,10 @@ export function EmptyRoomClient({
                 title={opt.aria}
                 aria-pressed={active}
                 onClick={() => patchPrimaryBlock((b) => ({ ...b, ink: opt.key }))}
-                className={`inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center border-0 transition-colors duration-[140ms] max-sm:h-[44px] max-sm:w-[44px] ${
+                className={`inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center border transition-colors duration-[140ms] max-sm:h-[44px] max-sm:w-[44px] ${
                   active
-                    ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                    : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+                    ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
+                    : "border-transparent bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-hair)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <InkIcon kind={opt.key} />
@@ -1174,6 +1185,8 @@ export function EmptyRoomClient({
             );
           })}
         </div>
+
+        <span aria-hidden="true" className="hidden h-6 w-px bg-[var(--border-hair)] sm:block" />
 
         {/* Axis 4: Orientation, Rotation Slider, 复位, 固定, 连线, 移出 */}
         <div className="inline-flex flex-wrap items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium">
@@ -1183,7 +1196,7 @@ export function EmptyRoomClient({
             onClick={() => patchPrimaryBlock((b) => ({ ...b, orientation: "horizontal" }))}
             className={`min-h-[34px] cursor-pointer border px-2.5 transition-colors max-sm:min-h-[44px] ${
               block.orientation === "horizontal"
-                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
                 : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
@@ -1202,7 +1215,7 @@ export function EmptyRoomClient({
             }
             className={`min-h-[34px] cursor-pointer border px-2.5 transition-colors max-sm:min-h-[44px] ${
               block.orientation === "vertical"
-                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                ? "border-[var(--zone-wander-ink)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
                 : "border-[var(--border-control)] bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
@@ -1261,7 +1274,7 @@ export function EmptyRoomClient({
           <button
             type="button"
             onClick={() => handleRemoveBlocks([block.id])}
-            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 border border-[var(--border-control)] bg-transparent px-2.5 text-[var(--ink-muted)] hover:border-[var(--zone-wander-ink)] hover:text-[var(--ink-primary)] [@media(pointer:coarse)]:min-h-[44px]"
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 border border-[var(--accent-vermilion)] bg-transparent px-2.5 text-[var(--accent-vermilion-ink)] hover:bg-[var(--surface-mark-reading)] [@media(pointer:coarse)]:min-h-[44px]"
           >
             <Icon name="trash-2" size={13} />
             <span>{wanderCopy.axisRemoveAction}</span>
@@ -1274,6 +1287,8 @@ export function EmptyRoomClient({
   return (
     <div data-zone="wander" className="flex flex-col gap-6 pb-20 lg:pb-6">
       <RouteHeadingFocus targetId="wander-page-heading" />
+
+      <BreadcrumbBar items={[{ label: "首页", href: "/home" }, { label: wanderCopy.title }]} />
 
       {/* Header: Eyebrow + Title (Zero lead paragraph per user Q6) */}
       <header className="flex flex-col gap-2 border-b border-[var(--border-hair)] pb-4">
@@ -1289,45 +1304,48 @@ export function EmptyRoomClient({
         </h1>
       </header>
 
-      {/* Top Toolbar: Single primary `ArictiaButton` (`抽取`) + unified hairline `PaperButton`s (`布置房间` / `打乱房间`) + Pool Filter + Icon Tools + Exports */}
+      {/* Top Toolbar: Single primary `ArictiaButton` (`抽取`) + framed secondary room actions + Pool Filter + Icon Tools + Exports */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3.5">
           <ArictiaButton tone="zone" leadingGlyph="✥" onClick={handleDraw}>
             {wanderCopy.drawAction}
           </ArictiaButton>
 
-          <PaperButton variant="secondary" onClick={handleArrangeRoom}>
+          <button
+            type="button"
+            onClick={handleArrangeRoom}
+            className="ps-action-btn ps-action-btn--compact cursor-pointer font-[family-name:var(--font-ui)] text-[12px] font-medium [@media(pointer:coarse)]:min-h-[44px]"
+            data-tone="wander"
+          >
             {wanderCopy.arrangeRoomAction}
-          </PaperButton>
+          </button>
 
-          <PaperButton variant="secondary" onClick={handleShuffleRoom}>
+          <button
+            type="button"
+            onClick={handleShuffleRoom}
+            className="ps-action-btn ps-action-btn--compact cursor-pointer font-[family-name:var(--font-ui)] text-[12px] font-medium [@media(pointer:coarse)]:min-h-[44px]"
+            data-tone="wander"
+          >
             {wanderCopy.shuffleRoomAction}
-          </PaperButton>
+          </button>
 
           {/* Lightweight Pool Filter (`全站随机 / 作品摘句 / 评议金句`) */}
           <div
             role="group"
             aria-label={wanderCopy.drawAction}
-            className="inline-flex items-center border border-[var(--border-hair)] bg-[var(--bg-sheet)]"
+            className="flex flex-wrap items-center gap-x-4 gap-y-1"
           >
-            {EMPTY_ROOM_DRAW_POOLS.map((poolKey) => {
-              const active = poolFilter === poolKey;
-              return (
-                <button
-                  key={poolKey}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setPoolFilter(poolKey)}
-                  className={`min-h-[36px] cursor-pointer border-0 px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[44px] ${
-                    active
-                      ? "bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
-                      : "bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {poolLabels[poolKey]}
-                </button>
-              );
-            })}
+            {EMPTY_ROOM_DRAW_POOLS.map((poolKey) => (
+              <button
+                key={poolKey}
+                type="button"
+                aria-pressed={poolFilter === poolKey}
+                onClick={() => setPoolFilter(poolKey)}
+                className="ps-spine-action ps-spine-action--compact cursor-pointer border-0 bg-transparent px-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium"
+              >
+                <span>{poolLabels[poolKey]}</span>
+              </button>
+            ))}
           </div>
 
           {/* Icon-only Handwritten Note & Grid/Crop Marks Toggle (per user Q7) */}
@@ -1353,27 +1371,75 @@ export function EmptyRoomClient({
             >
               <Icon name="grid-3x3" size={16} />
             </button>
+            <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--border-hair)]" />
+            <button
+              type="button"
+              aria-label="缩小画布"
+              title="缩小画布"
+              disabled={canvasZoom <= 0.6}
+              onClick={() => adjustZoom(-0.15)}
+              className={zoomButtonClassName}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              aria-label={`当前缩放 ${Math.round(canvasZoom * 100)}%，点击重置为 100%`}
+              title="重置为 100%"
+              onClick={() => setCanvasZoom(1)}
+              className={zoomButtonClassName}
+            >
+              {Math.round(canvasZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label="放大画布"
+              title="放大画布"
+              disabled={canvasZoom >= 1.8}
+              onClick={() => adjustZoom(0.15)}
+              className={zoomButtonClassName}
+            >
+              +
+            </button>
           </div>
         </div>
 
         {/* Export & Share Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          <PaperButton
-            variant="secondary"
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button
+            type="button"
+            data-tone="wander"
+            className="ps-sweep-link cursor-pointer border-0 bg-transparent px-0.5 py-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] disabled:opacity-50 [@media(pointer:coarse)]:min-h-[44px]"
             disabled={exportingPng}
             onClick={() => void handleExportPng()}
           >
-            <Icon name="download" size={14} />
-            <span>{wanderCopy.exportPostcardAction}</span>
-          </PaperButton>
-          <PaperButton variant="secondary" onClick={handleExportCanvas}>
-            <Icon name="file-code-2" size={14} />
-            <span>{wanderCopy.exportCanvasAction}</span>
-          </PaperButton>
-          <PaperButton variant="secondary" onClick={() => void handleCopyShareLink()}>
-            <Icon name="share-2" size={14} />
-            <span>{wanderCopy.copyShareLinkAction}</span>
-          </PaperButton>
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="download" size={14} />
+              {wanderCopy.exportPostcardAction}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-tone="wander"
+            className="ps-sweep-link cursor-pointer border-0 bg-transparent px-0.5 py-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] disabled:opacity-50 [@media(pointer:coarse)]:min-h-[44px]"
+            onClick={handleExportCanvas}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="file-code-2" size={14} />
+              {wanderCopy.exportCanvasAction}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-tone="wander"
+            className="ps-sweep-link cursor-pointer border-0 bg-transparent px-0.5 py-1 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-secondary)] disabled:opacity-50 [@media(pointer:coarse)]:min-h-[44px]"
+            onClick={() => void handleCopyShareLink()}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="share-2" size={14} />
+              {wanderCopy.copyShareLinkAction}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -1404,200 +1470,12 @@ export function EmptyRoomClient({
         </div>
       ) : null}
 
-      {/* Desktop `>= 1024px` Sticky Four-Axis Specimen Control Bar (Fixed height slot prevents CLS) */}
-      {primaryBlock ? (
-        <div className="hidden border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-2.5 lg:block">
-          {renderInspectorControls(primaryBlock)}
-        </div>
-      ) : null}
-
-      {/* 4:3 Locked Pure-Text White-Cube Canvas (`--bg-sheet`, zero attribution inside, blank when empty) */}
-      <div
-        ref={canvasRef}
-        data-wander-canvas="true"
-        onPointerDown={handleCanvasPointerDown}
-        onPointerMove={handleCanvasPointerMove}
-        onPointerUp={handleCanvasPointerUp}
-        onDoubleClick={(e) => {
-          if (e.target !== e.currentTarget) return;
-          openAddNoteDialog(clientToLogical(e.clientX, e.clientY));
-        }}
-        className="relative aspect-[4/3] w-full overflow-hidden border border-[var(--border-control)] bg-[var(--bg-sheet)] select-none"
-        style={
-          showGrid
-            ? {
-                backgroundImage:
-                  "radial-gradient(circle, color-mix(in oklab, var(--zone-wander-ink) 18%, transparent) 1px, transparent 1px)",
-                backgroundSize: "28px 28px",
-              }
-            : undefined
-        }
-      >
-        {/* Four-corner crop marks (`⌜ ⌝ ⌞ ⌟`) */}
-        {showGrid ? (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-2.5">
-            <span className="absolute top-0 left-0 h-3 w-3 border-t border-l border-[var(--zone-wander-ink)] opacity-55" />
-            <span className="absolute top-0 right-0 h-3 w-3 border-t border-r border-[var(--zone-wander-ink)] opacity-55" />
-            <span className="absolute bottom-0 left-0 h-3 w-3 border-b border-l border-[var(--zone-wander-ink)] opacity-55" />
-            <span className="absolute right-0 bottom-0 h-3 w-3 border-r border-b border-[var(--zone-wander-ink)] opacity-55" />
-          </div>
-        ) : null}
-
-        {/* Crimson Silk Links SVG Layer */}
-        {links.length > 0 ? (
-          <svg
-            aria-hidden="true"
-            viewBox={`0 0 ${LOGICAL_W} ${LOGICAL_H}`}
-            preserveAspectRatio="none"
-            className="pointer-events-none absolute inset-0 h-full w-full"
-          >
-            {links.map(([fromId, toId]) => {
-              const a = blocks.find((b) => b.id === fromId);
-              const b = blocks.find((item) => item.id === toId);
-              if (!a || !b) return null;
-              const mx = (a.x + b.x) / 2;
-              const my = (a.y + b.y) / 2 + 28;
-              return (
-                <path
-                  key={`${fromId}-${toId}`}
-                  d={`M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`}
-                  fill="none"
-                  stroke="var(--accent-vermilion)"
-                  strokeWidth="1.4"
-                  strokeDasharray="5 5"
-                  opacity="0.72"
-                />
-              );
-            })}
-          </svg>
-        ) : null}
-
-        {/* Desktop Marquee Multi-Select Rectangle */}
-        {marquee ? (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute z-[30] border border-dashed border-[var(--zone-wander-ink)] bg-[var(--halo-ink)]"
-            style={{
-              left: `${(Math.min(marquee.startX, marquee.curX) / LOGICAL_W) * 100}%`,
-              top: `${(Math.min(marquee.startY, marquee.curY) / LOGICAL_H) * 100}%`,
-              width: `${(Math.abs(marquee.curX - marquee.startX) / LOGICAL_W) * 100}%`,
-              height: `${(Math.abs(marquee.curY - marquee.startY) / LOGICAL_H) * 100}%`,
-            }}
-          />
-        ) : null}
-
-        {/* Quiet typographic empty-canvas cue when blank (`pointer-events-none`, zero attribution) */}
-        {blocks.length === 0 ? (
-          <p className="pointer-events-none absolute inset-0 m-0 flex items-center justify-center px-6 text-center font-[family-name:var(--font-marginalia)] text-[0.95rem] tracking-[0.06em] text-[var(--ink-muted)] opacity-75">
-            {P6_UI_COPY.wander.emptyCanvasCue}
-          </p>
-        ) : null}
-
-        {/* Pure-Text Blocks inside the Room (Zero Attribution!) */}
-        {blocks.map((block) => {
-          const isSelected = selectedIds.includes(block.id);
-          const isSingleSelected = primarySelectedId === block.id;
-
-          const materialClass =
-            block.material === "bare"
-              ? "bg-transparent border border-transparent px-2 py-1"
-              : block.material === "sheet"
-                ? "bg-[var(--bg-sheet)] border border-[var(--border-hair)] px-4 py-3 shadow-[0_2px_10px_color-mix(in_oklab,var(--ink-primary)_6%,transparent)]"
-                : "bg-[var(--bg-sheet)] border border-[var(--zone-wander-ink)] px-4 py-3";
-
-          const scaleClass =
-            block.scale === "note"
-              ? "font-[family-name:var(--font-marginalia)] text-[clamp(0.8rem,1.25vw,0.95rem)] leading-[1.75]"
-              : block.scale === "pull"
-                ? "font-[family-name:var(--font-display-serif)] text-[clamp(1.1rem,2.1vw,1.55rem)] leading-[1.55]"
-                : "font-[family-name:var(--font-body-serif)] text-[clamp(0.9rem,1.5vw,1.1rem)] leading-[1.75]";
-
-          const inkClass =
-            block.ink === "muted" ? "text-[var(--ink-muted)]" : "text-[var(--ink-primary)]";
-
-          return (
-            <div
-              key={block.id}
-              data-room-block={block.id}
-              role="group"
-              tabIndex={0}
-              aria-label={block.text}
-              onPointerDown={(e) => handleBlockPointerDown(e, block)}
-              onPointerMove={handleBlockPointerMove}
-              onPointerUp={handleBlockPointerUp}
-              onKeyDown={(e) => handleBlockKeyDown(e, block)}
-              onFocus={() => {
-                if (!selectedIds.includes(block.id)) {
-                  setSelectedIds([block.id]);
-                }
-              }}
-              className={`absolute max-w-[44%] cursor-grab touch-none transition-shadow active:cursor-grabbing ${materialClass} ${scaleClass} ${inkClass} ${
-                isSelected
-                  ? "z-[20] ring-1 ring-[var(--zone-wander-ink)] ring-offset-2 ring-offset-[var(--bg-sheet)]"
-                  : "z-[10]"
-              }`}
-              style={{
-                left: `${(block.x / LOGICAL_W) * 100}%`,
-                top: `${(block.y / LOGICAL_H) * 100}%`,
-                transform: `translate(-50%, -50%) rotate(${block.rotation}deg)`,
-                writingMode: block.orientation === "vertical" ? "vertical-rl" : "horizontal-tb",
-                maxHeight: block.orientation === "vertical" ? "64%" : undefined,
-                overflowY: block.orientation === "vertical" ? "auto" : undefined,
-              }}
-            >
-              {/* Vermilion Pin Dot when `固定` is active */}
-              {block.pinned ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-[var(--accent-vermilion)]"
-                />
-              ) : null}
-
-              <span className="block whitespace-pre-wrap break-words">{block.text}</span>
-
-              {/* Desktop `pointer: fine` Corner Drag-to-Rotate Micro-Handle (`D75`) */}
-              {isSingleSelected ? (
-                <button
-                  type="button"
-                  aria-label={p3.rotationHandleAria}
-                  title={p3.rotationHandleAria}
-                  onPointerDown={(e) => handleRotateHandleDown(e, block)}
-                  onPointerMove={handleRotateHandleMove}
-                  onPointerUp={handleRotateHandleUp}
-                  className="hidden h-5 w-5 cursor-crosshair items-center justify-center border border-[var(--zone-wander-ink)] bg-[var(--bg-sheet)] text-[var(--zone-wander-ink)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)] [@media(pointer:fine)]:absolute [@media(pointer:fine)]:-top-3 [@media(pointer:fine)]:-right-3 [@media(pointer:fine)]:inline-flex"
-                >
-                  <Icon name="rotate-ccw" size={11} />
-                </button>
-              ) : null}
-            </div>
-          );
-        })}
-
-        {/* Quiet corner block-count indicator (tabular mono) */}
-        <span
-          lang="en"
-          className="pointer-events-none absolute right-3 bottom-2 font-[family-name:var(--font-mono)] text-[11px] tracking-[0.08em] text-[var(--ink-muted)] tabular-nums opacity-75"
-        >
-          {blocks.length}/{EMPTY_ROOM_MAX_BLOCKS}
-        </span>
-      </div>
-
-      {/* Narrow Screen `< 1024px` Fixed Bottom Drawer for Selected Block (`safe-area-inset-bottom` aware) */}
-      {primaryBlock ? (
-        <div
-          className="fixed inset-x-0 bottom-0 z-[90] border-t border-[var(--border-control)] bg-[var(--bg-sheet)] px-4 pt-3 shadow-[0_-8px_24px_color-mix(in_oklab,var(--ink-primary)_10%,transparent)] lg:hidden"
-          style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}
-        >
-          {renderInspectorControls(primaryBlock)}
-        </div>
-      ) : null}
-
-      {/* Bottom Tray (`碎纸袋` — separated by dashed cutting hairline; preserves full attribution + `拼贴` + `溯源`) */}
+      {/* Extracted Works/Scraps Tray (`碎纸袋`) — compact, scannable grid above the canvas */}
       <section
         aria-labelledby="wander-tray-heading"
-        className="border-t border-dashed border-[var(--border-control)] pt-5"
+        className="border-y border-[var(--border-hair)] bg-[var(--bg-panel)] px-3 py-3"
       >
-        <div className="mb-3 flex items-baseline justify-between gap-4">
+        <div className="mb-2 flex items-baseline justify-between gap-4">
           <h2
             id="wander-tray-heading"
             className="m-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-normal tracking-[0.1em] text-[var(--ink-primary)]"
@@ -1613,22 +1491,24 @@ export function EmptyRoomClient({
         </div>
 
         {tray.length === 0 ? (
-          <p className="m-0 py-3 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)]">
+          <p className="m-0 py-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)]">
             {p3.trayEmptyNotice}
           </p>
         ) : (
-          <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 lg:grid-cols-3">
+          <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0 sm:grid-cols-2 lg:grid-cols-4">
             {tray.map((frag) => (
               <li
                 key={frag.fragmentId}
-                className="flex flex-col justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4"
+                className="flex flex-col justify-between gap-2 border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-3"
               >
                 <p className="m-0 font-[family-name:var(--font-marginalia)] text-[0.94rem] leading-[1.78] text-[var(--ink-primary)]">
                   {frag.text}
                 </p>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hair)] pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hair)] pt-2">
                   <span className="truncate font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
-                    《{frag.sourceTitle}》 · {frag.sourceAuthorLabel}
+                    {frag.sourceAuthorLabel
+                      ? `《${frag.sourceTitle}》 · ${frag.sourceAuthorLabel}`
+                      : `《${frag.sourceTitle}》`}
                   </span>
                   <div className="flex shrink-0 items-center gap-3">
                     <button
@@ -1651,6 +1531,205 @@ export function EmptyRoomClient({
           </ul>
         )}
       </section>
+
+      {/* Desktop `>= 1024px` Sticky Four-Axis Specimen Control Bar (Fixed height slot prevents CLS) */}
+      {primaryBlock ? (
+        <div className="hidden border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-2.5 lg:block">
+          {renderInspectorControls(primaryBlock)}
+        </div>
+      ) : null}
+
+      {/* 4:3 Locked Pure-Text White-Cube Canvas (`--bg-sheet`, zero attribution inside, blank when empty) */}
+      <div
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            adjustZoom(e.deltaY < 0 ? 0.1 : -0.1);
+          }
+        }}
+        className="w-full overflow-auto border border-[var(--border-control)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-whisper)] p-2"
+      >
+        <div
+          ref={canvasRef}
+          data-wander-canvas="true"
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onDoubleClick={(e) => {
+            if (e.target !== e.currentTarget) return;
+            openAddNoteDialog(clientToLogical(e.clientX, e.clientY));
+          }}
+          className="relative mx-auto aspect-[4/3] overflow-hidden border border-[var(--border-hair)] bg-[var(--bg-sheet)] select-none"
+          style={{
+            width: `${Math.round(canvasZoom * 100)}%`,
+            ...(showGrid
+              ? {
+                  backgroundImage:
+                    "radial-gradient(circle, color-mix(in oklab, var(--zone-wander-ink) 18%, transparent) 1px, transparent 1px)",
+                  backgroundSize: "28px 28px",
+                }
+              : {}),
+          }}
+        >
+          {/* Four-corner crop marks (`⌜ ⌝ ⌞ ⌟`) */}
+          {showGrid ? (
+            <div aria-hidden="true" className="pointer-events-none absolute inset-2.5">
+              <span className="absolute top-0 left-0 h-3 w-3 border-t border-l border-[var(--zone-wander-ink)] opacity-55" />
+              <span className="absolute top-0 right-0 h-3 w-3 border-t border-r border-[var(--zone-wander-ink)] opacity-55" />
+              <span className="absolute bottom-0 left-0 h-3 w-3 border-b border-l border-[var(--zone-wander-ink)] opacity-55" />
+              <span className="absolute right-0 bottom-0 h-3 w-3 border-r border-b border-[var(--zone-wander-ink)] opacity-55" />
+            </div>
+          ) : null}
+
+          {/* Crimson Silk Links SVG Layer */}
+          {links.length > 0 ? (
+            <svg
+              aria-hidden="true"
+              viewBox={`0 0 ${LOGICAL_W} ${LOGICAL_H}`}
+              preserveAspectRatio="none"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            >
+              {links.map(([fromId, toId]) => {
+                const a = blocks.find((b) => b.id === fromId);
+                const b = blocks.find((item) => item.id === toId);
+                if (!a || !b) return null;
+                const mx = (a.x + b.x) / 2;
+                const my = (a.y + b.y) / 2 + 28;
+                return (
+                  <path
+                    key={`${fromId}-${toId}`}
+                    d={`M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`}
+                    fill="none"
+                    stroke="var(--accent-vermilion)"
+                    strokeWidth="1.4"
+                    strokeDasharray="5 5"
+                    opacity="0.72"
+                  />
+                );
+              })}
+            </svg>
+          ) : null}
+
+          {/* Desktop Marquee Multi-Select Rectangle */}
+          {marquee ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute z-[30] border border-dashed border-[var(--zone-wander-ink)] bg-[var(--halo-ink)]"
+              style={{
+                left: `${(Math.min(marquee.startX, marquee.curX) / LOGICAL_W) * 100}%`,
+                top: `${(Math.min(marquee.startY, marquee.curY) / LOGICAL_H) * 100}%`,
+                width: `${(Math.abs(marquee.curX - marquee.startX) / LOGICAL_W) * 100}%`,
+                height: `${(Math.abs(marquee.curY - marquee.startY) / LOGICAL_H) * 100}%`,
+              }}
+            />
+          ) : null}
+
+          {/* Quiet typographic empty-canvas cue when blank (`pointer-events-none`, zero attribution) */}
+          {blocks.length === 0 ? (
+            <p className="pointer-events-none absolute inset-0 m-0 flex items-center justify-center px-6 text-center font-[family-name:var(--font-marginalia)] text-[0.95rem] tracking-[0.06em] text-[var(--ink-muted)] opacity-75">
+              {P6_UI_COPY.wander.emptyCanvasCue}
+            </p>
+          ) : null}
+
+          {/* Pure-Text Blocks inside the Room (Zero Attribution!) */}
+          {blocks.map((block) => {
+            const isSelected = selectedIds.includes(block.id);
+            const isSingleSelected = primarySelectedId === block.id;
+
+            const materialClass =
+              block.material === "bare"
+                ? "bg-transparent border border-transparent px-2 py-1"
+                : block.material === "sheet"
+                  ? "bg-[var(--bg-sheet)] border border-[var(--border-hair)] px-4 py-3 shadow-[0_2px_10px_color-mix(in_oklab,var(--ink-primary)_6%,transparent)]"
+                  : "bg-[var(--bg-sheet)] border border-[var(--zone-wander-ink)] px-4 py-3";
+
+            const scaleClass =
+              block.scale === "note"
+                ? "font-[family-name:var(--font-marginalia)] text-[clamp(0.8rem,1.25vw,0.95rem)] leading-[1.75]"
+                : block.scale === "pull"
+                  ? "font-[family-name:var(--font-display-serif)] text-[clamp(1.1rem,2.1vw,1.55rem)] leading-[1.55]"
+                  : "font-[family-name:var(--font-body-serif)] text-[clamp(0.9rem,1.5vw,1.1rem)] leading-[1.75]";
+
+            const inkClass =
+              block.ink === "muted" ? "text-[var(--ink-muted)]" : "text-[var(--ink-primary)]";
+
+            return (
+              <div
+                key={block.id}
+                data-room-block={block.id}
+                role="group"
+                tabIndex={0}
+                aria-label={block.text}
+                onPointerDown={(e) => handleBlockPointerDown(e, block)}
+                onPointerMove={handleBlockPointerMove}
+                onPointerUp={handleBlockPointerUp}
+                onKeyDown={(e) => handleBlockKeyDown(e, block)}
+                onFocus={() => {
+                  if (!selectedIds.includes(block.id)) {
+                    setSelectedIds([block.id]);
+                  }
+                }}
+                className={`absolute max-w-[44%] cursor-grab touch-none transition-shadow active:cursor-grabbing ${materialClass} ${scaleClass} ${inkClass} ${
+                  isSelected
+                    ? "z-[20] ring-1 ring-[var(--zone-wander-ink)] ring-offset-2 ring-offset-[var(--bg-sheet)]"
+                    : "z-[10]"
+                }`}
+                style={{
+                  left: `${(block.x / LOGICAL_W) * 100}%`,
+                  top: `${(block.y / LOGICAL_H) * 100}%`,
+                  transform: `translate(-50%, -50%) rotate(${block.rotation}deg)`,
+                  writingMode: block.orientation === "vertical" ? "vertical-rl" : "horizontal-tb",
+                  maxHeight: block.orientation === "vertical" ? "64%" : undefined,
+                  overflowY: block.orientation === "vertical" ? "auto" : undefined,
+                }}
+              >
+                {/* Vermilion Pin Dot when `固定` is active */}
+                {block.pinned ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-[var(--accent-vermilion)]"
+                  />
+                ) : null}
+
+                <span className="block whitespace-pre-wrap break-words">{block.text}</span>
+
+                {/* Desktop `pointer: fine` Corner Drag-to-Rotate Micro-Handle (`D75`) */}
+                {isSingleSelected ? (
+                  <button
+                    type="button"
+                    aria-label={p3.rotationHandleAria}
+                    title={p3.rotationHandleAria}
+                    onPointerDown={(e) => handleRotateHandleDown(e, block)}
+                    onPointerMove={handleRotateHandleMove}
+                    onPointerUp={handleRotateHandleUp}
+                    className="hidden h-5 w-5 cursor-crosshair items-center justify-center border border-[var(--zone-wander-ink)] bg-[var(--bg-sheet)] text-[var(--zone-wander-ink)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)] [@media(pointer:fine)]:absolute [@media(pointer:fine)]:-top-3 [@media(pointer:fine)]:-right-3 [@media(pointer:fine)]:inline-flex"
+                  >
+                    <Icon name="rotate-ccw" size={11} />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+
+          {/* Quiet corner block-count indicator (tabular mono) */}
+          <span
+            lang="en"
+            className="pointer-events-none absolute right-3 bottom-2 font-[family-name:var(--font-mono)] text-[11px] tracking-[0.08em] text-[var(--ink-muted)] tabular-nums opacity-75"
+          >
+            {blocks.length}/{EMPTY_ROOM_MAX_BLOCKS}
+          </span>
+        </div>
+      </div>
+
+      {/* Narrow Screen `< 1024px` Fixed Bottom Drawer for Selected Block (`safe-area-inset-bottom` aware) */}
+      {primaryBlock ? (
+        <div
+          className="fixed inset-x-0 bottom-0 z-[90] border-t border-[var(--border-control)] bg-[var(--bg-sheet)] px-4 pt-3 shadow-[0_-8px_24px_color-mix(in_oklab,var(--ink-primary)_10%,transparent)] lg:hidden"
+          style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}
+        >
+          {renderInspectorControls(primaryBlock)}
+        </div>
+      ) : null}
 
       {/* Handwritten Note Dialog (`+ 落字`) */}
       <PaperDialog

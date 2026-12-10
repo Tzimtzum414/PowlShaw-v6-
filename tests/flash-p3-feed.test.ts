@@ -131,10 +131,12 @@ describe("renderRssFeed", () => {
 
 describe("works feed", () => {
   async function seedWorksFeed(): Promise<void> {
+    const writerId = await seedUser(client, { id: "user-feed-writer", username: "feed-writer" });
     const author = await seedAuthor(client, {
       id: "author-feed",
       slug: "su-wan",
       displayName: "苏晚",
+      claimedByUserId: writerId,
     });
     const hidden = await seedAuthor(client, {
       id: "author-hidden-feed",

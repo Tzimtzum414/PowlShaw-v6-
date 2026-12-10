@@ -359,9 +359,12 @@ export function WashiAskbox({
           showWatermark={false}
         />
       ) : (
-        <div className="flex flex-col divide-y divide-[var(--border-hair)]">
+        <div className="flex flex-col gap-3">
           {publicItems.map((item, idx) => (
-            <article key={idx} className="py-6 first:pt-2">
+            <article
+              key={idx}
+              className="border border-[var(--border-hair)] bg-[var(--bg-sheet)] px-4 py-5"
+            >
               <div className="flex gap-3">
                 <span className="mt-1 shrink-0 font-[family-name:var(--font-display-serif)] text-[0.95rem] font-medium text-[var(--accent-vermilion-ink)]">
                   {p2Copy.askboxQuestionLabel}

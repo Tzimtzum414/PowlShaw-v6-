@@ -130,8 +130,10 @@ async function seedWorkWithAuthor(
     isRevealed?: 0 | 1;
   } = {},
 ): Promise<{ workId: string; authorId: string }> {
+  const ownerId = await seedUser(client);
   const authorId = await seedAuthor(client, {
     displayName: input.authorDisplayName ?? "作者甲",
+    claimedByUserId: ownerId,
   });
   const workId = await seedWork(client, {
     ...(input.id === undefined ? {} : { id: input.id }),

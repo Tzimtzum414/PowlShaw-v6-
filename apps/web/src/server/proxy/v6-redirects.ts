@@ -6,6 +6,7 @@ export const V6_STATIC_REDIRECTS: Readonly<Record<string, string>> = {
 };
 
 const EVENT_REVIEWS_PATH = /^\/events\/([^/]+)\/reviews\/?$/;
+const MAIN_EVENT_PATH = /^\/events\/(legacy-(\d+))\/?$/u;
 
 /** Maps a retired pathname to its V6 target, preserving the query string. */
 export function resolveV6StaticRedirect(pathname: string, search: string): string | null {
@@ -18,6 +19,12 @@ export function resolveV6StaticRedirect(pathname: string, search: string): strin
   if (!target) {
     const match = EVENT_REVIEWS_PATH.exec(pathname);
     if (match?.[1]) target = `/reviews/${match[1]}`;
+  }
+  if (!target) {
+    const match = MAIN_EVENT_PATH.exec(pathname);
+    if (match?.[1] && match[2]) {
+      target = `/powlshaw/${match[2]}`;
+    }
   }
   if (!target) return null;
   if (search.length === 0) return target;

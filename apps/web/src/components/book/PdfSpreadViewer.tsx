@@ -69,7 +69,7 @@ export function PdfSpreadViewer({
         setLoading(false);
       } catch {
         if (!cancelled) {
-          setError("PDF 卷件加载受阻，请刷新或切换标准纸本正文阅览。");
+          setError("PDF 加载失败，请刷新或切换到标准版阅读。");
           setLoading(false);
         }
       }

@@ -910,12 +910,12 @@ describe("R3 book_chapter 五闸：公开禁摘 / 报名 / 防剧透 / taken_dow
 // R4 /lab 零 DB
 // ---------------------------------------------------------------------------
 
-describe("R4 /lab 纯静态：7 项编目、零可点击链接、零 DB 依赖", () => {
-  it("buildLabHallView 返回 7 项且不调用 getDatabase", async () => {
+describe("R4 /lab 纯静态：6 项编目、零可点击链接、零 DB 依赖", () => {
+  it("buildLabHallView 返回 6 项且不调用 getDatabase", async () => {
     vi.mocked(getDatabase).mockClear();
     const view = buildLabHallView();
     expect(getDatabase).not.toHaveBeenCalled();
-    expect(view.items).toHaveLength(7);
+    expect(view.items).toHaveLength(6);
     expect(view.items.map((item) => item.id)).toEqual([...LAB_CATALOG_IDS]);
     for (const item of view.items) {
       expect(item.status).toBe(
@@ -926,7 +926,7 @@ describe("R4 /lab 纯静态：7 项编目、零可点击链接、零 DB 依赖",
     }
     const planning = view.items.filter((item) => item.status === "planning");
     expect(planning.map((item) => item.id)).toEqual(["pawlkmon_go"]);
-    expect(view.items.filter((item) => item.status === "coming_soon")).toHaveLength(6);
+    expect(view.items.filter((item) => item.status === "coming_soon")).toHaveLength(5);
     expect(view.title).toBe(SITE_COPY.pages.lab.title);
   });
 
@@ -935,7 +935,7 @@ describe("R4 /lab 纯静态：7 项编目、零可点击链接、零 DB 依赖",
     vi.mocked(getDatabase).mockClear();
     const { getLabHallViewCached } = await import("../apps/web/src/server/queries/lab");
     const view = await getLabHallViewCached();
-    expect(view.items).toHaveLength(7);
+    expect(view.items).toHaveLength(6);
     expect(cacheTagMock.mock.calls.flat()).toEqual(["lab"]);
     expect(getDatabase).not.toHaveBeenCalled();
   });

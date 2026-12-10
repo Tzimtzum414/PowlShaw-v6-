@@ -230,7 +230,7 @@ export function StudioSkinDrawer({
                           onLayoutPresetChange(group.presets[0]);
                         }
                       }}
-                      className="flex min-h-[44px] w-full cursor-pointer items-start justify-between gap-3 border-0 bg-transparent p-3.5 text-left"
+                      className="flex min-h-[44px] w-full cursor-pointer items-start justify-between gap-3 border-0 bg-transparent p-3.5 text-left transition-colors duration-[140ms] hover:bg-[var(--bg-whisper)]"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
@@ -261,10 +261,10 @@ export function StudioSkinDrawer({
                               type="button"
                               aria-pressed={active}
                               onClick={() => onLayoutPresetChange(presetKey)}
-                              className={`flex min-h-[44px] w-full cursor-pointer flex-col items-start border px-3 py-2 text-left transition-colors duration-[120ms] ${
+                              className={`flex min-h-[44px] w-full cursor-pointer flex-col items-start border px-3 py-2 text-left transition-colors duration-[140ms] ${
                                 active
-                                  ? "border-[var(--ink-primary)] bg-[var(--bg-whisper)] text-[var(--ink-primary)]"
-                                  : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
+                                  ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                                  : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--accent-vermilion)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
                               }`}
                             >
                               <div className="flex w-full items-center justify-between gap-2">
@@ -311,7 +311,7 @@ export function StudioSkinDrawer({
                 spellCheck={false}
                 value={rawCustomCss}
                 onChange={(e) => onRawCustomCssChange(e.target.value)}
-                placeholder={`/* 装帧手记：在此写下设计说明 */\n.verse-box {\n  border-left: 1px solid var(--ws-accent);\n  padding-left: 1.25rem;\n}`}
+                placeholder={`/* 可选设计说明 */\n.verse-box {\n  border-left: 1px solid var(--ws-accent);\n  padding-left: 1.25rem;\n}`}
                 className="w-full resize-y border border-[var(--border-control)] bg-[var(--bg-whisper)] p-3 font-[family-name:var(--font-mono)] text-[12.5px] leading-[1.6] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
               />
 

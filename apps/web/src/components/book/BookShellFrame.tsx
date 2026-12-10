@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { BinderyDock } from "@/components/bindery/BinderyDock";
+import { BackToTopButton } from "@/components/editorial/BackToTopButton";
 import { Colophon } from "@/components/editorial/Colophon";
 import { BrandMark } from "@/components/primitives/BrandMark";
 import { DayNightToggle } from "@/components/primitives/DayNightToggle";
@@ -18,6 +20,7 @@ import {
 } from "@/lib/ui/appearance";
 import { BookShellControlsProvider, useBookShellOverrides } from "@/lib/ui/book-shell-context";
 import { useClientPathname } from "@/lib/ui/client-pathname";
+import { popPreviousInAppUrl, useTrackNavigationHistory } from "@/lib/ui/nav-history";
 import {
   FONT_SIZE_STEPS_PX,
   setGlobalStandardPaper,
@@ -47,13 +50,22 @@ export interface BookShellFrameProps {
 export function BookShellFrame({ children }: Readonly<BookShellFrameProps>) {
   return (
     <BookShellControlsProvider>
+      <Suspense fallback={null}>
+        <NavigationHistoryTracker />
+      </Suspense>
       <BookShellFrameInner>{children}</BookShellFrameInner>
     </BookShellControlsProvider>
   );
 }
 
+function NavigationHistoryTracker() {
+  useTrackNavigationHistory();
+  return null;
+}
+
 function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
   useRoutePopoverCleanup();
+  const router = useRouter();
   const pathname = useClientPathname();
   const overrides = useBookShellOverrides();
   const isReadingRoomRoute = overrides?.mode === "reading_room" || pathname.startsWith("/reading/");
@@ -130,6 +142,11 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
     (isReadingRoomRoute ? P5_UI_COPY.reading.backToBookCompact : readerBar.backCompact);
   const centerTitle = overrides?.centerTitle ?? SITE_COPY.prologue.brandTitle;
 
+  const handleBack = () => {
+    const previousUrl = popPreviousInAppUrl(window.location.pathname + window.location.search);
+    router.push(previousUrl ?? backHref);
+  };
+
   const bookScopeStyle = {
     "--book-font-size": `${activeFontSizePx}px`,
   } as CSSProperties;
@@ -173,6 +190,10 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
             <Link
               href={backHref}
               aria-label={backLabel}
+              onClick={(event) => {
+                event.preventDefault();
+                handleBack();
+              }}
               className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center px-1 text-[var(--ink-primary)] no-underline"
             >
               <span className="max-[399px]:hidden">[ {backCompactLabel} ]</span>
@@ -253,6 +274,10 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
                 <span aria-hidden="true" className="h-3 w-px bg-[var(--border-hair)]" />
                 <Link
                   href={backHref}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    handleBack();
+                  }}
                   className="inline-flex min-h-[34px] shrink-0 items-center text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline [@media(pointer:coarse)]:min-h-[44px]"
                 >
                   [ {backLabel} ]
@@ -511,8 +536,8 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
                     onClick={() => selectEffectiveTheme(item.key, true)}
                     className={`min-h-[44px] cursor-pointer border px-2 text-[12px] transition-colors duration-[140ms] ${
                       active
-                        ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
-                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)]"
+                        ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] hover:border-[var(--zone-accent)] hover:bg-[var(--bg-whisper)]"
                     }`}
                   >
                     {item.label}
@@ -616,6 +641,7 @@ function BookShellFrameInner({ children }: Readonly<BookShellFrameProps>) {
           </nav>
         </div>
       </PaperDrawer>
+      <BackToTopButton />
     </div>
   );
 }

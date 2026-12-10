@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { InboxNotificationItemDto, InboxPageViewDto } from "@powlshaw/contracts";
+import { DeskAdminShell } from "@/components/desk/DeskAdminShell";
 import {
   ArictiaButton,
   DangerConfirmAction,
@@ -24,13 +25,16 @@ import { formatRetryAfterMessage, parseRetryAfterSeconds } from "@/lib/ui/rate-l
 export interface InboxAuthorMeta {
   readonly slug: string;
   readonly displayName: string;
-  readonly linkVisibility: "public_grouped" | "strictly_isolated";
   readonly hasRssToken: boolean;
 }
 
 export interface InboxClientProps {
   readonly initialInbox: InboxPageViewDto;
   readonly initialAuthors: readonly InboxAuthorMeta[];
+  readonly actor: {
+    readonly role: "member" | "curator" | "admin";
+    readonly username: string;
+  };
 }
 
 interface RevealedRssSecret {
@@ -60,7 +64,7 @@ function formatInboxTimestamp(iso: string): string {
   return iso.slice(0, 16).replace("T", " ");
 }
 
-export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClientProps>) {
+export function InboxClient({ initialInbox, initialAuthors, actor }: Readonly<InboxClientProps>) {
   const [filter, setFilter] = useState<"all" | "unread">(initialInbox.filter);
   const [selectedAuthorSlug, setSelectedAuthorSlug] = useState<string | null>(
     initialInbox.selectedAuthorSlug,
@@ -90,10 +94,6 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
       filterAbortRef.current?.abort();
     };
   }, []);
-
-  const authorVisibilityMap = new Map<string, InboxAuthorMeta["linkVisibility"]>(
-    authorsMeta.map((author) => [author.slug, author.linkVisibility]),
-  );
 
   async function handleFilterChange(
     nextFilter: "all" | "unread",
@@ -293,50 +293,37 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
   const showFilterToolbar = items.length > 0 || hasActiveFilter || loadingList;
 
   return (
-    <div className="mx-auto w-full max-w-[920px]">
-      <RouteHeadingFocus targetId="inbox-page-heading" />
-
-      <article className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-6 sm:p-8">
-        <header className="flex flex-col gap-5 border-b border-[var(--border-hair)] pb-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="m-0 mb-2 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.14em] text-[var(--accent-vermilion-ink)]">
-              {SITE_COPY.pages.inbox.eyebrow}
-            </p>
-            <h1
-              id="inbox-page-heading"
-              tabIndex={-1}
-              className="m-0 font-[family-name:var(--font-display-serif)] text-[clamp(1.6rem,2.6vw,2.1rem)] leading-[1.3] font-normal tracking-[0.03em] text-[var(--ink-primary)] outline-none"
+    <DeskAdminShell
+      activeSection="inbox"
+      role={actor.role}
+      username={actor.username}
+      title="站内消息"
+      headerActions={
+        <>
+          {unreadCount > 0 ? (
+            <PaperButton
+              variant="secondary"
+              busy={markingAll}
+              onClick={() => void handleMarkAllRead()}
             >
-              {SITE_COPY.pages.inbox.title}
-            </h1>
-          </div>
+              {SITE_COPY.pages.inbox.markAllReadAction}
+            </PaperButton>
+          ) : null}
 
-          <div className="flex flex-wrap items-center gap-3">
-            {unreadCount > 0 ? (
-              <PaperButton
-                variant="secondary"
-                busy={markingAll}
-                onClick={() => void handleMarkAllRead()}
-              >
-                {SITE_COPY.pages.inbox.markAllReadAction}
-              </PaperButton>
-            ) : null}
+          <ArictiaButton tone="ink" onClick={() => setRssDrawerOpen(true)} className="min-h-[44px]">
+            <span className="inline-flex items-center gap-1.5 font-[family-name:var(--font-ui)] text-[13px] font-medium tracking-[0.04em]">
+              <Icon name="rss" size={14} />
+              <span>{SITE_COPY.pages.inbox.rssSettingsTrigger}</span>
+            </span>
+          </ArictiaButton>
+        </>
+      }
+    >
+      <RouteHeadingFocus targetId="desk-shell-heading" />
 
-            <ArictiaButton
-              tone="ink"
-              onClick={() => setRssDrawerOpen(true)}
-              className="min-h-[44px]"
-            >
-              <span className="inline-flex items-center gap-1.5 font-[family-name:var(--font-ui)] text-[13px] font-medium tracking-[0.04em]">
-                <Icon name="rss" size={14} />
-                <span>{SITE_COPY.pages.inbox.rssSettingsTrigger}</span>
-              </span>
-            </ArictiaButton>
-          </div>
-        </header>
-
+      <div className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] p-5 shadow-[var(--shadow-sheet-subtle)] sm:p-6">
         {showFilterToolbar ? (
-          <div className="mt-4 flex flex-col gap-4 border-b border-[var(--border-hair)] pb-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-4 border-b border-[var(--border-hair)] pb-4 sm:flex-row sm:items-end sm:justify-between">
             <div
               role="tablist"
               aria-label={SITE_COPY.pages.inbox.title}
@@ -371,9 +358,7 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
                 <option value="">{P5_UI_COPY.inbox.filterAuthorAll}</option>
                 {authorsMeta.map((author) => (
                   <option key={author.slug} value={author.slug}>
-                    {author.linkVisibility === "strictly_isolated"
-                      ? `${author.displayName}（${P5_UI_COPY.reading.enrollIsolatedBadge}）`
-                      : author.displayName}
+                    {author.displayName}
                   </option>
                 ))}
               </HairlineSelect>
@@ -394,26 +379,23 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
             <EmptyState message={SITE_COPY.empty.inboxNotifications} />
           </div>
         ) : (
-          <ul className="m-0 list-none divide-y divide-[var(--border-hair)] p-0">
+          <ul className="m-0 mt-4 list-none space-y-3 p-0">
             {items.map((item) => {
               const typeLabel = P5_UI_COPY.inbox.typeLabels[item.type];
-              const recipientVisibility = item.recipientAuthor
-                ? authorVisibilityMap.get(item.recipientAuthor.slug)
-                : undefined;
               const isMarking = markingIds.has(item.notificationRef);
               const safeHref = sanitizeInternalHref(item.targetUrl);
 
               return (
                 <li
                   key={item.notificationRef}
-                  className={`border-l-2 py-4 pl-4 transition-colors duration-[120ms] ${
-                    item.isRead ? "border-l-transparent" : "border-l-[var(--accent-vermilion-ink)]"
+                  className={`border border-[var(--border-hair)] bg-[var(--bg-panel)] p-4 ${
+                    item.isRead ? "" : "border-l-2 border-l-[var(--accent-vermilion-ink)]"
                   }`}
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center border border-[var(--border-control)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                        <span className="inline-flex items-center border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2 py-0.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
                           {typeLabel}
                         </span>
 
@@ -433,9 +415,6 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
                           <span className="inline-flex items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
                             <span>·</span>
                             <span>{item.recipientAuthor.displayName}</span>
-                            {recipientVisibility === "strictly_isolated" ? (
-                              <Stamp variant="ink">{P5_UI_COPY.reading.enrollIsolatedBadge}</Stamp>
-                            ) : null}
                           </span>
                         ) : null}
 
@@ -483,7 +462,7 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
             })}
           </ul>
         )}
-      </article>
+      </div>
 
       <PaperDrawer
         open={rssDrawerOpen}
@@ -521,21 +500,17 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
             </div>
           ) : null}
 
-          {/* Section 1: Account-level RSS */}
           <section aria-labelledby="inbox-rss-account-heading">
-            <SectionRule eyebrow={P5_UI_COPY.inbox.rssAccountHeading} spacingTop="none" />
+            <SectionRule eyebrow="账号级通知订阅" spacingTop="none" />
             <h2 id="inbox-rss-account-heading" className="sr-only">
-              {P5_UI_COPY.inbox.rssAccountHeading}
+              账号级通知订阅
             </h2>
 
             <p className="m-0 mt-3 font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.7] text-[var(--ink-secondary)]">
-              {P5_UI_COPY.inbox.rssAccountDesc}
-            </p>
-            <p className="m-0 mt-2 font-[family-name:var(--font-ui)] text-[12px] font-medium leading-[1.6] text-[var(--ink-muted)]">
-              {P5_UI_COPY.inbox.isolatedAuthorNote}
+              汇总你账号下全部笔名的站内通知，可生成一条通用的订阅地址。
             </p>
 
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-3.5">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border border-[var(--border-hair)] bg-[var(--bg-panel)] p-3.5">
               <span className="inline-flex items-center gap-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
                 <Icon name="key-round" size={14} />
                 <span>
@@ -552,16 +527,14 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
                   confirmDescription={P5_UI_COPY.inbox.rssResetConfirmDesc}
                   confirmActionLabel={SITE_COPY.pages.inbox.rssResetDanger}
                   disabled={rssBusyKey !== null}
-                  onConfirm={() => handleRotateRssToken(null, P5_UI_COPY.inbox.rssAccountHeading)}
+                  onConfirm={() => handleRotateRssToken(null, "账号级通知订阅")}
                 />
               ) : (
                 <PaperButton
                   variant="primary"
                   busy={rssBusyKey === "account"}
                   disabled={rssBusyKey !== null}
-                  onClick={() =>
-                    void handleRotateRssToken(null, P5_UI_COPY.inbox.rssAccountHeading)
-                  }
+                  onClick={() => void handleRotateRssToken(null, "账号级通知订阅")}
                 >
                   {SITE_COPY.pages.inbox.rssGenerateAction}
                 </PaperButton>
@@ -569,15 +542,14 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
             </div>
           </section>
 
-          {/* Section 2: Per-author isolated RSS */}
           <section aria-labelledby="inbox-rss-authors-heading">
-            <SectionRule eyebrow={P5_UI_COPY.inbox.rssPerAuthorHeading} spacingTop="none" />
+            <SectionRule eyebrow="按笔名订阅" spacingTop="none" />
             <h2 id="inbox-rss-authors-heading" className="sr-only">
-              {P5_UI_COPY.inbox.rssPerAuthorHeading}
+              按笔名订阅
             </h2>
 
             <p className="m-0 mt-3 font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.7] text-[var(--ink-secondary)]">
-              {P5_UI_COPY.inbox.rssPerAuthorDesc}
+              为每个笔名单独生成一条订阅地址，便于分别接收对应通知。
             </p>
 
             {authorsMeta.length === 0 ? (
@@ -589,19 +561,12 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
                 {authorsMeta.map((author) => (
                   <li
                     key={author.slug}
-                    className="border border-[var(--border-hair)] bg-[var(--bg-whisper)] p-3.5"
+                    className="border border-[var(--border-hair)] bg-[var(--bg-panel)] p-3.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)]">
-                          {author.displayName}
-                        </span>
-                        {author.linkVisibility === "strictly_isolated" ? (
-                          <Stamp variant="vermilion-ink">
-                            {P5_UI_COPY.reading.enrollIsolatedBadge}
-                          </Stamp>
-                        ) : null}
-                      </div>
+                      <span className="font-[family-name:var(--font-display-serif)] text-[0.98rem] text-[var(--ink-primary)]">
+                        {author.displayName}
+                      </span>
 
                       <span className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
                         {author.hasRssToken
@@ -638,6 +603,6 @@ export function InboxClient({ initialInbox, initialAuthors }: Readonly<InboxClie
           </section>
         </div>
       </PaperDrawer>
-    </div>
+    </DeskAdminShell>
   );
 }

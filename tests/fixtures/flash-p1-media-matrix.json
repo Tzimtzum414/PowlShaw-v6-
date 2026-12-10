@@ -122,7 +122,7 @@
       "ref": "sealed-work",
       "file": "sealed.webp",
       "actor": "engagedAdmin",
-      "expect": "deny403"
+      "expect": "allow"
     },
     {
       "id": "works-sealed-contestant-admin",
@@ -130,7 +130,7 @@
       "ref": "sealed-work",
       "file": "sealed.webp",
       "actor": "contestantAdmin",
-      "expect": "deny403"
+      "expect": "allow"
     },
     {
       "id": "works-sealed-reviewer-admin",
@@ -138,7 +138,7 @@
       "ref": "sealed-work",
       "file": "sealed.webp",
       "actor": "reviewerAdmin",
-      "expect": "deny403"
+      "expect": "allow"
     },
     {
       "id": "works-sealed-withdrawn-admin",

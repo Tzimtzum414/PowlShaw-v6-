@@ -163,8 +163,8 @@ describe("author profile · 评议专栏 (D71)", () => {
   });
 });
 
-describe("author profile · 13-plane isolation", () => {
-  it("renders strictly_isolated authors with no relations and no account identifiers", async () => {
+describe("author profile · unified account aggregation", () => {
+  it("aggregates every pen name under the same account without exposing account identifiers", async () => {
     const userId = "user-isolated-0001";
     await seedUser(db.client, { id: userId, username: "isolated" });
     await seedAuthor(db.client, {
@@ -182,14 +182,14 @@ describe("author profile · 13-plane isolation", () => {
     const profile = await loadAuthorProfile(db.client, "isolated-author");
     expect(profile).not.toBeNull();
     if (!profile) return;
-    expect(profile.relatedAuthors).toEqual([]);
+    expect(profile.relatedAuthors.map(({ slug }) => slug)).toEqual(["isolated-sibling"]);
     const serialized = JSON.stringify(profile);
     expect(serialized).not.toContain(userId);
     expect(serialized).not.toContain("claimed_by_user_id");
     expect(serialized).not.toContain("data-user-id");
   });
 
-  it("links only same-account public_grouped siblings and excludes self", async () => {
+  it("links every same-account pen name and excludes self", async () => {
     const owner = await seedUser(db.client, { username: "owner" });
     const stranger = await seedUser(db.client, { username: "stranger" });
     await seedAuthor(db.client, {
@@ -219,7 +219,10 @@ describe("author profile · 13-plane isolation", () => {
     const profile = await loadAuthorProfile(db.client, "main");
     expect(profile).not.toBeNull();
     if (!profile) return;
-    expect(profile.relatedAuthors).toEqual([{ slug: "sibling", displayName: "别名" }]);
+    expect(profile.relatedAuthors.map(({ slug }) => slug).sort()).toEqual([
+      "isolated-sibling",
+      "sibling",
+    ]);
     expect(JSON.stringify(profile)).not.toContain(owner);
   });
 });
@@ -296,7 +299,7 @@ describe("author profile · 作品陈列", () => {
     const profile = await loadAuthorProfile(db.client, "works-author");
     expect(profile).not.toBeNull();
     if (!profile) return;
-    expect(profile.works.map((work) => work.slug)).toEqual(["visible-work", "anonymous-work"]);
+    expect(profile.works.map((work) => work.slug)).toEqual(["visible-work"]);
     expect(profile.works[0]?.motifTag).toBe("海");
     expect(profile.works[0]?.tags).toEqual(["海"]);
     expect(profile.works[0]?.eventBadge).toEqual({
@@ -308,7 +311,6 @@ describe("author profile · 作品陈列", () => {
     expect(profile.works[0]?.trackVariant).toBe("scifi");
     expect(profile.works[0]?.trackName).toBe("科幻");
     expect(profile.works[0]?.reviewsHref).toBe("/reviews/event-w");
-    expect(profile.works[1]?.bylines.kind).toBe("anonymous");
   });
 });
 
@@ -820,9 +822,9 @@ describe("pen-name claims · approval and rejection", () => {
     expect(result.cacheTags).toEqual(
       expect.arrayContaining(["author:decision-author", "author:winner-sibling"]),
     );
-    // The reviewer's own pen name is not part of the claimant's public group.
+    // The reviewer's own pen name is not part of the claimant's account.
     expect(result.cacheTags).not.toContain("author:reviewer-profile");
-    expect(result.cacheTags).not.toContain("author:winner-isolated");
+    expect(result.cacheTags).toContain("author:winner-isolated");
 
     const authorRow = await db.client.execute({
       sql: "SELECT claimed_by_user_id FROM authors WHERE slug = 'decision-author'",
