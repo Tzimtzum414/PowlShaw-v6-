@@ -159,7 +159,6 @@ export function ReviewWorkspaceClient({
     [initialBundle.viewerReviewedWorkSlugs, localReviewedSlugs],
   );
 
-  const activeMode: ReviewMode = manualMode ?? (isDesktop ? "silk" : "reader");
   const activeTrack = view.tracks.find((t) => t.slug === view.activeTrackSlug) ?? view.tracks[0];
   const isTeaRoomTrack = Boolean(activeTrack?.isTeaRoom);
 
@@ -186,7 +185,15 @@ export function ReviewWorkspaceClient({
     [view.teaRoomReviews.length, pinnedSelectable, workGroups],
   );
 
-  const isEventCompletelyEmpty = totalReviewCount === 0;
+  const hasVisibleWorks = workGroups.length > 0 || pinnedSelectable !== null;
+  // A track with works but no reviews is not an empty event: the directory must
+  // stay reachable. Only a track with neither works nor submission-less reviews
+  // may collapse into the event-empty state.
+  const isEventCompletelyEmpty = !hasVisibleWorks && view.teaRoomReviews.length === 0;
+  // A track with works but no reviews has nothing to draw on the silk canvas;
+  // open the reader so the directory stays visible instead of a blank canvas.
+  const activeMode: ReviewMode =
+    manualMode ?? (isDesktop && totalReviewCount > 0 ? "silk" : "reader");
   const canMemberWrite = Boolean(view.viewerState?.canWriteReview);
 
   const handleLoadMore = async () => {
@@ -381,7 +388,7 @@ export function ReviewWorkspaceClient({
       ) : null}
 
       {/* Main Content Area: Empty State vs Silk Canvas vs Magazine Book Reader */}
-      {totalReviewCount === 0 && !composerOpen ? (
+      {isEventCompletelyEmpty && !composerOpen ? (
         <div className="border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-12">
           <EmptyState
             message={siteCopy.empty.reviewsEventEmpty}

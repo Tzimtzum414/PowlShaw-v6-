@@ -8,6 +8,22 @@ import type { ReviewsIndexItem } from "@/server/reviews/queries";
 
 export const instant = false;
 
+const EDITION_NUMERALS = ["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"] as const;
+
+/** Does the title already name the edition carried by the badge (Arabic or Chinese numeral)? */
+function titleNamesEdition(title: string, displayCode: string): boolean {
+  const match = /^第(.+?)届/.exec(displayCode);
+  if (!match) return false;
+  const chinese = match[1] ?? "";
+  const index = EDITION_NUMERALS.indexOf(chinese as (typeof EDITION_NUMERALS)[number]);
+  const arabic = index >= 0 ? index + 1 : Number(chinese);
+  if (!Number.isFinite(arabic)) return false;
+  return (
+    title.includes(`第${arabic}届`) ||
+    (chinese.length > 0 && title.includes(`第${chinese}届`))
+  );
+}
+
 export async function generateMetadata(): Promise<Metadata> {
   const copy = await getResolvedSiteCopyCached();
   return {
@@ -27,7 +43,7 @@ function ReviewsCatalogList({ items }: Readonly<{ items: readonly ReviewsIndexIt
             className="ps-work-row group relative flex min-h-[54px] flex-col justify-between gap-2 px-3 py-3 text-[var(--ink-primary)] no-underline transition-colors duration-[120ms] hover:bg-[var(--bg-whisper)] sm:flex-row sm:items-baseline sm:gap-4"
           >
             <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
-              {item.displayCode && !item.eventTitle.startsWith("第") ? (
+              {item.displayCode && !titleNamesEdition(item.eventTitle, item.displayCode) ? (
                 <span className="shrink-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--accent-vermilion-ink)]">
                   {item.displayCode}
                 </span>
