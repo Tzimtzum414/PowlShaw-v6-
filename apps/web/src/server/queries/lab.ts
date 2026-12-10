@@ -43,7 +43,6 @@ const LAB_CATALOG_COPY: Record<LabCatalogId, LabCatalogCopy> = {
     lead: SITE_COPY.pages.lab.itemRelayLead,
   },
   literary_map: { title: SITE_COPY.pages.lab.itemMapTitle, lead: SITE_COPY.pages.lab.itemMapLead },
-  bp_duel: { title: SITE_COPY.pages.lab.itemBpTitle, lead: SITE_COPY.pages.lab.itemBpLead },
   pawlkmon_go: {
     title: SITE_COPY.pages.lab.itemPawlkmonTitle,
     lead: SITE_COPY.pages.lab.itemPawlkmonLead,
@@ -56,7 +55,7 @@ function statusLabelFor(status: LabCatalogStatus): string {
     : SITE_COPY.pages.lab.statusComingSoon;
 }
 
-/** 纯函数：无 DB、无 `next/headers`、无随机数；7 项顺序由 contracts 固定。 */
+/** 纯函数：无 DB、无 `next/headers`、无随机数；6 项顺序由 contracts 固定。 */
 export function buildLabHallView(): LabHallViewDto {
   return {
     eyebrow: SITE_COPY.pages.lab.eyebrow,

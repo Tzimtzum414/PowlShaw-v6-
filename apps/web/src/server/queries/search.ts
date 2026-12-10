@@ -387,6 +387,7 @@ async function searchWorksGroup(
                     FROM work_authors wa
                     JOIN authors a ON a.id = wa.author_id
                    WHERE wa.work_id = w.id AND wa.is_revealed = 1
+                      AND a.claimed_by_user_id IS NOT NULL
                       AND ${ALL_WORK_CREDITS_REVEALED_SQL}) AS byline
             FROM ${DOCUMENT_SOURCE}
             LEFT JOIN work_chapters wc
@@ -439,6 +440,7 @@ async function searchAuthorsGroup(
     sql: `SELECT a.slug, a.display_name, a.bio_markdown
             FROM authors a
            WHERE (a.display_name LIKE ? ESCAPE '\\' OR a.slug LIKE ? ESCAPE '\\')
+             AND a.claimed_by_user_id IS NOT NULL
              AND EXISTS (
                    SELECT 1
                      FROM work_authors wa

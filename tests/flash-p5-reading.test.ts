@@ -258,6 +258,33 @@ describe("progress sync", () => {
     expect(row?.completed_chapters_json).toBe("[1,2,4]");
   });
 
+  it("allows explicit progress matrix toggles to uncheck completed chapters when replaceCompleted is true", async () => {
+    const book = await seedBook({ chapters: 4 });
+    const member = await seedMember();
+    await enrollReadingBook(handle.client, member.userId, enrollInput(book.slug));
+
+    const marked = await syncReadingProgress(handle.client, member.userId, {
+      bookSlug: book.slug,
+      lastChapterIndex: 3,
+      lastScrollParagraph: 0,
+      completedChapterIndices: [1, 2, 3],
+      replaceCompleted: true,
+    });
+    expect(marked.ok).toBe(true);
+
+    const unchecked = await syncReadingProgress(handle.client, member.userId, {
+      bookSlug: book.slug,
+      lastChapterIndex: 2,
+      lastScrollParagraph: 0,
+      completedChapterIndices: [1, 2],
+      replaceCompleted: true,
+    });
+    expect(unchecked.ok).toBe(true);
+    if (!unchecked.ok) return;
+    expect(unchecked.lastChapterIndex).toBe(2);
+    expect(unchecked.completedChapterIndices).toEqual([1, 2]);
+  });
+
   it("caps completed chapters at the book length and rejects out-of-range indexes", async () => {
     const book = await seedBook({ chapters: 3 });
     const member = await seedMember();

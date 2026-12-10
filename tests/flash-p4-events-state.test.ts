@@ -185,7 +185,7 @@ describe("advanceEvent", () => {
     if (result.ok) expect(result.status).toBe("writing");
   });
 
-  it("blocks anonymous prep→writing when every staffer participates", async () => {
+  it("allows anonymous prep→writing even when the acting staffer participates", async () => {
     const { db, userId, eventId, version } = await prepEvent(true);
     await seedJudge(db, { eventId, userId });
     const result = await advanceEvent(db, {
@@ -195,8 +195,8 @@ describe("advanceEvent", () => {
       expectedVersion: version,
       now: NOW,
     });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.code).toBe("no_eligible_curator");
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.status).toBe("writing");
   });
 
   it("allows anonymous prep→writing with an independent curator", async () => {
@@ -499,7 +499,7 @@ describe("appendEventErratum", () => {
     if (ok.ok) expect(ok.errataCount).toBe(1);
   });
 
-  it("rejects a participating admin", async () => {
+  it("allows a participating admin to append an erratum", async () => {
     const { client: db } = await createP2Database();
     const admin = await seedUser(db, { role: "admin" });
     await db.execute({
@@ -514,7 +514,7 @@ describe("appendEventErratum", () => {
       { eventSlug: "p4-event", expectedVersion: 1, reason: "勘误", changesSummary: "补遗" },
       NOW,
     );
-    expect(denied.ok).toBe(false);
-    if (!denied.ok) expect(denied.code).toBe("forbidden");
+    expect(denied.ok).toBe(true);
+    if (denied.ok) expect(denied.errataCount).toBe(1);
   });
 });

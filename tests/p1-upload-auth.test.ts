@@ -134,8 +134,7 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
     });
   });
 
-  it("degrades a curator or admin who is engaged with the event to blind read-only", async () => {
-    // A curator serving as this event's judge must not see raw vote workbooks.
+  it("keeps engaged curators and admins able to import review workbooks", async () => {
     await handle.client.execute({
       sql: "INSERT INTO event_judges (id, event_id, user_id, judge_persona_alias, created_at) VALUES ('j2','e1','u-curator','judge2',?)",
       args: [NOW],
@@ -147,7 +146,7 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
         "reviews_xlsx",
         "e1",
       ),
-    ).toEqual({ ok: false, reason: "forbidden" });
+    ).toEqual({ ok: true });
 
     // An admin whose work is in the event is equally a participant.
     await handle.client.execute({
@@ -172,7 +171,7 @@ describe("authorizeUploadTarget: uploads are bound to rows the actor may write",
     });
     expect(
       await authorizeUploadTarget(handle.client, actor("u-admin", "admin"), "reviews_xlsx", "e1"),
-    ).toEqual({ ok: false, reason: "forbidden" });
+    ).toEqual({ ok: true });
   });
 });
 

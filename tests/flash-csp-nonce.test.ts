@@ -818,12 +818,11 @@ const HASH_ONLY_STATIC_ROUTES = [
 ] as const;
 
 /**
- * Non-HTML `STATIC` routes (`/api/feed/*`) that the finalizer still records as
- * `complete`, so the proxy's frozen route list contains them. They carry no
- * inline scripts; they are listed explicitly to keep the exact-set assertion
- * honest instead of loosening it.
+ * Non-HTML routes the finalizer records as `complete`. The public feed routes
+ * call `connection()` and are therefore request-scoped, so they must not show
+ * up here; only genuinely static non-HTML output belongs in this list.
  */
-const JSON_FEED_ROUTES = ["/api/feed/salon", "/api/feed/works"] as const;
+const JSON_FEED_ROUTES = [] as const;
 
 /** Every `response: "complete"` route the build must emit, hash-only. */
 const COMPLETE_BUILD_ROUTES = [...HASH_ONLY_STATIC_ROUTES, ...JSON_FEED_ROUTES].sort();

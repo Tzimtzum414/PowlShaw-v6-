@@ -1,6 +1,5 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import type { SessionActor } from "../auth/session";
-import { isAdminEngagedWithWork } from "../events/conflicts.ts";
 import { readingGateSql } from "../reading/permissions.ts";
 
 export { isAdminEngagedWithEvent, isAdminEngagedWithWork } from "../events/conflicts.ts";
@@ -58,7 +57,7 @@ export async function isWorkAuthor(
 
 /**
  * 01 §4 R4 + 04 — workRef is the immutable slug, never the work id.
- * draft_only: author or staff. submitted_sealed: author + staff not engaged.
+ * draft_only: author or staff. submitted_sealed: author or admin.
  */
 export async function resolveWorkMedia(
   client: LibsqlClient,
@@ -82,9 +81,6 @@ export async function resolveWorkMedia(
   }
   if (visibility === "submitted_sealed") {
     if (!isAuthor && !isAdmin) return DENY_FORBIDDEN;
-    if (isAdmin && !isAuthor && (await isAdminEngagedWithWork(client, workId, actor!.id))) {
-      return DENY_FORBIDDEN;
-    }
   }
   if (visibility === "members_only" && actor === null) return DENY_FORBIDDEN;
 

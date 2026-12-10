@@ -244,12 +244,12 @@ describe("media authorization matrix (fixtures/flash-p1-media-matrix.json)", () 
     });
   }
 
-  it("exposes author and engaged-admin lookups used by the policy", async () => {
+  it("keeps author lookup and retires engaged-admin denial", async () => {
     expect(await isWorkAuthor(handle.client, "w-sealed", "author1")).toBe(true);
     expect(await isWorkAuthor(handle.client, "w-sealed", "member1")).toBe(false);
-    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "judgeAdmin")).toBe(true);
-    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "contestantAdmin")).toBe(true);
-    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "reviewerAdmin")).toBe(true);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "judgeAdmin")).toBe(false);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "contestantAdmin")).toBe(false);
+    expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "reviewerAdmin")).toBe(false);
     expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "withdrawnAdmin")).toBe(false);
     expect(await isAdminEngagedWithWork(handle.client, "w-sealed", "admin1")).toBe(false);
   });

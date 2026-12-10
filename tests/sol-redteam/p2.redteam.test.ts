@@ -124,7 +124,7 @@ describe("P2 Sol — authored content boundaries", () => {
 });
 
 describe("P2 Sol — identity and reading audiences", () => {
-  it("keeps related profiles, works and public marks keyed to the selected persona rather than its account", async () => {
+  it("aggregates works, relations and public marks under one account while keeping each work's signed pen name", async () => {
     const user = await seedUser(db.client);
     const visible = await seedAuthor(db.client, { slug: "ink-main", claimedByUserId: user });
     const persona = await seedAuthor(db.client, {
@@ -151,23 +151,26 @@ describe("P2 Sol — identity and reading audiences", () => {
       loadAuthorProfile(db.client, "ink-separated"),
       reading("main-folio"),
     ]);
-    expect(outer?.works).toHaveLength(1);
-    expect(inner?.works).toHaveLength(1);
+    const workSlugs = (profile: typeof outer) => profile?.works.map(({ slug }) => slug).sort();
+    expect(workSlugs(outer)).toEqual(["main-folio", "separate-folio"]);
+    expect(workSlugs(inner)).toEqual(["main-folio", "separate-folio"]);
+    expect(outer?.readingMarks.map(({ shortMemo }) => shortMemo)).toEqual(["isolated memo 41"]);
     expect(inner?.readingMarks.map(({ shortMemo }) => shortMemo)).toEqual(["isolated memo 41"]);
-    const outerWire = JSON.stringify(outer);
-    for (const unrelatedValue of [
-      "ink-separated",
-      "Separate Ink",
-      "separate-folio",
-      "isolated memo 41",
-    ]) {
-      expect(outerWire).not.toContain(unrelatedValue);
-    }
-    // A public mark is attributed only to the chosen persona, not joined via the account.
+    expect(outer?.relatedAuthors.map(({ slug }) => slug)).toEqual(["ink-separated"]);
+    expect(inner?.relatedAuthors.map(({ slug }) => slug)).toEqual(["ink-main"]);
+    // Each work keeps the playful signature it was published under.
+    expect(outer?.works.find(({ slug }) => slug === "main-folio")?.bylines).toMatchObject({
+      kind: "signed",
+      authors: [{ slug: "ink-main" }],
+    });
+    expect(outer?.works.find(({ slug }) => slug === "separate-folio")?.bylines).toMatchObject({
+      kind: "signed",
+      authors: [{ slug: "ink-separated" }],
+    });
+    // A public mark is still attributed only to the persona chosen when it was written.
     expect(book?.markSummary?.recentMemos).toMatchObject([
       { author: { slug: "ink-separated" }, mark: { shortMemo: "isolated memo 41" } },
     ]);
-    expect(inner?.relatedAuthors).toEqual([]);
     const wire = JSON.stringify([outer, inner, book]);
     for (const privateValue of [user, persona, "fixture-private-rss-41"]) {
       expect(wire).not.toContain(privateValue);

@@ -25,8 +25,6 @@ import {
   type WorkRow,
 } from "@powlshaw/contracts";
 
-import { VISIBLE_TO_ASKBOX_RECIPIENT } from "../askbox/queries.ts";
-
 type RowRecord = Record<string, unknown>;
 type Executor = Pick<LibsqlClient, "execute">;
 
@@ -252,8 +250,24 @@ export async function loadAuthorProfile(
   if (!authorRecord) return null;
   const author = toAuthorRow(authorRecord);
 
+  // One account owns one unified public profile: every pen name under the
+  // same user aggregates here. Unclaimed historical authors stay a minimal
+  // archive scoped to their own row.
+  let scopeAuthorIds: string[] = [author.id];
+  if (author.claimed_by_user_id !== null) {
+    const siblings = await client.execute({
+      sql: `SELECT id FROM authors
+             WHERE claimed_by_user_id = ?
+             ORDER BY display_name ASC, id ASC`,
+      args: [author.claimed_by_user_id],
+    });
+    scopeAuthorIds = siblings.rows.map((row) => readString(row as RowRecord, "id"));
+    if (!scopeAuthorIds.includes(author.id)) scopeAuthorIds.push(author.id);
+  }
+  const authorIdSql = placeholders(scopeAuthorIds.length);
+
   let relatedAuthors: AuthorProfileViewDto["relatedAuthors"] = [];
-  if (author.link_visibility === "public_grouped" && author.claimed_by_user_id !== null) {
+  if (author.claimed_by_user_id !== null) {
     const candidates = await client.execute({
       sql: "SELECT * FROM authors WHERE claimed_by_user_id = ? ORDER BY display_name ASC, id ASC",
       args: [author.claimed_by_user_id],
@@ -267,15 +281,23 @@ export async function loadAuthorProfile(
   const workRows = await client.execute({
     sql: `SELECT w.*
             FROM works w
-            JOIN work_authors wa ON wa.work_id = w.id
-           WHERE wa.author_id = ?
-             AND wa.is_revealed = 1
-             AND w.visibility = 'published'
+           WHERE w.visibility = 'published'
+             AND EXISTS (
+               SELECT 1 FROM work_authors wa
+                WHERE wa.work_id = w.id
+                  AND wa.is_revealed = 1
+                  AND wa.author_id IN (${authorIdSql})
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM work_authors wa2
+                WHERE wa2.work_id = w.id
+                  AND wa2.is_revealed <> 1
+             )
            ORDER BY (w.initial_published_at IS NULL) ASC,
                     w.initial_published_at DESC,
                     w.created_at DESC,
                     w.id DESC`,
-    args: [author.id],
+    args: scopeAuthorIds,
   });
   const works = workRows.rows
     .map((row): WorkRow => toWorkRow(row))
@@ -288,7 +310,7 @@ export async function loadAuthorProfile(
       : await client.execute({
           sql: `SELECT wa.*, a.id AS author_row_id,
                        a.slug AS author_slug, a.display_name AS author_display_name,
-                       a.link_visibility
+                       a.link_visibility, a.claimed_by_user_id AS claimed_by_user_id
                   FROM work_authors wa
                   JOIN authors a ON a.id = wa.author_id
                  WHERE wa.work_id IN (${placeholders(workIds.length)})
@@ -348,14 +370,6 @@ export async function loadAuthorProfile(
     const credits = creditsByWork.get(work.id) ?? [];
     const bylines: PublicWorkBylinesDto | null = toPublicWorkBylinesDto(work, credits);
     if (bylines === null) continue;
-    // A named profile links the stage attribution to a pen; wait for full reveal
-    // when any credit on the work is under strict identity isolation.
-    if (
-      bylines.kind === "anonymous" &&
-      credits.some(({ author: credited }) => credited.link_visibility === "strictly_isolated")
-    ) {
-      continue;
-    }
     const event = eventsByWork.get(work.id);
     const entry = toWorkIndexListEntryDto({
       indexLabel: String(profileWorks.length + 1).padStart(2, "0"),
@@ -399,13 +413,13 @@ export async function loadAuthorProfile(
             JOIN event_tracks t ON t.id = r.track_id
             LEFT JOIN event_submissions s ON s.id = r.submission_id
             LEFT JOIN works w ON w.id = s.work_id
-           WHERE j.author_id = ?
+           WHERE j.author_id IN (${authorIdSql})
              AND r.judge_id IS NOT NULL
              AND r.deleted_at IS NULL
              AND w.visibility IS NOT 'members_only'
            ORDER BY r.created_at DESC, r.id DESC
            LIMIT ?`,
-    args: [author.id, PROFILE_REVIEW_CAP],
+    args: [...scopeAuthorIds, PROFILE_REVIEW_CAP],
   });
   const reviews: Array<AuthorProfileViewDto["reviews"][number]> = [];
   for (const row of reviewRows.rows) {
@@ -436,9 +450,9 @@ export async function loadAuthorProfile(
             JOIN event_judges judge ON judge.id = review.judge_id
             JOIN event_submissions submission ON submission.id = review.submission_id
             JOIN works w ON w.id = submission.work_id
-           WHERE judge.author_id = ?
+           WHERE judge.author_id IN (${authorIdSql})
              AND review.deleted_at IS NULL`,
-    args: [author.id],
+    args: scopeAuthorIds,
   });
 
   const markRows = await client.execute({
@@ -457,10 +471,10 @@ export async function loadAuthorProfile(
             FROM work_marks m
             LEFT JOIN works w ON m.target_type = 'work' AND w.id = m.target_id
             LEFT JOIN reading_books b ON m.target_type = 'reading_book' AND b.id = m.target_id
-           WHERE m.author_id = ?
+           WHERE m.author_id IN (${authorIdSql})
              AND m.is_public = 1
            ORDER BY m.updated_at DESC, m.id DESC`,
-    args: [author.id],
+    args: scopeAuthorIds,
   });
   const markWorkIds: string[] = [];
   for (const row of markRows.rows) {
@@ -519,11 +533,11 @@ export async function loadAuthorProfile(
                  b.title AS book_title
             FROM reading_essays e
             JOIN reading_books b ON b.id = e.book_id
-           WHERE e.author_id = ?
+           WHERE e.author_id IN (${authorIdSql})
              AND e.visibility = 'public'
              AND b.status <> 'taken_down'
            ORDER BY e.created_at DESC, e.id DESC`,
-    args: [author.id],
+    args: scopeAuthorIds,
   });
   const readingEssays: AuthorProfileViewDto["readingEssays"] = essayRows.rows.map((row) => {
     const record: RowRecord = row;
@@ -539,6 +553,18 @@ export async function loadAuthorProfile(
     };
   });
 
+  const askboxRecipientSql = `(
+    i.target_author_id IN (${authorIdSql}) OR (
+      i.scope_type = 'event_talk' AND i.target_author_id IS NULL AND EXISTS (
+        SELECT 1 FROM work_authors wa
+         WHERE wa.work_id = i.target_work_id AND wa.author_id IN (${authorIdSql})
+      )
+    )
+  ) AND NOT EXISTS (
+    SELECT 1 FROM askbox_mutes m
+     WHERE m.author_id IN (${authorIdSql}) AND m.muted_user_id = i.sender_user_id
+  )`;
+  const askboxArgs = [...scopeAuthorIds, ...scopeAuthorIds, ...scopeAuthorIds];
   const askboxRows = await client.execute({
     sql: `SELECT i.*,
                  w.id AS work_id,
@@ -546,10 +572,10 @@ export async function loadAuthorProfile(
                  w.visibility AS work_visibility
             FROM askbox_items i
             LEFT JOIN works w ON w.id = i.target_work_id
-           WHERE ${VISIBLE_TO_ASKBOX_RECIPIENT}
+           WHERE ${askboxRecipientSql}
              AND i.status = 'answered_public'
            ORDER BY COALESCE(i.answered_at, i.created_at) DESC, i.id DESC`,
-    args: [author.id, author.id, author.id],
+    args: askboxArgs,
   });
   const askboxWorkIds: string[] = [];
   for (const row of askboxRows.rows) {
@@ -580,8 +606,8 @@ export async function loadAuthorProfile(
     sql: `SELECT DISTINCT w.slug AS slug
             FROM askbox_items i
              JOIN works w ON w.id = i.target_work_id
-            WHERE ${VISIBLE_TO_ASKBOX_RECIPIENT}`,
-    args: [author.id, author.id, author.id],
+            WHERE ${askboxRecipientSql}`,
+    args: askboxArgs,
   });
 
   await registerProfileWorkTags([

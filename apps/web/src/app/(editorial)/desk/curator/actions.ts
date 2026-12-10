@@ -28,7 +28,6 @@ import { withWriteTransaction } from "@/server/auth/identity";
 import { getSessionActor, SESSION_COOKIE } from "@/server/auth/session";
 import { mergePendingTagsInTransaction } from "@/server/cache/pending-tags";
 import { getDatabase } from "@/server/db";
-import { isAdminEngagedWithEvent } from "@/server/events/conflicts";
 import { advanceEvent, appendEventErratum, createEvent, updateEvent } from "@/server/events/state";
 
 export type CuratorTracksPreset = "tenth_literary" | "legacy_dual" | "special_single";
@@ -115,7 +114,7 @@ function validateWorkbookCommitRow(
 async function isEventBlindConflictBlocked(
   client: Pick<Awaited<ReturnType<typeof getDatabase>>["client"], "execute">,
   eventSlug: string,
-  actorId: string,
+  _actorId: string,
 ): Promise<{
   readonly eventId: string | null;
   readonly eventTitle: string;
@@ -125,21 +124,13 @@ async function isEventBlindConflictBlocked(
     sql: "SELECT id, title, status, blind_release_mode, capabilities_config_json FROM events WHERE slug = ? LIMIT 1",
     args: [eventSlug],
   });
+  void _actorId;
   const ev = evRes.rows[0];
   if (!ev) return { eventId: null, eventTitle: "", blocked: false };
   const eventId = String(ev["id"]);
   const eventTitle = String(ev["title"] ?? "");
-  const status = String(ev["status"] ?? "");
-  const isBlindPhase =
-    status !== "talk" &&
-    status !== "archived" &&
-    (ev["blind_release_mode"] === "at_deadline" ||
-      String(ev["capabilities_config_json"] ?? "").includes('"stage_anonymous"'));
-  if (!isBlindPhase) {
-    return { eventId, eventTitle, blocked: false };
-  }
-  const engaged = await isAdminEngagedWithEvent(client as never, eventId, actorId);
-  return { eventId, eventTitle, blocked: engaged };
+  // Product decision: staff engagement never blinds editorial work.
+  return { eventId, eventTitle, blocked: false };
 }
 
 async function revalidateBestEffort(tags: readonly string[]): Promise<void> {
@@ -769,22 +760,12 @@ export async function confirmSubmissionAdvancementAction(options: {
 
     const outcome = await withWriteTransaction(staff.client, async (tx) => {
       const evRes = await tx.execute({
-        sql: "SELECT id, slug, status, blind_release_mode, capabilities_config_json FROM events WHERE slug = ? LIMIT 1",
+        sql: "SELECT id, slug FROM events WHERE slug = ? LIMIT 1",
         args: [parsed.data.eventSlug],
       });
       const ev = evRes.rows[0];
       if (!ev) return { ok: false as const, code: "not_found" as const };
       const eventId = String(ev["id"]);
-      const status = String(ev["status"]);
-      const isBlindPhase =
-        status !== "talk" &&
-        status !== "archived" &&
-        (ev["blind_release_mode"] === "at_deadline" ||
-          String(ev["capabilities_config_json"] ?? "").includes('"stage_anonymous"'));
-
-      if (isBlindPhase && (await isAdminEngagedWithEvent(tx, eventId, staff.actor.id))) {
-        return { ok: false as const, code: "forbidden" as const };
-      }
 
       const updated = await tx.execute({
         sql: `UPDATE event_submissions

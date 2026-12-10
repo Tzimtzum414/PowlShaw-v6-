@@ -155,7 +155,7 @@ describe("P2 defensive lock — public content and identity", () => {
     expect(css).toContain("#ws-id-section-title.ws-grid");
   });
 
-  it("keeps grouped and isolated author profiles separate in both directions", async () => {
+  it("aggregates every pen name under one account in both directions", async () => {
     const userId = await seedUser(db.client);
     for (const slug of ["grouped-a", "grouped-b", "isolated-pen"]) {
       await seedAuthor(db.client, {
@@ -166,12 +166,18 @@ describe("P2 defensive lock — public content and identity", () => {
     }
     const grouped = await loadAuthorProfile(db.client, "grouped-a");
     const isolated = await loadAuthorProfile(db.client, "isolated-pen");
-    expect(grouped?.relatedAuthors.map(({ slug }) => slug)).toEqual(["grouped-b"]);
-    expect(isolated?.relatedAuthors).toEqual([]);
+    expect(grouped?.relatedAuthors.map(({ slug }) => slug).sort()).toEqual([
+      "grouped-b",
+      "isolated-pen",
+    ]);
+    expect(isolated?.relatedAuthors.map(({ slug }) => slug).sort()).toEqual([
+      "grouped-a",
+      "grouped-b",
+    ]);
     expect(JSON.stringify([grouped, isolated])).not.toContain(userId);
   });
 
-  it("keeps a partially revealed credit set off public author work lists until all credits are revealed", async () => {
+  it("keeps a partially revealed work off named profiles until all credits are revealed", async () => {
     const { workId, authorSlug } = await creditedWork("joint-folio");
     const hiddenAuthor = await seedAuthor(db.client, { linkVisibility: "strictly_isolated" });
     const blindCredit = await seedWorkAuthor(db.client, {
@@ -196,7 +202,10 @@ describe("P2 defensive lock — public content and identity", () => {
       args: [blindCredit],
     });
     expect((await loadAuthorProfile(db.client, authorSlug))?.works).toMatchObject([
-      { slug: "joint-folio" },
+      {
+        slug: "joint-folio",
+        bylines: { kind: "signed", authors: [{ slug: authorSlug }] },
+      },
     ]);
   });
 

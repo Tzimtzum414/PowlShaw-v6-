@@ -2,13 +2,29 @@ import { expect, it } from "vitest";
 
 import { searchPublicGroups } from "../apps/web/src/server/queries/search";
 import { loadAuthorFeed } from "../apps/web/src/server/seo/feed";
-import { createP2Database, isoAt, seedAuthor, seedWork, seedWorkAuthor } from "./helpers/p2-db";
+import {
+  createP2Database,
+  isoAt,
+  seedAuthor,
+  seedUser,
+  seedWork,
+  seedWorkAuthor,
+} from "./helpers/p2-db";
 
 it("only attributes a public coauthored work in search hits and author feeds after all credits are revealed", async () => {
   const { client } = await createP2Database();
   try {
-    const lead = await seedAuthor(client, { slug: "reed-pen", displayName: "芦苇署名" });
-    const coauthor = await seedAuthor(client, { slug: "lake-pen", displayName: "湖水署名" });
+    const writerId = await seedUser(client, { id: "user-coauthor", username: "coauthor-account" });
+    const lead = await seedAuthor(client, {
+      slug: "reed-pen",
+      displayName: "芦苇署名",
+      claimedByUserId: writerId,
+    });
+    const coauthor = await seedAuthor(client, {
+      slug: "lake-pen",
+      displayName: "湖水署名",
+      claimedByUserId: writerId,
+    });
     const work = await seedWork(client, {
       slug: "tidal-page",
       title: "潮声",

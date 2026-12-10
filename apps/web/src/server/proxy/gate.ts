@@ -1,6 +1,6 @@
 import type { LibsqlClient } from "../../../../../packages/db/src/client";
 import { hashSessionToken } from "../auth/session";
-import { isAdminEngagedWithWork, isWorkAuthor } from "../media/access";
+import { isWorkAuthor } from "../media/access";
 import { readingGateSql } from "../reading/permissions.ts";
 import { FORBIDDEN_TARGET, LOGIN_FALLBACK } from "./internal-signature";
 
@@ -132,6 +132,16 @@ function loginRedirect(pathname: string, search: string, clearCookies: boolean):
   };
 }
 
+function publicRedirect(location: string, reason: string): ProxyDecision {
+  return {
+    kind: "redirect",
+    location,
+    privateNoStore: false,
+    clearCookies: false,
+    reason,
+  };
+}
+
 export async function resolveProxyActor(
   client: LibsqlClient,
   sessionToken: string | null,
@@ -168,8 +178,16 @@ async function gateDesk(
   }
   if (!matchesPrefix(pathname, "/desk")) return null;
   if (!actor) return loginRedirect(pathname, search, false);
-  if (matchesPrefix(pathname, "/desk/admin") && actor.role !== "admin")
+  if (matchesPrefix(pathname, "/desk/admin") && actor.role !== "admin") {
+    const curatorAdminPages = ["/desk/admin/copy", "/desk/admin/bulletins"];
+    if (
+      actor.role === "curator" &&
+      curatorAdminPages.some((prefix) => matchesPrefix(pathname, prefix))
+    ) {
+      return pass(actor, "desk_member");
+    }
     return forbidden("admin_role_required");
+  }
   if (
     matchesPrefix(pathname, "/desk/curator") &&
     actor.role !== "admin" &&
@@ -211,9 +229,7 @@ async function gateWorks(
   if (visibility === "submitted_sealed") {
     if (!actor) return forbidden("work_sealed_guest");
     if (await isWorkAuthor(client, workId, actor.id)) return pass(actor, "work_sealed_author");
-    if (actor.role === "admin" && !(await isAdminEngagedWithWork(client, workId, actor.id))) {
-      return pass(actor, "work_sealed_neutral_admin");
-    }
+    if (actor.role === "admin") return pass(actor, "work_sealed_neutral_admin");
     return forbidden("work_sealed_conflict");
   }
 
@@ -232,6 +248,94 @@ async function gateWorks(
     }
   }
   return pass(actor, "work_public");
+}
+
+/**
+ * Cache Components can commit a 200 static shell before a page-level
+ * `notFound()`/`redirect()` runs. These routes therefore need a first-byte
+ * decision in the proxy as well: unknown public slugs are real 404s, and main
+ * event slugs move to the canonical edition route before any HTML is sent.
+ */
+async function gateContentRoutes(
+  client: LibsqlClient,
+  pathname: string,
+  search: string,
+  actor: ProxyActor | null,
+): Promise<ProxyDecision | null> {
+  const segments = segmentsOf(pathname);
+  const root = segments[0];
+  if (root === "events" && segments.length === 2) {
+    const slug = segments[1]!;
+    const result = await client.execute({
+      sql: "SELECT category, slug, edition_number FROM events WHERE slug = ? LIMIT 1",
+      args: [slug],
+    });
+    const event = result.rows[0];
+    if (!event) return deny(404, "event_not_found", { noindex: true });
+    if (event["category"] === "powlshaw_main") {
+      const target =
+        event["edition_number"] === null || event["edition_number"] === undefined
+          ? String(event["slug"])
+          : String(event["edition_number"]);
+      return publicRedirect(
+        `/powlshaw/${encodeURIComponent(target)}${search}`,
+        "main_event_redirect",
+      );
+    }
+    return pass(actor, "event_public");
+  }
+
+  if (root === "powlshaw" && segments.length === 2) {
+    const edition = segments[1]!;
+    const result = /^\d+$/u.test(edition)
+      ? await client.execute({
+          sql: `SELECT 1 FROM events
+                 WHERE category = 'powlshaw_main' AND edition_number = ?
+                 LIMIT 1`,
+          args: [Number.parseInt(edition, 10)],
+        })
+      : await client.execute({
+          sql: `SELECT 1 FROM events
+                 WHERE category = 'powlshaw_main' AND slug = ?
+                 LIMIT 1`,
+          args: [decodePathSegment(edition)],
+        });
+    return result.rows.length > 0
+      ? pass(actor, "powlshaw_edition")
+      : deny(404, "edition_not_found", { noindex: true });
+  }
+
+  if (root === "reviews" && segments.length === 2) {
+    const result = await client.execute({
+      sql: "SELECT 1 FROM events WHERE slug = ? LIMIT 1",
+      args: [decodePathSegment(segments[1]!)],
+    });
+    return result.rows.length > 0
+      ? pass(actor, "reviews_event_public")
+      : deny(404, "reviews_event_not_found", { noindex: true });
+  }
+
+  if (root === "salon" && segments[1] === "threads" && segments.length === 3) {
+    const result = await client.execute({
+      sql: "SELECT visibility FROM salon_posts WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+      args: [decodePathSegment(segments[2]!)],
+    });
+    const post = result.rows[0];
+    if (!post || (post["visibility"] === "members_only" && actor === null)) {
+      return deny(404, "salon_thread_not_found", { noindex: true });
+    }
+    return pass(actor, "salon_thread_public");
+  }
+
+  return null;
+}
+
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }
 
 async function gateReading(
@@ -259,7 +363,7 @@ async function gateReading(
       args: [slug],
     });
     const book = overview.rows[0];
-    if (!book) return pass(actor, "reading_book_not_found_passthrough");
+    if (!book) return deny(404, "reading_book_not_found", { noindex: true });
     if (book["status"] === "taken_down") return forbidden("reading_book_taken_down");
     return pass(actor, "reading_overview");
   }
@@ -278,7 +382,7 @@ async function gateReading(
     args: [chapterIndex, actor.id, slug],
   });
   const row = result.rows[0];
-  if (!row) return pass(actor, "reading_book_not_found_passthrough");
+  if (!row) return deny(404, "reading_book_not_found", { noindex: true });
   if (row["status"] === "taken_down") return forbidden("reading_book_taken_down");
   const enrolled = row["enrollment_id"] !== null;
   if (Number(row["can_read"]) !== 1) {
@@ -315,6 +419,9 @@ export async function evaluateGate(input: GateInput): Promise<ProxyDecision> {
       if (desk.kind === "redirect") desk.clearCookies = clearCookies;
       return desk;
     }
+
+    const content = await gateContentRoutes(client, pathname, search, actor);
+    if (content) return { ...content, clearCookies } as ProxyDecision;
 
     const reading = await gateReading(client, pathname, search, actor);
     if (reading) return { ...reading, clearCookies } as ProxyDecision;
