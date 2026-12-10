@@ -18,6 +18,7 @@
     "test": "vitest run",
     "db:fk-check": "node scripts/db-fk-check.mjs",
     "migration:verify": "node --import ./scripts/ts-run.mjs apps/web/scripts/verify-migration.ts",
+    "search:repair": "node --import ./scripts/ts-run.mjs apps/web/scripts/repair-search-index.ts",
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm db:fk-check"
   },
   "devDependencies": {

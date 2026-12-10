@@ -462,7 +462,7 @@ describe("reading book admin bridge", () => {
 });
 
 describe("book-scoped essay workspace bridge", () => {
-  it("returns only own essays and unlocked own highlights; expands public or own essays", async () => {
+  it("lists only own essays and unlocked own highlights; expands public, members-only and own essays", async () => {
     await seedEnrollment(1, 1);
     const essayId = await seedReadingEssay(db, {
       bookId,
@@ -518,7 +518,11 @@ describe("book-scoped essay workspace bridge", () => {
     expect(await loadExpandedReadingEssay(db, otherId, bookSlug, essayId)).toMatchObject({
       essayRef: essayId,
     });
-    expect(await loadExpandedReadingEssay(db, otherId, bookSlug, privateEssayId)).toBeNull();
+    // 07 §4 R4 audit fix: `members_only` means any signed-in member, not the
+    // author alone (the route already required a session above).
+    expect(await loadExpandedReadingEssay(db, otherId, bookSlug, privateEssayId)).toMatchObject({
+      essayRef: privateEssayId,
+    });
     expect(await loadExpandedReadingEssay(db, memberId, bookSlug, privateEssayId)).toMatchObject({
       essayRef: privateEssayId,
     });

@@ -7,6 +7,7 @@ export default tseslint.config(
       "**/.next/**",
       "**/coverage/**",
       "**/.local-data/**",
+      "**/.localdata/**",
       "**/.local-storage/**",
       "**/.shared-local-data/**",
       "**/.shared-local-storage/**",

@@ -328,7 +328,7 @@ describe("getReviewEventView", () => {
     expect(JSON.stringify(view)).not.toContain("user-member");
   });
 
-  it("caps pages and reports a cursor only when overflowing", async () => {
+  it("returns the full read model and reports no next page", async () => {
     const f = await fixture();
     for (let index = 0; index < 125; index += 1) {
       await seedReview(f.db, {
@@ -342,7 +342,10 @@ describe("getReviewEventView", () => {
       });
     }
     const view = await getReviewEventView(f.db, { eventSlug: "review-event", now: NOW });
-    expect(view!.nextCursor).not.toBeNull();
+    expect(view!.nextCursor).toBeNull();
+    expect(view!.workGroups).toHaveLength(1);
+    expect(view!.workGroups[0]!.reviews).toHaveLength(128);
+    expect(view!.teaRoomReviews).toHaveLength(0);
     expect(view!.matrixRows[0]!.cellsByReviewerKey).toBeDefined();
   });
 });

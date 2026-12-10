@@ -40,8 +40,6 @@ import { loadWorkCreditsByWorkIds } from "../works/credits.ts";
 
 export { extractVisibleText };
 
-const PAGE_SIZE = 30;
-
 interface EventRowLite {
   readonly id: string;
   readonly slug: string;
@@ -84,6 +82,7 @@ export interface ReviewsIndexItem {
   readonly eventSlug: string;
   readonly eventTitle: string;
   readonly category: EventCategory;
+  readonly editionNumber: number | null;
   readonly displayCode: string;
   readonly status: EventStatus;
   readonly workCount: number;
@@ -118,6 +117,10 @@ export async function getReviewsIndexView(client: LibsqlClient): Promise<Reviews
   const specialEvents: ReviewsIndexItem[] = [];
   const countsById = await loadEventCountsById(client);
   for (const row of rows) {
+    // The archived friendship events live inside their edition's main volume as a
+    // track; their standalone pages stay reachable, but they are not catalog
+    // rows. This mirrors the event catalogue filter (`legacy-[2-7]-friendship`).
+    if (/^legacy-[2-7]-friendship$/.test(row.slug)) continue;
     const counts = countsById.get(row.id);
     if (!counts || counts.reviewCount === 0) continue;
     const { workCount, reviewCount, longReviewCount } = counts;
@@ -125,6 +128,7 @@ export async function getReviewsIndexView(client: LibsqlClient): Promise<Reviews
       eventSlug: row.slug,
       eventTitle: row.title,
       category: row.category,
+      editionNumber: row.edition_number,
       displayCode: editionCode(row),
       status: row.status,
       workCount,
@@ -397,6 +401,13 @@ function emptyView(event: EventDto): ReviewEventViewDto {
  * Per-event review view (`06 §3`). Both desktop matrix and mobile silk canvas
  * consume the same DTO; the server folds free-alias bodies before the review
  * deadline for a viewer who has not submitted that work.
+ *
+ * The projection is complete for the active track: every visible work group,
+ * every visible review, and every submission-less review is returned. The
+ * reader batches its own rendering, so a core-side truncation only made the
+ * tail unreachable (e.g. works #31..N of a 39-work round). Measured worst case
+ * is legacy-4 prelim-open: 23 works / 359 reviews / 540,301 bytes (~527 KiB)
+ * serialized per active track; the whole DTO is cached per event.
  */
 export async function getReviewEventView(
   client: LibsqlClient,
@@ -433,6 +444,31 @@ export async function getReviewEventView(
     workRows.rows.map((row) => s(row["id"])),
   );
 
+  // Resolve every readable work once, so the per-track counts and the rendered
+  // rows share one visibility decision. A theme root track and its round tracks
+  // may carry the same `track_variant`; counting by variant made every sibling
+  // report the active track's work count.
+  const visibleWorks: Array<{
+    readonly row: WorkRow & { readonly track_id: string };
+    readonly bylines: NonNullable<ReturnType<typeof toPublicWorkBylinesDto>>;
+  }> = [];
+  const workCountByTrack = new Map<string, number>();
+  for (const raw of workRows.rows) {
+    const work = raw as unknown as WorkRow & { track_id: string };
+    const workCredits = credits.get(work.id) ?? [];
+    const bylines = toPublicWorkBylinesDto(work, workCredits);
+    if (bylines === null) continue;
+    const workRevealed = workCredits.every((credit) => credit.credit.is_revealed === 1);
+    if (!scopeReadable(work.visibility, workRevealed)) continue;
+    visibleWorks.push({ row: work, bylines });
+    workCountByTrack.set(work.track_id, (workCountByTrack.get(work.track_id) ?? 0) + 1);
+  }
+  const freeReviewCountByTrack = new Map<string, number>();
+  for (const row of reviews) {
+    if (row.submission_id !== null) continue;
+    freeReviewCountByTrack.set(row.track_id, (freeReviewCountByTrack.get(row.track_id) ?? 0) + 1);
+  }
+
   const citationBySource = new Map<string, CitationRow[]>();
   const citationByTarget = new Map<string, CitationRow[]>();
   for (const citation of citations) {
@@ -458,23 +494,53 @@ export async function getReviewEventView(
     secondByReview.set(second.review_id, list);
   }
 
-  const activeTrack =
-    tracks.find((track) => track.slug === options.trackSlug) ??
+  // The bare event URL must open a track that actually has something to read.
+  // Historical editions carry theme root tracks (`奇幻组`/`科幻组`) sorted before
+  // their round tracks and holding no submissions, so "first non-tea-room"
+  // landed on an empty page. A track with no visible work and no submission-less
+  // review is not offered at all; an explicit `?track=` pointing at one falls
+  // back to the default instead of presenting an empty tab.
+  const trackHasContent = (track: TrackRow): boolean =>
+    (workCountByTrack.get(track.id) ?? 0) > 0 || (freeReviewCountByTrack.get(track.id) ?? 0) > 0;
+  const requestedTrack =
+    options.trackSlug === undefined
+      ? undefined
+      : tracks.find((track) => track.slug === options.trackSlug);
+  const defaultTrack =
+    tracks.find((track) => (workCountByTrack.get(track.id) ?? 0) > 0) ??
+    tracks.find((track) => (freeReviewCountByTrack.get(track.id) ?? 0) > 0) ??
     tracks.find((track) => track.is_tea_room !== 1) ??
     tracks[0]!;
+  const activeTrack =
+    requestedTrack !== undefined && trackHasContent(requestedTrack) ? requestedTrack : defaultTrack;
+  // Keep the active track in the DTO even when the whole event is empty, so the
+  // reader always has a valid `activeTrackSlug` to fall back to.
+  const visibleTracks = tracks.filter(
+    (track) => trackHasContent(track) || track.id === activeTrack.id,
+  );
 
   const reviewsByWork = new Map<string, ReviewJoinRow[]>();
   const teaRoomReviews: ReviewEntryViewDto[] = [];
+  // 06 §3.1 / D71 anti-conformity: before the review deadline a member who has
+  // not written any review for this event must not read peer bodies, including
+  // submission-less entries that have no work scope to check. Guests stay
+  // unfolded by spec; judges and the explicit reveal override bypass the fold.
+  const foldTeaRoomReviews =
+    isBeforeReviewDeadline &&
+    options.revealFolded !== true &&
+    viewer !== null &&
+    !viewer.isEventJudge &&
+    viewer.myEditableReviewRefs.length === 0;
   const reviewerTrailMap = new Map<
     string,
     { judgeDisplayName: string; authorLink: PublicAuthorLinkDto | null; reviewCount: number }
   >();
   const trackCounts = new Map<string, number>();
-  let visibleWorkReviewCount = 0;
 
   for (const row of reviews) {
     if (row.submission_id === null) {
       if (row.track_id !== activeTrack.id) continue;
+      if (foldTeaRoomReviews) continue;
       const entry = buildEntry(row, [], [], []);
       if (entry !== null) teaRoomReviews.push(entry);
       continue;
@@ -483,12 +549,11 @@ export async function getReviewEventView(
       (credit) => credit.credit.is_revealed === 1,
     );
     if (!scopeReadable(row.work_visibility, allRevealed)) continue;
+    trackCounts.set(row.track_id, (trackCounts.get(row.track_id) ?? 0) + 1);
     if (row.track_id !== activeTrack.id) continue;
     const list = reviewsByWork.get(row.work_id ?? "") ?? [];
     list.push(row);
     reviewsByWork.set(row.work_id ?? "", list);
-    trackCounts.set(row.track_id, (trackCounts.get(row.track_id) ?? 0) + 1);
-    visibleWorkReviewCount += 1;
 
     const trail = trailKeyFor(row, activeTrack.slug);
     if (!reviewerTrailMap.has(trail)) {
@@ -517,21 +582,14 @@ export async function getReviewEventView(
   const blind =
     isBlindEvent(eventRow, nowIso) ||
     [...credits.values()].some((bylines) => bylines.some(({ credit }) => credit.is_revealed !== 1));
-  const rows = blind
-    ? workRows.rows
-        .map((row) => ({ row, key: blindOrderKey(eventRow.id, s(row["id"])) }))
-        .sort((a, b) => a.key.localeCompare(b.key))
-        .map(({ row }) => row)
-    : workRows.rows;
+  const orderedWorks = blind
+    ? [...visibleWorks].sort((a, b) =>
+        blindOrderKey(eventRow.id, a.row.id).localeCompare(blindOrderKey(eventRow.id, b.row.id)),
+      )
+    : visibleWorks;
   let index = 0;
-  for (const raw of rows) {
-    const work = raw as unknown as WorkRow & { track_id: string };
+  for (const { row: work, bylines } of orderedWorks) {
     if (work.track_id !== activeTrack.id) continue;
-    const workCredits = credits.get(work.id) ?? [];
-    const bylines = toPublicWorkBylinesDto(work, workCredits);
-    if (bylines === null) continue;
-    const workRevealed = workCredits.every((credit) => credit.credit.is_revealed === 1);
-    if (!scopeReadable(work.visibility, workRevealed)) continue;
     index += 1;
     const workReviewRows = reviewsByWork.get(work.id) ?? [];
     const folded =
@@ -607,16 +665,13 @@ export async function getReviewEventView(
     });
   }
 
-  const trackDtos = tracks.map((track) => {
-    const trackWorks = matrixRows.filter(
-      (row) => row.entry.kind === "work" && row.entry.trackVariant === track.track_variant,
-    ).length;
+  const trackDtos = visibleTracks.map((track) => {
     return {
       slug: track.slug,
       name: track.name,
       variant: track.track_variant,
       isTeaRoom: track.is_tea_room === 1,
-      workCount: trackWorks,
+      workCount: workCountByTrack.get(track.id) ?? 0,
       reviewCount: trackCounts.get(track.id) ?? 0,
     };
   });
@@ -644,10 +699,12 @@ export async function getReviewEventView(
       authorLink: meta.authorLink,
       reviewCount: meta.reviewCount,
     })),
-    matrixRows: matrixRows.slice(0, PAGE_SIZE * 4),
-    workGroups: workGroups.slice(0, PAGE_SIZE),
-    teaRoomReviews: teaRoomReviews.slice(0, PAGE_SIZE),
-    nextCursor: visibleWorkReviewCount > PAGE_SIZE * 4 ? String(PAGE_SIZE * 4) : null,
+    matrixRows,
+    workGroups,
+    teaRoomReviews,
+    // The contract field stays (`string | null`), but this projection is no
+    // longer paged: everything visible is already in the arrays above.
+    nextCursor: null,
     viewerState,
   };
 }

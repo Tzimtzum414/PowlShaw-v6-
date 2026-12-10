@@ -453,6 +453,10 @@ describe("production build wiring", () => {
     for (const dynamicRoute of [...PER_REQUEST_NONCE_ROUTES, "/desk", "/authors/me"]) {
       expect(completeRoutes).not.toContain(dynamicRoute);
     }
+    // The feeds read the DB behind `connection()`: no build snapshot, no manifest entry.
+    for (const requestTimeRoute of REQUEST_TIME_NON_HTML_ROUTES) {
+      expect(completeRoutes).not.toContain(requestTimeRoute);
+    }
 
     // Everything else derived from the build must match: recompute the finalizer's
     // shell discovery independently and require set equality with the proxy
@@ -482,6 +486,10 @@ describe("production build wiring", () => {
     const proxyHashes = proxyChunk.match(/'sha256-[A-Za-z0-9+/]{43}='/g) ?? [];
     expect([...proxyHashes].sort()).toEqual([...hashes].sort());
     expect(proxyChunk).toContain([...COMPLETE_BUILD_ROUTES, "/feed.xml"].sort().join(","));
+    // The frozen list is exactly the complete routes plus the `/feed.xml` rewrite
+    // target: a request-time feed reappearing here would mean a stale build hash.
+    const frozenRouteList = (proxyChunk.match(/\/_forbidden[^"]*/) ?? [""])[0].split(",");
+    expect(frozenRouteList.sort()).toEqual([...COMPLETE_BUILD_ROUTES, "/feed.xml"].sort());
     for (const token of [
       PHASE0_CSP_SCRIPT_SRC_PLACEHOLDER,
       PHASE0_CSP_POLICY_PREFIX_PLACEHOLDER,
@@ -818,15 +826,25 @@ const HASH_ONLY_STATIC_ROUTES = [
 ] as const;
 
 /**
- * Non-HTML `STATIC` routes (`/api/feed/*`) that the finalizer still records as
- * `complete`, so the proxy's frozen route list contains them. They carry no
- * inline scripts; they are listed explicitly to keep the exact-set assertion
- * honest instead of loosening it.
+ * Request-time, non-HTML routes that must never be baked into a build snapshot.
+ * Each handler awaits `connection()` before its `'use cache'` feed read, so Next
+ * renders the body per request and records no `prerender-manifest.json` entry at
+ * all — the finalizer therefore cannot freeze them into the proxy's hash-only
+ * route list. They are non-HTML, so they carry no inline scripts and never need
+ * a nonce CSP (`shouldApplyHtmlNonceCsp` excludes `/api/*` and `/feed.xml`).
+ *
+ * Asserted absent from both the manifest and the frozen proxy list below, so a
+ * regression back to a prerendered `STATIC` feed fails loudly instead of being
+ * silently tolerated.
  */
-const JSON_FEED_ROUTES = ["/api/feed/salon", "/api/feed/works"] as const;
+const REQUEST_TIME_NON_HTML_ROUTES = ["/api/feed/salon", "/api/feed/works"] as const;
 
-/** Every `response: "complete"` route the build must emit, hash-only. */
-const COMPLETE_BUILD_ROUTES = [...HASH_ONLY_STATIC_ROUTES, ...JSON_FEED_ROUTES].sort();
+/**
+ * Every `response: "complete"` route the build must emit, hash-only. Request-time
+ * routes (`REQUEST_TIME_NON_HTML_ROUTES`) are excluded on purpose: they have no
+ * build-time body, so there is no hash-authorized shell to protect.
+ */
+const COMPLETE_BUILD_ROUTES = [...HASH_ONLY_STATIC_ROUTES].sort();
 
 function hashOf(script: string): string {
   return "'sha256-" + createHash("sha256").update(script).digest("base64") + "'";
