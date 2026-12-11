@@ -391,6 +391,22 @@ Set-Location "e:\Tzimtzum\powlshaw-core"; git rebase main
 
 配置好真实 **Turso Cloud（`hkg1`/`sin1`）**、**Cloudflare R2 三私有桶**与**成都轻量节点**凭证后：
 
+#### 第 0 步：云端空库首启（一次性）
+
+```powershell
+Set-Location "e:\Tzimtzum\powlshaw"
+# 1) 只读门禁：迁移是否齐、是否已有在用管理员、是否混入 seed-local 演示数据；有阻塞项即非零退出
+node --import ./scripts/ts-run.mjs apps/web/scripts/db-bootstrap.ts
+# 2) 首次开通：自动补齐迁移；仅在库中没有任何在用管理员时建号，既有行永不覆盖
+$env:POWLSHAW_ADMIN_USERNAME="<首个管理员用户名>"
+$env:POWLSHAW_ADMIN_PASSWORD="<至少 12 位，建号后立即清空>"
+$env:POWLSHAW_BOOTSTRAP_CONFIRM="1"
+node --import ./scripts/ts-run.mjs apps/web/scripts/db-bootstrap.ts --apply
+Remove-Item Env:POWLSHAW_ADMIN_PASSWORD
+```
+
+门禁报 `demo_rows` 时不要上线：该库混入了 `seed-local` 固定夹具行，应按「空库 → 迁移 → 导入」重建，而不是带着演示数据修补。迁移与建号完成后再进入下面的导入与演练。
+
 1. **P7-Flash（DSH 切 `ds4.1flash` 新会话）**：
 ```text
 当前已配置真实 Preview 云端凭据。请按 @docs/handoff/DS41FLASH-EXECUTION-SPEC.md 的【P7】章节执行：编写 tests/p7-destructive-drills.test.ts 四项破坏性演练测试脚手架，执行两阶段（--phase=works → --phase=reviews）全量 816 份历史档案上云导入与云端五闭环基础冒烟，跑通 pnpm verify 与 pnpm build 后提交并覆写 docs/handoff/relay-flash-to-sol.md。
