@@ -57,6 +57,13 @@ const SEASON_GLYPHS = [
   [/春|spring/iu, "春"],
 ] as const;
 
+function activityYear(row: EventCatalogEntry): number {
+  const meta = EVENT_ACTIVITY_META[row.slug];
+  if (meta !== undefined) return meta.year;
+  const match = /(20\d{2})/u.exec(`${row.title} ${row.slug}`);
+  return match?.[1] === undefined ? 0 : Number.parseInt(match[1], 10);
+}
+
 function extractSeasonGlyph(row: EventCatalogEntry): string {
   const meta = EVENT_ACTIVITY_META[row.slug];
   if (meta !== undefined) return meta.season;
@@ -116,7 +123,12 @@ function buildCategoryWheelItems(
 
   const sorted = [...rows]
     .filter((row) => row.workCount > 0)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.sortOrder - a.sortOrder);
+    .sort(
+      (a, b) =>
+        activityYear(b) - activityYear(a) ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.sortOrder - a.sortOrder,
+    );
   return sorted.map((row) => {
     const glyph = extractSeasonGlyph(row);
     const sup = extractTwoDigitYear(row);
@@ -306,14 +318,21 @@ export async function loadEventVolumePageBundle(options: {
       (row) => row.status === "writing" || row.status === "review" || row.status === "talk",
     );
     if (targetEntry === undefined) {
-      const latestEdition = catalog.reduce<number | null>(
-        (max, row) =>
-          row.editionNumber !== null && (max === null || row.editionNumber > max)
-            ? row.editionNumber
-            : max,
-        null,
-      );
-      targetEntry = latestEdition === null ? undefined : selectEditionEntry(listed, latestEdition);
+      if (options.category === "special_event") {
+        // Activities read newest-first by real run year, so the default page is
+        // the latest activity rather than whatever was imported last.
+        targetEntry = listed.find((row) => row.slug === wheelItems[0]?.id);
+      } else {
+        const latestEdition = catalog.reduce<number | null>(
+          (max, row) =>
+            row.editionNumber !== null && (max === null || row.editionNumber > max)
+              ? row.editionNumber
+              : max,
+          null,
+        );
+        targetEntry =
+          latestEdition === null ? undefined : selectEditionEntry(listed, latestEdition);
+      }
     }
   } else if (options.category === "powlshaw_main" && /^\d+$/.test(rawParam)) {
     const edNum = Number.parseInt(rawParam, 10);

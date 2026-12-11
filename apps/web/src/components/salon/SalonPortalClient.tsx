@@ -56,7 +56,7 @@ export function SalonPortalClient({ view }: Readonly<SalonPortalClientProps>) {
           >
             {salonCopy.title}
           </h1>
-          <p className="mt-2.5 mb-0 max-w-[44rem] font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.84] text-[var(--ink-secondary)]">
+          <p className="mt-2.5 mb-0 max-w-[44rem] font-[family-name:var(--font-marginalia)] text-[0.95rem] leading-[1.84] text-[var(--ink-secondary)]">
             {salonCopy.lead}
           </p>
         </header>

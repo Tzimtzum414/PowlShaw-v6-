@@ -3,6 +3,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { connection } from "next/server";
 import { CACHE_TAGS } from "@powlshaw/contracts";
 import { RouteHeadingFocus } from "@/components/primitives/RouteHeadingFocus";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { P3_UI_COPY } from "@/config/site-copy";
 import { getResolvedSiteCopyCached } from "@/lib/ui/site-copy-server";
 import { getDatabase } from "@/server/db";
@@ -122,6 +123,12 @@ export default async function AboutPage() {
       className="mx-auto min-h-[52vh] w-full max-w-[42rem] border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-6 py-8 sm:px-10"
     >
       <RouteHeadingFocus targetId="about-page-heading" />
+      <BreadcrumbBar
+        items={[
+          { label: "首页", href: "/home" },
+          { label: copy.pages.about.eyebrow || P3_UI_COPY.about.pageTitle },
+        ]}
+      />
 
       <header className="border-b border-[var(--border-hair)] pb-5">
         <h1

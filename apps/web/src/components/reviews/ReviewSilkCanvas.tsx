@@ -145,28 +145,65 @@ function Mark({ kind, active = false }: { kind: InkNode["kind"]; active?: boolea
       width="24"
       height="24"
       viewBox="0 0 24 24"
-      className={`shrink-0 ${kind === "work" || active ? "text-[var(--accent-vermilion)]" : "text-[var(--ink-secondary)]"}`}
+      className="shrink-0"
     >
       {kind === "work" ? (
         <>
           <circle
             cx="12"
             cy="12"
-            r="8.5"
-            stroke="currentColor"
-            strokeWidth="0.9"
+            r="8.4"
+            stroke="color-mix(in oklab, var(--ink-primary) 55%, transparent)"
+            strokeWidth="1"
             fill="var(--surface-mark-reading)"
           />
-          <circle cx="12" cy="12" r="3.5" fill="currentColor" />
+          <g
+            stroke="color-mix(in oklab, var(--ink-primary) 40%, transparent)"
+            strokeWidth="0.8"
+            fill="none"
+          >
+            <path d="M4.6 12A8.4 8.4 0 0 0 19.4 12" />
+            <path d="M3.6 12H20.4" />
+          </g>
+          <circle cx="12" cy="12" r="2.4" fill="var(--accent-vermilion)" />
         </>
       ) : (
-        <g stroke="currentColor" strokeWidth="1.35" fill="none">
-          <circle cx="12" cy="12" r="4.7" fill="var(--bg-page)" />
-          <path d="M12 2.8v3 M12 18.2v3 M3 12h3 M18 12h3" />
-        </g>
+        <>
+          <circle
+            cx="12"
+            cy="12"
+            r="7.4"
+            fill="var(--bg-page)"
+            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 45%, transparent)"
+            strokeWidth="1"
+          />
+          <g
+            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 30%, transparent)"
+            strokeWidth="0.8"
+            fill="none"
+          >
+            <path d="M12 4.6A3.2 7.4 0 0 1 12 19.4" />
+            <path d="M12 4.6A3.2 7.4 0 0 0 12 19.4" />
+          </g>
+          <circle
+            cx="12"
+            cy="12"
+            r="2"
+            fill="none"
+            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 45%, transparent)"
+            strokeWidth="0.8"
+          />
+        </>
       )}
       {active && (
-        <circle cx="12" cy="12" r="10.7" fill="none" stroke="currentColor" strokeDasharray="2 3" />
+        <circle
+          cx="12"
+          cy="12"
+          r="10.4"
+          fill="none"
+          stroke="color-mix(in oklab, var(--accent-vermilion) 35%, transparent)"
+          strokeWidth="1"
+        />
       )}
     </svg>
   );
@@ -579,23 +616,20 @@ export function ReviewSilkCanvas({
                   aria-label={copy.title}
                   className="pointer-events-none absolute inset-0 h-full w-full"
                 >
-                  <g aria-hidden="true" fill="none" stroke="var(--border-hair)">
+                  <g aria-hidden="true" fill="none" stroke="var(--ink-primary)">
                     <ellipse
                       cx="500"
                       cy="500"
                       rx="435"
                       ry="416"
+                      strokeOpacity="0.08"
                       vectorEffect="non-scaling-stroke"
                     />
-                    <ellipse
-                      cx="500"
-                      cy="500"
-                      rx="327"
-                      ry="316"
-                      strokeDasharray="3 7"
+                    <path
+                      d="M65 500H935 M500 84V916"
+                      strokeOpacity="0.12"
                       vectorEffect="non-scaling-stroke"
                     />
-                    <path d="M65 500H935 M500 84V916" vectorEffect="non-scaling-stroke" />
                   </g>
                   {visibleEdges.map((edge) => {
                     const ref = edge.review.reviewRef,
@@ -606,14 +640,29 @@ export function ReviewSilkCanvas({
                           d={d}
                           fill="none"
                           stroke={
-                            highlighted.has(ref)
-                              ? "var(--accent-vermilion)"
-                              : "var(--border-control)"
+                            selected.has(ref)
+                              ? "color-mix(in oklab, var(--accent-vermilion) 34%, transparent)"
+                              : highlighted.has(ref)
+                                ? "color-mix(in oklab, var(--ink-muted) 40%, transparent)"
+                                : "color-mix(in oklab, var(--ink-muted) 26%, transparent)"
                           }
-                          strokeWidth={highlighted.has(ref) ? 2 : 0.8}
-                          strokeDasharray={selected.has(ref) ? "8 2" : undefined}
+                          strokeWidth={selected.has(ref) ? 1.1 : 0.7}
+                          strokeDasharray={selected.has(ref) ? undefined : "1.5 6"}
+                          strokeLinecap="round"
                           vectorEffect="non-scaling-stroke"
                         />
+                        {selected.has(ref) && (
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke="var(--accent-vermilion)"
+                            strokeWidth={1.6}
+                            strokeDasharray="10 190"
+                            strokeLinecap="round"
+                            vectorEffect="non-scaling-stroke"
+                            className="ps-silk-travel"
+                          />
+                        )}
                         {!arranging && (
                           <path
                             d={d}
@@ -626,7 +675,7 @@ export function ReviewSilkCanvas({
                             tabIndex={0}
                             aria-label={edgeLabel(edge)}
                             aria-pressed={selected.has(ref)}
-                            className="pointer-events-[stroke] cursor-pointer focus-visible:stroke-[var(--border-control)] [@media(pointer:coarse)]:stroke-[44px]"
+                            className="cursor-pointer [pointer-events:stroke] focus-visible:stroke-[var(--border-control)] [@media(pointer:coarse)]:stroke-[44px]"
                             onPointerEnter={(e) => {
                               if (e.pointerType !== "touch")
                                 setPreview({ kind: "thread", id: ref });

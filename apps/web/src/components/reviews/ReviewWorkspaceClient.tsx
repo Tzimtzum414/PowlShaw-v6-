@@ -17,6 +17,7 @@ import {
   revealPeerReviewsAction,
 } from "@/app/(editorial)/reviews/[eventSlug]/actions";
 import { WashiAskbox } from "@/components/askbox/WashiAskbox";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { ArictiaButton, EmptyState, IndexTab } from "@/components/primitives";
 import { ReviewBookReader } from "@/components/reviews/ReviewBookReader";
 import {
@@ -309,6 +310,13 @@ export function ReviewWorkspaceClient({
       data-review-reveal-accepted={peersRevealed ? "1" : "0"}
       className="flex min-h-[68vh] flex-col gap-6"
     >
+      <BreadcrumbBar
+        items={[
+          { label: "首页", href: "/home" },
+          { label: SITE_COPY.pages.reviews.overviewTitle, href: "/reviews" },
+          { label: view.event.title },
+        ]}
+      />
       {/* Top Dual-Mode Switcher + Track Switcher + Strictly Member-Only Write Review CTA */}
       <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
         <div className="flex flex-wrap items-center gap-4">

@@ -88,7 +88,7 @@ export function SalonThreadsClient({
             >
               {salonCopy.threadsHeading}
             </h1>
-            <p className="mt-1.5 mb-0 max-w-[42rem] font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)]">
+            <p className="mt-1.5 mb-0 max-w-[42rem] font-[family-name:var(--font-marginalia)] text-[0.9rem] leading-[1.75] text-[var(--ink-secondary)]">
               {salonCopy.lead}
             </p>
           </div>

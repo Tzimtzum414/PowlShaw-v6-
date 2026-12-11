@@ -239,11 +239,11 @@ export function HomeEditorialExperience({
               >
                 {homeCopy.recentWorksEyebrow}
               </h2>
-              <Link
-                href="/search"
-                className="ps-sweep-link border-b border-[var(--border-control)] pb-0.5 font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] no-underline"
-              >
-                {homeCopy.viewAllWorksLink}
+              <Link href="/search" className="ps-spine-action">
+                <span>{homeCopy.viewAllWorksLink}</span>
+                <span aria-hidden="true" className="ps-spine-action__arrow">
+                  →
+                </span>
               </Link>
             </div>
 
@@ -270,8 +270,8 @@ export function HomeEditorialExperience({
                           {work.indexLabel}
                         </span>
                         <div className="flex min-w-0 items-baseline gap-3 sm:contents">
-                          <span className="ps-work-row-title truncate font-[family-name:var(--font-display-serif)] text-[1rem] tracking-[0.02em] text-[var(--ink-primary)] sm:col-start-2 sm:row-start-1 sm:text-center">
-                            {work.title}
+                          <span className="min-w-0 truncate font-[family-name:var(--font-display-serif)] text-[1rem] tracking-[0.02em] text-[var(--ink-primary)] sm:col-start-2 sm:row-start-1 sm:w-fit sm:justify-self-center sm:text-center">
+                            <span className="ps-work-row-title">{work.title}</span>
                           </span>
                           {work.isFinalist ? (
                             <Stamp
@@ -320,11 +320,11 @@ export function HomeEditorialExperience({
             >
               {homeCopy.chronicleEyebrow}
             </h2>
-            <Link
-              href="/powlshaw"
-              className="ps-sweep-link border-b border-[var(--border-control)] pb-0.5 font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] no-underline"
-            >
-              {p3.chronicleAllMainLink}
+            <Link href="/powlshaw" className="ps-spine-action">
+              <span>{p3.chronicleAllMainLink}</span>
+              <span aria-hidden="true" className="ps-spine-action__arrow">
+                →
+              </span>
             </Link>
           </div>
 
@@ -345,12 +345,11 @@ export function HomeEditorialExperience({
             >
               {homeCopy.chronicleSpecialLabel}
             </h2>
-            <Link
-              href="/events"
-              data-tone="core"
-              className="ps-sweep-link border-b border-[var(--border-control)] pb-0.5 font-[family-name:var(--font-body-serif)] text-[0.875rem] text-[var(--ink-secondary)] no-underline"
-            >
-              {p3.chronicleAllEventsLink}
+            <Link href="/events" className="ps-spine-action">
+              <span>{p3.chronicleAllEventsLink}</span>
+              <span aria-hidden="true" className="ps-spine-action__arrow">
+                →
+              </span>
             </Link>
           </div>
 

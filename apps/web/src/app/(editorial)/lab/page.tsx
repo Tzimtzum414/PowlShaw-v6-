@@ -48,7 +48,7 @@ export default async function LabHallPage() {
           >
             {view.title}
           </h1>
-          <p className="mt-3 mb-0 max-w-[44rem] font-[family-name:var(--font-body-serif)] text-[0.95rem] leading-[1.86] text-[var(--ink-secondary)]">
+          <p className="mt-3 mb-0 max-w-[44rem] font-[family-name:var(--font-marginalia)] text-[0.95rem] leading-[1.86] text-[var(--ink-secondary)]">
             {view.lead}
           </p>
         </header>
@@ -91,7 +91,7 @@ export default async function LabHallPage() {
                     {item.statusLabel}
                   </span>
                 </div>
-                <p className="m-0 pl-[2.15rem] font-[family-name:var(--font-body-serif)] text-[0.9rem] leading-[1.82] text-[var(--ink-secondary)]">
+                <p className="m-0 pl-[2.15rem] font-[family-name:var(--font-marginalia)] text-[0.9rem] leading-[1.82] text-[var(--ink-secondary)]">
                   {item.lead}
                 </p>
               </li>

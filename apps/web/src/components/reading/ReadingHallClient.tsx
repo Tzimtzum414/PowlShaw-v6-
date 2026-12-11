@@ -10,6 +10,7 @@ import {
   SectionRule,
   Stamp,
 } from "@/components/primitives";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { formatSiteCopy, P5_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import type { PublicReadingBookListItemDto } from "@/server/reading/queries";
 import type { ReadingHallPrivateContext } from "@/app/(editorial)/reading/_data";
@@ -101,6 +102,7 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
   return (
     <div className="flex flex-col gap-[var(--spacing-2)]">
       <RouteHeadingFocus targetId="reading-hall-heading" />
+      <BreadcrumbBar items={[{ label: "首页", href: "/home" }, { label: readingCopy.title }]} />
       <header className="border-b border-[var(--border-hair)] pb-5">
         <h1
           id="reading-hall-heading"
@@ -109,7 +111,7 @@ export function ReadingHallClient({ books, privateContext }: Readonly<ReadingHal
         >
           {readingCopy.title}
         </h1>
-        <p className="m-0 mt-2 max-w-[46em] font-[family-name:var(--font-body-serif)] text-[0.96rem] leading-[1.8] text-[var(--ink-secondary)]">
+        <p className="m-0 mt-2 max-w-[46em] font-[family-name:var(--font-marginalia)] text-[0.96rem] leading-[1.8] text-[var(--ink-secondary)]">
           {readingCopy.lead}
         </p>
       </header>

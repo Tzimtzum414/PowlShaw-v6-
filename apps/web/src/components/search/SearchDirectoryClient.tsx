@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
 import { useRouter } from "next/navigation";
 import {
   SEARCH_PUBLIC_GROUPS,
@@ -200,7 +201,7 @@ export function SearchDirectoryClient({
           </span>
           <Link
             href={`/works/${encodeURIComponent(item.slug)}`}
-            className="ps-work-row-title truncate font-[family-name:var(--font-display-serif)] text-[1rem] text-[var(--ink-primary)] underline decoration-transparent underline-offset-[0.22em] transition-colors hover:text-[var(--accent-vermilion-ink)] hover:decoration-[var(--accent-vermilion-ink)]"
+            className="ps-work-row-title truncate font-[family-name:var(--font-display-serif)] text-[1rem] text-[var(--ink-primary)] transition-colors hover:text-[var(--accent-vermilion-ink)]"
           >
             {item.title}
           </Link>
@@ -242,6 +243,8 @@ export function SearchDirectoryClient({
   return (
     <div className={`flex flex-col gap-6 ${basket.count > 0 ? "pb-28" : "pb-6"}`}>
       <RouteHeadingFocus targetId="search-page-heading" />
+
+      <BreadcrumbBar items={[{ label: "首页", href: "/home" }, { label: searchCopy.title }]} />
 
       {/* Header */}
       <header className="flex flex-col gap-2 border-b border-[var(--border-hair)] pb-5">
