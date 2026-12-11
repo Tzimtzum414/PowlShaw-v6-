@@ -5,6 +5,13 @@ import Link from "next/link";
 import type { LiteraryClockQuoteDto } from "@powlshaw/contracts";
 import { CALVINO_CLOCK_FALLBACK_LINES } from "@/config/site-copy";
 
+/**
+ * Per-minute memo shared across mounts: React StrictMode mounts this widget twice
+ * in development and the endpoint is deterministic per minute, so the second
+ * mount reuses the first answer instead of firing a duplicate request.
+ */
+let clockMemo: { hhmm: string; quotes: readonly LiteraryClockQuoteDto[] } | null = null;
+
 export interface LiteraryClockWidgetProps {
   readonly initialQuote: LiteraryClockQuoteDto | null;
 }
@@ -56,7 +63,6 @@ export function LiteraryClockWidget({ initialQuote }: Readonly<LiteraryClockWidg
 
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
 
     const syncClock = async () => {
       const { hhmm, display } = formatCurrentHhmm(new Date());
@@ -65,13 +71,21 @@ export function LiteraryClockWidget({ initialQuote }: Readonly<LiteraryClockWidg
         setCalvinoLine(pickCalvinoFallback(hhmm));
       }
       try {
-        const res = await fetch(`/api/literary-clock?hhmm=${encodeURIComponent(hhmm)}`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as { quotes?: readonly LiteraryClockQuoteDto[] };
+        const data =
+          clockMemo?.hhmm === hhmm
+            ? clockMemo
+            : await (async () => {
+                const res = await fetch(`/api/literary-clock?hhmm=${encodeURIComponent(hhmm)}`);
+                if (!res.ok) return null;
+                const payload = (await res.json()) as {
+                  quotes?: readonly LiteraryClockQuoteDto[];
+                };
+                clockMemo = { hhmm, quotes: payload.quotes ?? [] };
+                return clockMemo;
+              })();
+        if (!data) return;
         const matched =
-          data.quotes?.find((entry) => entry.kind === "matched" && entry.workSlug !== null) ?? null;
+          data.quotes.find((entry) => entry.kind === "matched" && entry.workSlug !== null) ?? null;
         if (active) {
           setQuote(matched);
         }
@@ -87,7 +101,6 @@ export function LiteraryClockWidget({ initialQuote }: Readonly<LiteraryClockWidg
 
     return () => {
       active = false;
-      controller.abort();
       window.clearInterval(timer);
     };
   }, []);
