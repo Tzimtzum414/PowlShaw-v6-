@@ -16,6 +16,19 @@
 所以按「不可再生的内容必须进版本库」处理。文件只含作品正文，不含评委姓名、
 `reviewer_user_id` 或任何后台字段。
 
+## 落本地默认库
+
+没有任何 `TURSO_DATABASE_URL` / `POWLSHAW_DB_URL` 时，应用读的是
+`.local-data/local.db`（`resolveDatabaseConfig` 的兜底）。把修正后的库搬过去要用
+SQLite 的 `VACUUM INTO` 而不是复制文件，否则 WAL 里未落盘的部分会丢：
+
+```js
+const src = createClient({ url: "file:<repo>/.local-data/preview-v7.db" });
+await src.execute("VACUUM INTO '<repo>/.local-data/local.db'"); // 目标文件必须不存在
+```
+
+落完再对本库跑一次 `--dry-run`：`0 change(s)` 即表示本地库与修正清单同态。
+
 ## 使用
 
 ```powershell
