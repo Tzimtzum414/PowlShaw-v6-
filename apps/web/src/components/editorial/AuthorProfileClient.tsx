@@ -468,7 +468,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
             <div
               role="list"
               aria-label={copy.tabReading}
-              className="flex flex-wrap items-center gap-1.5"
+              className="flex flex-wrap items-center gap-0.5"
             >
               {displayedMarks.map((mark, idx) => {
                 const isSelected = selectedMarkIndex === idx;
@@ -491,12 +491,12 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
                         setEditingMemo(false);
                         setMemoNotice(null);
                       }}
-                      className="inline-flex min-h-[20px] min-w-[20px] cursor-pointer items-center justify-center border-0 bg-transparent p-0 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                      className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center border-0 bg-transparent p-2"
                     >
                       <span
-                        className={`inline-flex h-[20px] w-[20px] items-center justify-center border font-[family-name:var(--font-en)] text-[12px] tabular-nums transition-transform duration-[120ms] ${cellClass} ${
+                        className={`inline-flex h-[28px] w-[28px] items-center justify-center border font-[family-name:var(--font-en)] text-[12px] tabular-nums transition-transform duration-[120ms] ${cellClass} ${
                           isSelected
-                            ? "outline-1 outline-offset-1 outline-[var(--accent-vermilion)]"
+                            ? "outline-2 outline-offset-2 outline-[var(--ink-primary)]"
                             : ""
                         }`}
                       >
@@ -510,7 +510,7 @@ export function AuthorProfileClient({ profile }: Readonly<AuthorProfileClientPro
 
             {/* Soft Paper Light-Card for Selected Dot Cell (`max-w-xl border-l-2 border-vermilion`, `D75` owner memo edit) */}
             {selectedMark ? (
-              <div className="max-w-xl border border-[var(--border-hair)] bg-[var(--bg-sheet)] p-4 shadow-[var(--shadow-sheet-subtle)]">
+              <div className="max-w-xl border border-[var(--border-hair)] border-l-2 border-l-[var(--accent-vermilion)] bg-[var(--bg-whisper)] p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <Link
                     href={
