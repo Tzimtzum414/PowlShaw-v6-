@@ -1101,237 +1101,243 @@ function CuratorDetailView({
       </div>
 
       {activeTab === "config" ? (
-        <form
-          id="curator-config-form"
-          onSubmit={(e) => void handleSaveConfig(e)}
-          className="space-y-5"
-        >
-          <FormCard title="基本信息">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <HairlineInput
-                label={copy.slugLabel}
-                value={form.slug}
-                disabled
-                className="font-[family-name:var(--font-mono)]"
-              />
-
-              <HairlineInput
-                label={copy.titleLabel}
-                required
-                maxLength={160}
-                value={form.title}
-                disabled={configBusy}
-                onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
-              />
-
-              <HairlineSelect
-                label={copy.categoryLabel}
-                value={form.category}
-                disabled={configBusy || isStarted}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    category: e.target.value as EventCategory,
-                  }))
-                }
-              >
-                <option value="powlshaw_main">{copy.categoryMain}</option>
-                <option value="special_event">{copy.categorySpecial}</option>
-              </HairlineSelect>
-
-              <HairlineInput
-                label={copy.editionNumberLabel}
-                type="number"
-                min={1}
-                max={999}
-                value={form.editionNumber}
-                disabled={configBusy || isStarted}
-                onChange={(e) => setForm((prev) => ({ ...prev, editionNumber: e.target.value }))}
-                className="font-[family-name:var(--font-mono)]"
-              />
-
-              <HairlineInput
-                label={copy.coverNumeralLabel}
-                maxLength={8}
-                value={form.coverNumeral}
-                disabled={configBusy}
-                onChange={(e) => setForm((prev) => ({ ...prev, coverNumeral: e.target.value }))}
-              />
-
-              <HairlineSelect
-                label={copy.emblemLabel}
-                value={form.emblemAssetKey}
-                disabled={configBusy}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    emblemAssetKey: e.target.value as EventEmblemAssetKey | "",
-                  }))
-                }
-              >
-                <option value="">—</option>
-                {TOWER_TONE_KEYS.map((tone) => (
-                  <option key={tone} value={tone}>
-                    {copy.emblemNames[tone]}
-                  </option>
-                ))}
-              </HairlineSelect>
-            </div>
-          </FormCard>
-
-          <FormCard title="时间安排">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <HairlineInput
-                label={copy.writingDeadlineLabel}
-                type="datetime-local"
-                value={form.writingDeadlineAt}
-                disabled={configBusy}
-                error={deadlineErrors.writing}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, writingDeadlineAt: e.target.value }))
-                }
-              />
-
-              <HairlineInput
-                label={copy.reviewDeadlineLabel}
-                type="datetime-local"
-                value={form.reviewDeadlineAt}
-                disabled={configBusy}
-                error={deadlineErrors.review}
-                onChange={(e) => setForm((prev) => ({ ...prev, reviewDeadlineAt: e.target.value }))}
-              />
-            </div>
-
-            {event.status === "review" ? (
-              <div className="mt-4 border-t border-[var(--border-hair)] pt-4">
-                <div className="flex flex-wrap items-end gap-3">
-                  <HairlineInput
-                    label={copy.newWritingDeadlineLabel}
-                    type="datetime-local"
-                    value={reopenWritingDeadline}
-                    disabled={lifecycleBusy}
-                    error={deadlineErrors.reopenWriting}
-                    onChange={(e) => setReopenWritingDeadline(e.target.value)}
-                    containerClassName="min-w-[240px] flex-1"
-                  />
-                  <PaperButton
-                    type="button"
-                    variant="secondary"
-                    busy={lifecycleBusy}
-                    onClick={() => void handleAdvanceStatus("writing", reopenWritingDeadline)}
-                  >
-                    {copy.reopenWritingAction}
-                  </PaperButton>
-                </div>
-              </div>
-            ) : null}
-          </FormCard>
-
-          <FormCard title="评议与展示设置">
-            <div className="space-y-4">
+        <div role="tabpanel" aria-label={copy.editEventHeading}>
+          <form
+            id="curator-config-form"
+            onSubmit={(e) => void handleSaveConfig(e)}
+            className="space-y-5"
+          >
+            <FormCard title="基本信息">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <HairlineSelect
-                  label={copy.visibilityModeLabel}
-                  value={form.visibilityMode}
-                  disabled={configBusy || isStarted}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      visibilityMode: e.target.value as EventVisibilityMode,
-                    }))
-                  }
-                >
-                  <option value="public_signed">{copy.visibilityPublicSigned}</option>
-                  <option value="stage_anonymous">{copy.visibilityStageAnonymous}</option>
-                </HairlineSelect>
+                <HairlineInput
+                  label={copy.slugLabel}
+                  value={form.slug}
+                  disabled
+                  className="font-[family-name:var(--font-mono)]"
+                />
+
+                <HairlineInput
+                  label={copy.titleLabel}
+                  required
+                  maxLength={160}
+                  value={form.title}
+                  disabled={configBusy}
+                  onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
+                />
 
                 <HairlineSelect
-                  label={copy.blindReleaseModeLabel}
-                  value={form.blindReleaseMode}
+                  label={copy.categoryLabel}
+                  value={form.category}
                   disabled={configBusy || isStarted}
                   onChange={(e) =>
                     setForm((prev) => ({
                       ...prev,
-                      blindReleaseMode: e.target.value as EventBlindReleaseMode,
+                      category: e.target.value as EventCategory,
                     }))
                   }
                 >
-                  <option value="immediate">{copy.blindImmediate}</option>
-                  <option value="at_deadline">{copy.blindAtDeadline}</option>
+                  <option value="powlshaw_main">{copy.categoryMain}</option>
+                  <option value="special_event">{copy.categorySpecial}</option>
+                </HairlineSelect>
+
+                <HairlineInput
+                  label={copy.editionNumberLabel}
+                  type="number"
+                  min={1}
+                  max={999}
+                  value={form.editionNumber}
+                  disabled={configBusy || isStarted}
+                  onChange={(e) => setForm((prev) => ({ ...prev, editionNumber: e.target.value }))}
+                  className="font-[family-name:var(--font-mono)]"
+                />
+
+                <HairlineInput
+                  label={copy.coverNumeralLabel}
+                  maxLength={8}
+                  value={form.coverNumeral}
+                  disabled={configBusy}
+                  onChange={(e) => setForm((prev) => ({ ...prev, coverNumeral: e.target.value }))}
+                />
+
+                <HairlineSelect
+                  label={copy.emblemLabel}
+                  value={form.emblemAssetKey}
+                  disabled={configBusy}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      emblemAssetKey: e.target.value as EventEmblemAssetKey | "",
+                    }))
+                  }
+                >
+                  <option value="">—</option>
+                  {TOWER_TONE_KEYS.map((tone) => (
+                    <option key={tone} value={tone}>
+                      {copy.emblemNames[tone]}
+                    </option>
+                  ))}
                 </HairlineSelect>
               </div>
+            </FormCard>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[var(--border-hair)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
-                  <input
-                    type="checkbox"
-                    checked={form.allowOfflineKeywordsDisplay}
-                    disabled={configBusy}
+            <FormCard title="时间安排">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <HairlineInput
+                  label={copy.writingDeadlineLabel}
+                  type="datetime-local"
+                  value={form.writingDeadlineAt}
+                  disabled={configBusy}
+                  error={deadlineErrors.writing}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, writingDeadlineAt: e.target.value }))
+                  }
+                />
+
+                <HairlineInput
+                  label={copy.reviewDeadlineLabel}
+                  type="datetime-local"
+                  value={form.reviewDeadlineAt}
+                  disabled={configBusy}
+                  error={deadlineErrors.review}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, reviewDeadlineAt: e.target.value }))
+                  }
+                />
+              </div>
+
+              {event.status === "review" ? (
+                <div className="mt-4 border-t border-[var(--border-hair)] pt-4">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <HairlineInput
+                      label={copy.newWritingDeadlineLabel}
+                      type="datetime-local"
+                      value={reopenWritingDeadline}
+                      disabled={lifecycleBusy}
+                      error={deadlineErrors.reopenWriting}
+                      onChange={(e) => setReopenWritingDeadline(e.target.value)}
+                      containerClassName="min-w-[240px] flex-1"
+                    />
+                    <PaperButton
+                      type="button"
+                      variant="secondary"
+                      busy={lifecycleBusy}
+                      onClick={() => void handleAdvanceStatus("writing", reopenWritingDeadline)}
+                    >
+                      {copy.reopenWritingAction}
+                    </PaperButton>
+                  </div>
+                </div>
+              ) : null}
+            </FormCard>
+
+            <FormCard title="评议与展示设置">
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <HairlineSelect
+                    label={copy.visibilityModeLabel}
+                    value={form.visibilityMode}
+                    disabled={configBusy || isStarted}
                     onChange={(e) =>
                       setForm((prev) => ({
                         ...prev,
-                        allowOfflineKeywordsDisplay: e.target.checked,
+                        visibilityMode: e.target.value as EventVisibilityMode,
                       }))
                     }
-                  />
-                  <span>{copy.allowOfflineKeywordsLabel}</span>
-                </label>
+                  >
+                    <option value="public_signed">{copy.visibilityPublicSigned}</option>
+                    <option value="stage_anonymous">{copy.visibilityStageAnonymous}</option>
+                  </HairlineSelect>
 
-                <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[var(--border-hair)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
-                  <input
-                    type="checkbox"
-                    checked={form.enablePassTicket}
-                    disabled={configBusy}
+                  <HairlineSelect
+                    label={copy.blindReleaseModeLabel}
+                    value={form.blindReleaseMode}
+                    disabled={configBusy || isStarted}
                     onChange={(e) =>
-                      setForm((prev) => ({ ...prev, enablePassTicket: e.target.checked }))
+                      setForm((prev) => ({
+                        ...prev,
+                        blindReleaseMode: e.target.value as EventBlindReleaseMode,
+                      }))
                     }
-                  />
-                  <span>{copy.enablePassTicketLabel}</span>
-                </label>
+                  >
+                    <option value="immediate">{copy.blindImmediate}</option>
+                    <option value="at_deadline">{copy.blindAtDeadline}</option>
+                  </HairlineSelect>
+                </div>
 
-                <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[var(--border-hair)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
-                  <input
-                    type="checkbox"
-                    checked={form.requireSubmissionAudit}
-                    disabled={configBusy}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, requireSubmissionAudit: e.target.checked }))
-                    }
-                  />
-                  <span>{copy.requireSubmissionAuditLabel}</span>
-                </label>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[var(--border-hair)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={form.allowOfflineKeywordsDisplay}
+                      disabled={configBusy}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          allowOfflineKeywordsDisplay: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{copy.allowOfflineKeywordsLabel}</span>
+                  </label>
+
+                  <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[var(--border-hair)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={form.enablePassTicket}
+                      disabled={configBusy}
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, enablePassTicket: e.target.checked }))
+                      }
+                    />
+                    <span>{copy.enablePassTicketLabel}</span>
+                  </label>
+
+                  <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[var(--border-hair)] px-3.5 py-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={form.requireSubmissionAudit}
+                      disabled={configBusy}
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, requireSubmissionAudit: e.target.checked }))
+                      }
+                    />
+                    <span>{copy.requireSubmissionAuditLabel}</span>
+                  </label>
+                </div>
+
+                <TalkThreadSelector
+                  value={form.talkSummaryThreadId}
+                  salonThreads={salonThreads}
+                  disabled={configBusy}
+                  onChange={(talkSummaryThreadId) =>
+                    setForm((prev) => ({ ...prev, talkSummaryThreadId }))
+                  }
+                />
               </div>
+            </FormCard>
 
-              <TalkThreadSelector
-                value={form.talkSummaryThreadId}
-                salonThreads={salonThreads}
+            <FormCard title="活动导语">
+              <HairlineTextarea
+                label={copy.manifestoLabel}
+                rows={6}
+                maxLength={20000}
+                value={form.manifestoMarkdown}
                 disabled={configBusy}
-                onChange={(talkSummaryThreadId) =>
-                  setForm((prev) => ({ ...prev, talkSummaryThreadId }))
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, manifestoMarkdown: e.target.value }))
                 }
               />
+            </FormCard>
+
+            <div className="flex justify-end">
+              <ArictiaButton type="submit" tone="zone" disabled={configBusy}>
+                <span>
+                  {configBusy ? SITE_COPY.chrome.status.loadingDelayed : copy.saveEventAction}
+                </span>
+              </ArictiaButton>
             </div>
-          </FormCard>
-
-          <FormCard title="活动导语">
-            <HairlineTextarea
-              label={copy.manifestoLabel}
-              rows={6}
-              maxLength={20000}
-              value={form.manifestoMarkdown}
-              disabled={configBusy}
-              onChange={(e) => setForm((prev) => ({ ...prev, manifestoMarkdown: e.target.value }))}
-            />
-          </FormCard>
-
-          <div className="flex justify-end">
-            <ArictiaButton type="submit" tone="zone" disabled={configBusy}>
-              <span>
-                {configBusy ? SITE_COPY.chrome.status.loadingDelayed : copy.saveEventAction}
-              </span>
-            </ArictiaButton>
-          </div>
-        </form>
+          </form>
+        </div>
       ) : null}
 
       {activeTab === "config" && (event.errata.length > 0 || canAppendErrata) ? (

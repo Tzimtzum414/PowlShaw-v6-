@@ -274,7 +274,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                       role="tab"
                       aria-selected={active}
                       onClick={() => setFilter(option.key)}
-                      className={`inline-flex min-h-[36px] cursor-pointer items-center border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[120ms] ${
+                      className={`inline-flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] cursor-pointer items-center border px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[120ms] ${
                         active
                           ? "border-[var(--accent-vermilion)] bg-[var(--surface-mark-reading)] text-[var(--accent-vermilion-ink)]"
                           : "border-[var(--border-hair)] bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
@@ -345,7 +345,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                             {isReadable ? (
                               <Link
                                 href={`/works/${encodeURIComponent(work.slug)}`}
-                                className="inline-flex min-h-[38px] items-center px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+                                className="inline-flex min-h-[38px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center px-2 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
                               >
                                 阅读
                               </Link>
@@ -385,7 +385,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
             <div className="flex flex-wrap items-center gap-2">
               <Link
                 href="/authors/me"
-                className="inline-flex min-h-[36px] items-center gap-1 border border-[var(--border-control)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)]"
+                className="inline-flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center gap-1 border border-[var(--border-control)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)]"
               >
                 统一主页 <Icon name="arrow-up-right" size={12} />
               </Link>
@@ -393,7 +393,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                 <button
                   type="button"
                   onClick={() => setAskboxDrawerOpen(true)}
-                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-hair)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 >
                   <Icon name="inbox" size={13} />
                   {P4_UI_COPY.askbox.manageDrawerTrigger}
@@ -440,7 +440,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
                     </span>
                     <Link
                       href={`/authors/${encodeURIComponent(author.slug)}`}
-                      className="inline-flex min-h-[36px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
+                      className="inline-flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
                     >
                       查看主页 <Icon name="arrow-up-right" size={12} />
                     </Link>
@@ -466,7 +466,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
             </div>
             <Link
               href="/desk/claims"
-              className="inline-flex min-h-[36px] items-center border border-[var(--border-control)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)]"
+              className="inline-flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center border border-[var(--border-control)] bg-[var(--bg-panel)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:border-[var(--ink-primary)]"
             >
               {P2_UI_COPY.desk.claimsNavLink}
             </Link>
@@ -558,7 +558,7 @@ export function DeskOverviewClient({ initialData }: Readonly<DeskOverviewClientP
               <button
                 type="button"
                 onClick={() => setShowPasswords((prev) => !prev)}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                className="inline-flex min-h-[40px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] cursor-pointer items-center gap-1.5 px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               >
                 <Icon name={showPasswords ? "eye-off" : "eye"} size={14} />
                 {showPasswords

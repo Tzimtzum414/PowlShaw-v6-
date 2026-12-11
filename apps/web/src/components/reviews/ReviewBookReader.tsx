@@ -94,6 +94,8 @@ function workBylineLabel(group: ReviewWorkGroupDto): string {
     .join(" · ");
 }
 
+type ReaderFilterKey = "all" | "long" | "cited_or_seconded" | "unreviewed";
+
 export function ReviewBookReader({
   eventSlug,
   activeTrackSlug,
@@ -146,6 +148,7 @@ export function ReviewBookReader({
   const [secondedSet, setSecondedSet] = useState<ReadonlySet<string>>(
     () => new Set(viewerState?.mySecondedReviewRefs ?? []),
   );
+  const [filter, setFilter] = useState<ReaderFilterKey>("all");
   const [secondingRefs, setSecondingRefs] = useState<ReadonlySet<string>>(() => new Set());
   const [secondDeltaMap, setSecondDeltaMap] = useState<Record<string, number>>({});
   const [expandedPostscripts, setExpandedPostscripts] = useState<Record<string, boolean>>({});
@@ -413,6 +416,21 @@ export function ReviewBookReader({
     activeGroup.work.reviewCount > 0 &&
     activeGroup.reviews.length === 0,
   );
+
+  // Non-scoring filter (`06 §3.1`: 全部 / 仅看重评 / 被引述或有附议 / 我未评).
+  const filteredReviews = useMemo(() => {
+    if (!activeGroup) return [];
+    const list = activeGroup.reviews;
+    if (filter === "long") return list.filter((r) => r.isLongReview);
+    if (filter === "cited_or_seconded") {
+      return list.filter((r) => r.incomingCitations.length > 0 || r.seconds.length > 0);
+    }
+    if (filter === "unreviewed") {
+      if (activeWorkSlug && viewerReviewedWorkSlugs.includes(activeWorkSlug)) return [];
+      return list;
+    }
+    return list;
+  }, [activeGroup, activeWorkSlug, filter, viewerReviewedWorkSlugs]);
 
   useEffect(() => {
     if (!focusedReviewRef) return;
@@ -739,12 +757,52 @@ export function ReviewBookReader({
                 <StatusNotice variant={actionNotice.variant}>{actionNotice.text}</StatusNotice>
               ) : null}
 
+              {/* Non-Scoring Filter Strip (hidden while folded or with zero reviews, `refactoring-ui §8.4`) */}
+              {!isFoldedActiveGroup && activeGroup.reviews.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hair)] pb-3">
+                  {(
+                    [
+                      { key: "all", label: revCopy.filterAll },
+                      { key: "long", label: revCopy.filterLongOnly },
+                      { key: "cited_or_seconded", label: revCopy.filterCitedOrSeconded },
+                      ...(viewerState
+                        ? [{ key: "unreviewed" as const, label: revCopy.filterUnreviewedByMe }]
+                        : []),
+                    ] as const
+                  ).map((opt) => {
+                    const active = filter === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setFilter(opt.key)}
+                        className={`inline-flex min-h-[44px] cursor-pointer items-center border px-3 font-[family-name:var(--font-ui)] text-[12px] font-medium transition-colors duration-[140ms] lg:min-h-[38px] ${
+                          active
+                            ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                            : "border-[var(--border-hair)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {/* Frameless Magazine Review Stream */}
-              {!isFoldedActiveGroup && activeGroup.reviews.length === 0 ? (
-                <EmptyState message={siteCopy.empty.reviewsEventEmpty} showWatermark={false} />
+              {!isFoldedActiveGroup && filteredReviews.length === 0 ? (
+                <EmptyState
+                  message={
+                    activeGroup.reviews.length > 0
+                      ? siteCopy.empty.reviewsFiltered
+                      : siteCopy.empty.reviewsEventEmpty
+                  }
+                  showWatermark={false}
+                />
               ) : !isFoldedActiveGroup ? (
                 <div className="divide-y divide-[var(--border-hair)] bg-[var(--bg-sheet)]">
-                  {activeGroup.reviews.map((review) => {
+                  {filteredReviews.map((review) => {
                     const isSeconded = secondedSet.has(review.reviewRef);
                     const totalSeconds = secondDeltaMap[review.reviewRef] ?? review.seconds.length;
                     const psExpanded = Boolean(expandedPostscripts[review.reviewRef]);

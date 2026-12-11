@@ -313,7 +313,11 @@ export function AdminCopyClient({
     >
       <RouteHeadingFocus targetId="desk-shell-heading" />
 
-      <div className="mb-5 flex flex-wrap gap-1 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-4 shadow-[var(--shadow-sheet-subtle)]">
+      <div
+        role="tablist"
+        aria-label={P3_UI_COPY.adminP3.copyPageTitle}
+        className="mb-5 flex flex-wrap gap-1 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-4 shadow-[var(--shadow-sheet-subtle)]"
+      >
         <IndexTab
           active={activeTab === "overrides"}
           count={dirtyCount}
