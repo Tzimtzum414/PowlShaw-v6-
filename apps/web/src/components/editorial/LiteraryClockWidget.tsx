@@ -117,7 +117,7 @@ export function LiteraryClockWidget({ initialQuote }: Readonly<LiteraryClockWidg
   return (
     <section aria-label="当刻引句" className="relative z-[10]">
       <div aria-hidden="true" className="ps-pierced-hairline-1px w-full" />
-      <div className="ps-home-track ps-home-clock-band py-5">
+      <div className="ps-home-track py-5">
         <blockquote className="m-0 grid min-h-[4.2rem] grid-cols-[auto_minmax(0,1fr)] items-center gap-4 px-4 sm:grid-cols-[8.5rem_minmax(0,1fr)_8.5rem] sm:gap-x-4">
           <span className="justify-self-start border-r border-[var(--border-hair)] pr-4 font-[family-name:var(--font-edition-numeral)] text-[1.45rem] leading-none text-[var(--accent-vermilion-ink)] tabular-nums sm:col-start-1 sm:pr-5 sm:text-[1.65rem]">
             {shownTime}

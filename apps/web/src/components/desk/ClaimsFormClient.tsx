@@ -293,7 +293,7 @@ export function ClaimsFormClient({
                     <button
                       type="button"
                       onClick={() => toggleWork(work)}
-                      className="inline-flex min-h-[38px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)]"
+                      className="inline-flex min-h-[38px] ps-tap-44 cursor-pointer items-center gap-1.5 border border-[var(--border-control)] bg-[var(--bg-sheet)] px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)]"
                     >
                       <span>《{work.workTitle}》</span>
                       <Icon name="x" size={12} />

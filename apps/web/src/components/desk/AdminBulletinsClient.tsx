@@ -438,7 +438,7 @@ export function AdminBulletinsClient({
             <div className="mb-4 flex justify-end">
               <Link
                 href="/about"
-                className="inline-flex min-h-[40px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
+                className="inline-flex min-h-[40px] ps-tap-44 items-center gap-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline underline-offset-[0.2em] hover:text-[var(--ink-primary)] hover:underline"
               >
                 <span>{P3_UI_COPY.about.pageTitle}</span>
                 <Icon name="arrow-up-right" size={13} />

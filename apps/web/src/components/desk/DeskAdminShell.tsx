@@ -180,7 +180,7 @@ export function DeskAdminShell({
               key={item.id}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`inline-flex min-h-[42px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] shrink-0 items-center gap-1.5 border-b-2 px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap no-underline transition-colors duration-[140ms] ${
+              className={`inline-flex min-h-[42px] ps-tap-44 shrink-0 items-center gap-1.5 border-b-2 px-1 font-[family-name:var(--font-ui)] text-[12px] font-medium whitespace-nowrap no-underline transition-colors duration-[140ms] ${
                 active
                   ? "border-b-[var(--accent-vermilion)] text-[var(--accent-vermilion-ink)]"
                   : "border-b-transparent text-[var(--ink-secondary)] hover:border-b-[var(--border-control)] hover:text-[var(--ink-primary)]"
@@ -210,7 +210,7 @@ export function DeskAdminShell({
                   <Link
                     href={item.href}
                     aria-current={active ? "page" : undefined}
-                    className={`flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center gap-2 border-l-2 px-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[140ms] ${
+                    className={`flex min-h-[36px] ps-tap-44 items-center gap-2 border-l-2 px-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[140ms] ${
                       active
                         ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] shadow-[var(--shadow-sheet-subtle)]"
                         : "border-l-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
@@ -244,7 +244,7 @@ export function DeskAdminShell({
                       <Link
                         href={item.href}
                         aria-current={active ? "page" : undefined}
-                        className={`flex min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center gap-2 border-l-2 px-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[140ms] ${
+                        className={`flex min-h-[36px] ps-tap-44 items-center gap-2 border-l-2 px-2.5 font-[family-name:var(--font-ui)] text-[12.5px] font-medium no-underline transition-colors duration-[140ms] ${
                           active
                             ? "border-l-[var(--accent-vermilion)] bg-[var(--bg-sheet)] text-[var(--ink-primary)] shadow-[var(--shadow-sheet-subtle)]"
                             : "border-l-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
@@ -271,14 +271,14 @@ export function DeskAdminShell({
           <div className="mt-3 border-t border-[var(--border-hair)] pt-2.5">
             <Link
               href="/authors/me"
-              className="flex min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center justify-between px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+              className="flex min-h-[34px] ps-tap-44 items-center justify-between px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
             >
               <span>个人主页</span>
               <Icon name="arrow-up-right" size={13} />
             </Link>
             <Link
               href="/desk/editor"
-              className="flex min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] items-center justify-between px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
+              className="flex min-h-[34px] ps-tap-44 items-center justify-between px-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--bg-whisper)] hover:text-[var(--ink-primary)]"
             >
               <span>上传作品</span>
               <Icon name="arrow-up-right" size={13} />

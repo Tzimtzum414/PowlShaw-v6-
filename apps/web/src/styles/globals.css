@@ -546,6 +546,18 @@ h1[tabindex="-1"]:focus-visible {
   }
 }
 
+/*
+ * Layer 0 touch floor for bare links and buttons that live outside the `ps-`
+ * action family (desk console rows, filter chips, back links). Desktop density
+ * stays as authored; only coarse pointers get the 44x44 target.
+ */
+@media (pointer: coarse) {
+  .ps-tap-44 {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ps-btn-bookmark,
   .ps-btn-bookmark::before,
@@ -1393,10 +1405,9 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
   .ps-home-spire-scope {
     /*
      * 81.8% of the 1149px track = 940px at 1440 (the historical 4x-master size).
-     * The plate is top-anchored, so the extra height pushes the octagonal deck
-     * (t = 0.5705) down by 0.6095 x Δwidth; `--spire-deck-extra` re-inflates the
-     * clock band by exactly that amount, so the deck keeps its 57px distance to
-     * both pierced lines and the 2px gap stays aligned with the silhouette.
+     * The plate is top-anchored, so the taller plate puts the octagonal deck at
+     * 58 + 0.5705 x h; the 2px rule stays where the clock band puts it, so the
+     * deck sits 12px above it and the gap must cover the wider rim there.
      */
     --tower-width: clamp(760px, 81.8%, 940px);
     /*
@@ -1408,12 +1419,14 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
     --tower-right: clamp(-130px, calc(585px - 50vw), -16px);
     /* Top-anchored: a downward offset would expose the plate's flat upper edge. */
     --tower-top: 0px;
-    /* The gap must cover the girder silhouette where the 2px rule crosses it. */
-    --spire-clearance: calc(var(--tower-width) * 0.093);
+    /*
+     * At 940px the rule crosses the deck rim (t = 0.583): the silhouette is
+     * 0.1842W wide with its axis 0.3983W in from the right edge, so the gap
+     * needs a half-width of 0.0921W. 0.098W leaves ~5.5px of air on each side.
+     */
+    --spire-clearance: calc(var(--tower-width) * 0.098);
     --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
     --track-mr: max(290px, calc(var(--spire-x-right) + var(--spire-clearance) + 1.5rem));
-    /* Deck travel caused by the wider plate: 0.5705 x (1940/1816) = 0.6095. */
-    --spire-deck-extra: calc(max(0px, var(--tower-width) - 866.34px) * 0.6095);
   }
   .ps-home-spire-scope,
   .ps-home-spire-scope > div:has(> figure) {
@@ -1427,10 +1440,6 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
   }
   .ps-home-track {
     width: calc(100% - var(--track-mr));
-  }
-  /* Keeps the octagonal deck centred between the hairline and the 2px rule. */
-  .ps-home-clock-band {
-    padding-bottom: calc(1.25rem + var(--spire-deck-extra));
   }
   .ps-home-clock-track {
     width: calc(100% - var(--track-mr) - 1.5rem);
