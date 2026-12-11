@@ -6,11 +6,23 @@ import type { LiteraryClockQuoteDto } from "@powlshaw/contracts";
 import { CALVINO_CLOCK_FALLBACK_LINES } from "@/config/site-copy";
 
 /**
- * Per-minute memo shared across mounts: React StrictMode mounts this widget twice
- * in development and the endpoint is deterministic per minute, so the second
- * mount reuses the first answer instead of firing a duplicate request.
+ * Per-minute memo shared across mounts. Caching the in-flight promise (not just
+ * the response) is what keeps React StrictMode's near-simultaneous double mount
+ * down to a single request.
  */
-let clockMemo: { hhmm: string; quotes: readonly LiteraryClockQuoteDto[] } | null = null;
+let clockMemo: { hhmm: string; promise: Promise<readonly LiteraryClockQuoteDto[]> } | null = null;
+
+function loadClockQuotes(hhmm: string): Promise<readonly LiteraryClockQuoteDto[]> {
+  if (clockMemo?.hhmm === hhmm) return clockMemo.promise;
+  const promise = (async () => {
+    const res = await fetch(`/api/literary-clock?hhmm=${encodeURIComponent(hhmm)}`);
+    if (!res.ok) return [] as readonly LiteraryClockQuoteDto[];
+    const payload = (await res.json()) as { quotes?: readonly LiteraryClockQuoteDto[] };
+    return payload.quotes ?? ([] as readonly LiteraryClockQuoteDto[]);
+  })().catch(() => [] as readonly LiteraryClockQuoteDto[]);
+  clockMemo = { hhmm, promise };
+  return promise;
+}
 
 export interface LiteraryClockWidgetProps {
   readonly initialQuote: LiteraryClockQuoteDto | null;
@@ -71,21 +83,9 @@ export function LiteraryClockWidget({ initialQuote }: Readonly<LiteraryClockWidg
         setCalvinoLine(pickCalvinoFallback(hhmm));
       }
       try {
-        const data =
-          clockMemo?.hhmm === hhmm
-            ? clockMemo
-            : await (async () => {
-                const res = await fetch(`/api/literary-clock?hhmm=${encodeURIComponent(hhmm)}`);
-                if (!res.ok) return null;
-                const payload = (await res.json()) as {
-                  quotes?: readonly LiteraryClockQuoteDto[];
-                };
-                clockMemo = { hhmm, quotes: payload.quotes ?? [] };
-                return clockMemo;
-              })();
-        if (!data) return;
+        const quotes = await loadClockQuotes(hhmm);
         const matched =
-          data.quotes.find((entry) => entry.kind === "matched" && entry.workSlug !== null) ?? null;
+          quotes.find((entry) => entry.kind === "matched" && entry.workSlug !== null) ?? null;
         if (active) {
           setQuote(matched);
         }
