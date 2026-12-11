@@ -9,7 +9,6 @@ import {
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { formatSiteCopy, P4_UI_COPY } from "@/config/site-copy";
 
 export interface CycleWheelItem {
   readonly id: string;
@@ -283,14 +282,6 @@ export function CycleWheel({
                 }`}
               >
                 {renderedLabel}
-                {mode === "season" && slot.item.editionNumber !== undefined && (
-                  <span
-                    data-wheel-edition=""
-                    className="absolute top-[3px] right-[12px] inline-flex h-[18px] items-baseline border-b border-[var(--border-control)] px-0.5 font-[family-name:var(--font-ui)] text-[12px] leading-[16px] font-medium whitespace-nowrap text-[var(--ink-secondary)]"
-                  >
-                    {formatSiteCopy(P4_UI_COPY.events.editionBadge, { n: slot.item.editionNumber })}
-                  </span>
-                )}
               </Link>
             </li>
           );

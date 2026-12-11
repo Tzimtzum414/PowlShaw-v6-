@@ -25,7 +25,7 @@ export const EVENT_ACTIVITY_META: Readonly<Record<string, EventActivityMeta>> = 
   "legacy-2-writing-group-summer": { title: "第2届破晓·夏季活动", year: 2019, season: "夏" },
   "legacy-2-writing-lab": { title: "第2届破晓·疯狂写作实验室", year: 2019, season: "夏" },
 
-  "legacy-3-winter-2020": { title: "第3届破晓 · 交换写作", year: 2020, season: "冬" },
+  "legacy-3-winter-2020": { title: "第3届破晓 · 交换写作", year: 2019, season: "冬" },
 
   "legacy-4-human-moon": { title: "第4届破晓·危机合约1期·人月计划", year: 2021, season: "夏" },
   "legacy-4-winter-2021": { title: "第4届破晓 · 交换写作", year: 2020, season: "冬" },

@@ -17,7 +17,6 @@ import {
 } from "./server/proxy/internal-signature";
 import { buildCspPolicy, createCspNonce, shouldApplyHtmlNonceCsp } from "./lib/server/csp";
 import { createForbiddenResponse } from "./server/http/forbidden-response";
-import { createNotFoundResponse } from "./server/http/not-found-response";
 import { requestOriginDecision } from "./server/http/origin";
 
 export const SESSION_COOKIE_NAME = "ps_session";
@@ -215,16 +214,22 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
       return response;
     }
     case "deny": {
-      // Unknown public slugs are decided here (before Cache Components can
-      // commit a 200 shell). A bodiless 404 renders as a blank page, so HTML
-      // navigations get the script-free gate document instead.
+      // Unknown content slugs are still decided in the gate, but the document
+      // stays with the app: HTML navigations pass through so Next renders
+      // `app/not-found.tsx` (the site's own 404 design) with a real 404 status.
       const wantsHtml =
         request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
-      const response =
-        decision.status === 404 && wantsHtml
-          ? createNotFoundResponse()
-          : plain(decision.status, { "x-ps-gate": "1" });
-      response.headers.set("x-ps-gate", "1");
+      if (decision.status === 404 && wantsHtml) {
+        return nextWithHeaders(request, {
+          kind: "pass",
+          actor: null,
+          privateNoStore: decision.privateNoStore,
+          noindex: decision.noindex ?? false,
+          clearCookies: decision.clearCookies,
+          reason: "content_not_found_passthrough",
+        });
+      }
+      const response = plain(decision.status, { "x-ps-gate": "1" });
       applyDecisionHeaders(response, decision);
       return response;
     }
