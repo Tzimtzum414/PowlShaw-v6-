@@ -60,7 +60,28 @@ export const EVENT_ACTIVITY_META: Readonly<Record<string, EventActivityMeta>> = 
   "legacy-4-summer-2021": { title: "第4届破晓 · 二段渐进作战", year: 2021, season: "夏" },
   "legacy-4-summer-2020": { title: "第4届破晓 · 夏季活动", year: 2020, season: "夏" },
 
-  "legacy-5-winter-2022": { title: "第5届破晓 · 交换写作", year: 2021, season: "冬" },
+  "legacy-5-winter-2022": {
+    title: "第5届破晓 · 交换写作",
+    year: 2021,
+    season: "冬",
+    // 13 handed-over originals from `2022冬活-交换写作/冬活原稿/`; they used to sit
+    // in the fifth edition's fantasy track by mistake.
+    originalWorkSlugs: Object.freeze([
+      "legacy-5-297a88d8", // 存在锁链
+      "legacy-5-12e2d6c4", // 先知v1.1
+      "legacy-5-2b24fa19", // 克雷勒岛的修钟少女—破晓
+      "legacy-5-e7ebe8cb", // 创作者之死
+      "legacy-5-8e780463", // 我大概是一条咸鱼了
+      "legacy-5-137007cc", // 斩月
+      "legacy-5-a6b206d1", // 星星，橘子，月亮，苹果（2022冬活版）
+      "legacy-5-af2919e7", // 星河上的孩子（2022冬活版）
+      "legacy-5-cfabc4db", // 梦幻如电
+      "legacy-5-244a7841", // 血族生存指南序言
+      "legacy-5-baed76e4", // 白夜侠客行（2022冬活版）
+      "legacy-5-1b1202f6", // 麦洛梅斯蒂的诅咒
+      "legacy-5-27b5895d", // ￡9.15
+    ]),
+  },
   "legacy-5-fiction-2022": { title: "第5届破晓 · 虚构写作", year: 2022, season: "夏" },
   "legacy-5-comfort-zone": {
     title: "第5届破晓·危机合约2期·舒适圈破壁机",
