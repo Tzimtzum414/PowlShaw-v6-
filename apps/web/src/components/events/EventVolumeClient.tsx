@@ -114,10 +114,38 @@ function groupStages(sections: readonly Track[], main: boolean, edition: number 
 function ActivityDirectory({
   items,
   activeId,
+  mode = "activities",
 }: {
   items: readonly CycleWheelItem[];
   activeId: string;
+  mode?: "activities" | "editions";
 }) {
+  const label = P4_UI_COPY.events.activitiesByEdition;
+  if (mode === "editions") {
+    return (
+      <details className="mt-3 pt-1">
+        <summary className="w-fit cursor-pointer py-3 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] [@media(pointer:coarse)]:min-h-[44px]">
+          {label}
+        </summary>
+        <nav aria-label={label} className="flex flex-wrap items-baseline gap-x-5 gap-y-1 py-2">
+          {items.map((item) => (
+            <Link
+              key={item.id}
+              aria-current={item.id === activeId ? "page" : undefined}
+              href={item.href}
+              className={`inline-flex min-h-[44px] items-center font-[family-name:var(--font-edition-numeral)] text-[15px] tabular-nums no-underline underline-offset-4 ${
+                item.id === activeId
+                  ? "text-[var(--accent-vermilion-ink)] underline"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
+              }`}
+            >
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+      </details>
+    );
+  }
   const editions = new Map<number | undefined, CycleWheelItem[]>();
   for (const item of items) {
     const group = editions.get(item.editionNumber) ?? [];
@@ -128,12 +156,9 @@ function ActivityDirectory({
   return (
     <details className="mt-3 pt-1">
       <summary className="w-fit cursor-pointer py-3 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] [@media(pointer:coarse)]:min-h-[44px]">
-        {P4_UI_COPY.events.activitiesByEdition}
+        {label}
       </summary>
-      <nav
-        aria-label={P4_UI_COPY.events.activitiesByEdition}
-        className="divide-y divide-[var(--border-hair)]"
-      >
+      <nav aria-label={label} className="divide-y divide-[var(--border-hair)]">
         {[...editions].map(([edition, entries]) => (
           <div key={edition ?? "other"} className="grid gap-x-5 py-2 sm:grid-cols-[5rem_1fr]">
             <h3 className="m-0 py-2 font-[family-name:var(--font-display-serif)] text-[15px] font-normal">
@@ -439,9 +464,15 @@ export function EventVolumeClient({
             ) : null}
           </header>
 
-          {!isMain && <ActivityDirectory items={wheelItems} activeId={activeWheelId} />}
+          {
+            <ActivityDirectory
+              items={wheelItems}
+              activeId={activeWheelId}
+              mode={isMain ? "editions" : "activities"}
+            />
+          }
           {/* Continuous anthology; no tabs or repeated stage headings. */}
-          <div className={`${isMain ? "mt-[80px]" : "mt-3"} flex flex-col gap-10`}>
+          <div className="mt-3 flex flex-col gap-10">
             {!hasAnyEntries ? (
               <EmptyState message={siteCopy.empty.eventTrackSubmissions} />
             ) : (

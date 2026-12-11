@@ -1340,7 +1340,7 @@ export const P4_UI_COPY = Object.freeze({
     emptySpecialEvents: "历年活动尚在整理中，暂未收录已公开活动卷册。",
     editionNumberTemplate: "第 {n} 届",
     editionBadge: "第{n}届",
-    activitiesByEdition: "按届查找活动",
+    activitiesByEdition: "按届查找",
     unnumberedEdition: "其他活动",
     friendship: "友谊赛",
     fifthFriendship: "第五届友谊赛",

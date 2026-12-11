@@ -109,7 +109,9 @@ export function LiteraryClockWidget({ initialQuote }: Readonly<LiteraryClockWidg
           <span className="justify-self-start border-r border-[var(--border-hair)] pr-4 font-[family-name:var(--font-edition-numeral)] text-[1.45rem] leading-none text-[var(--accent-vermilion-ink)] tabular-nums sm:col-start-1 sm:pr-5 sm:text-[1.65rem]">
             {shownTime}
           </span>
-          <div className="flex min-w-0 flex-col justify-center gap-1.5 sm:col-start-2 sm:[&:not(:has([data-single-line]))]:col-span-2">
+          {/* Column span must not depend on `data-single-line`: changing the span
+              re-wraps the quote, flips the attribute, and oscillates forever. */}
+          <div className="flex min-w-0 flex-col justify-center gap-1.5 sm:col-start-2">
             <p
               ref={quoteRef}
               className="m-0 text-left font-[family-name:var(--font-marginalia)] text-[1.125rem] leading-[1.82] text-[var(--ink-primary)] data-[single-line]:text-center sm:text-[1.18rem]"
