@@ -1189,6 +1189,12 @@ export const P3_UI_COPY = Object.freeze({
     chronicleColYear: "年份",
     chronicleColMain: "破晓正赛",
     chronicleColSpecial: "历年活动",
+    /**
+     * Home-only keyword display aliases. The cover keywords fall back to event
+     * track names, so renaming a track would also rewrite `/powlshaw/10` and the
+     * review tabs; this map keeps the rename on `/home` alone.
+     */
+    coverKeywordAliases: { 外场: "满月" } as Readonly<Record<string, string>>,
     chronicleEditionTemplate: "第 {n} 届",
     chronicleSpecialCountTemplate: "{count} 场活动",
     chronicleEmptyCell: "—",

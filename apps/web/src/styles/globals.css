@@ -905,6 +905,22 @@ h1[tabindex="-1"]:focus-visible {
   animation: ps-silk-travel 3.6s linear infinite;
 }
 
+/* Work mark: the quill feather sways on the quill end, never on its own axis. */
+.ps-silk-feather {
+  transform-box: fill-box;
+  transform-origin: 22% 78%;
+  animation: ps-silk-sway 6.4s ease-in-out infinite alternate;
+}
+
+@keyframes ps-silk-sway {
+  from {
+    transform: rotate(-2.4deg);
+  }
+  to {
+    transform: rotate(2.8deg);
+  }
+}
+
 /* Eliminate duplicate 2px rule when a SectionRule or masthead immediately precedes ControlStrip (zero `!important`) */
 .ps-section-rule:has(+ [data-control-strip]),
 .ps-masthead-band:has(+ [data-control-strip]) {
@@ -1366,6 +1382,7 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
 .ps-home-spire-scope {
   --tower-width: 70.2vw;
   --tower-right: 0px;
+  --tower-top: 0px;
   --spire-clearance: 34px;
   /* Plate tip sits at 60.08% from the left edge → 39.92% from the figure's right edge. */
   --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
@@ -1374,8 +1391,21 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
 
 @media (min-width: 1024px) {
   .ps-home-spire-scope {
-    --tower-width: clamp(720px, 68%, 880px);
-    --tower-right: clamp(-72px, -4vw, -16px);
+    /*
+     * 75.4% of the 1152px track = 869px. The plate is top-anchored, so growing it
+     * pushes the octagonal deck (t = 0.5705) down to the midpoint between the
+     * clock hairline and the 2px rule at 1440 (58 + 0.5705 x 925.6 = 586).
+     */
+    --tower-width: clamp(760px, 75.4%, 920px);
+    /*
+     * Right bleed: 127.5px at 1440 (right edge 1414.5, 10px inside the viewport),
+     * 55px at 1280, 16px at 1024 — it shrinks with the viewport so no horizontal
+     * scrollbar ever appears. Chosen so the antenna stays right of the recent-works
+     * column (971px) after the plate grew leftward.
+     */
+    --tower-right: clamp(-130px, calc(585px - 50vw), -16px);
+    /* Top-anchored: a downward offset would expose the plate's flat upper edge. */
+    --tower-top: 0px;
     --spire-clearance: clamp(28px, 2.6vw, 42px);
     --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
     --track-mr: max(290px, calc(var(--spire-x-right) + var(--spire-clearance) + 1.5rem));
@@ -1385,6 +1415,7 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
     overflow: visible;
   }
   .ps-home-spire-scope > div > figure {
+    top: var(--tower-top);
     right: var(--tower-right);
     width: var(--tower-width);
     max-width: none;

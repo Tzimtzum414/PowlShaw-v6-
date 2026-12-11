@@ -148,52 +148,49 @@ function Mark({ kind, active = false }: { kind: InkNode["kind"]; active?: boolea
       className="shrink-0"
     >
       {kind === "work" ? (
-        <>
-          <circle
-            cx="12"
-            cy="12"
-            r="8.4"
+        <g className="ps-silk-feather">
+          <path
+            d="M17.2 4.7c.6 3.5-.8 7.2-3.6 10-2.8 2.8-6.5 4.2-10 3.6-.6-3.5.8-7.2 3.6-10 2.8-2.8 6.5-4.2 10-3.6Z"
+            fill="color-mix(in oklab, var(--accent-vermilion) 9%, transparent)"
             stroke="color-mix(in oklab, var(--ink-primary) 55%, transparent)"
-            strokeWidth="1"
-            fill="var(--surface-mark-reading)"
+            strokeWidth="0.9"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M4.7 17.3 17 5"
+            stroke="color-mix(in oklab, var(--accent-vermilion) 52%, transparent)"
+            strokeWidth="0.8"
+            strokeLinecap="round"
           />
           <g
-            stroke="color-mix(in oklab, var(--ink-primary) 40%, transparent)"
-            strokeWidth="0.8"
-            fill="none"
+            stroke="color-mix(in oklab, var(--ink-primary) 32%, transparent)"
+            strokeWidth="0.6"
+            strokeLinecap="round"
           >
-            <path d="M4.6 12A8.4 8.4 0 0 0 19.4 12" />
-            <path d="M3.6 12H20.4" />
+            <path d="M8.3 13.7h2.2M10.3 11.6h2.1M12.4 9.6h2" />
           </g>
-          <circle cx="12" cy="12" r="2.4" fill="var(--accent-vermilion)" />
-        </>
+        </g>
       ) : (
-        <>
-          <circle
-            cx="12"
-            cy="12"
-            r="7.4"
+        <g>
+          <path
+            d="M12 12.2 15.4 6.4A3.8 3.8 0 0 0 8.6 6.4Z"
             fill="var(--bg-page)"
-            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 45%, transparent)"
-            strokeWidth="1"
+            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 58%, transparent)"
+            strokeWidth="0.9"
+            strokeLinejoin="round"
           />
-          <g
-            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 30%, transparent)"
-            strokeWidth="0.8"
-            fill="none"
-          >
-            <path d="M12 4.6A3.2 7.4 0 0 1 12 19.4" />
-            <path d="M12 4.6A3.2 7.4 0 0 0 12 19.4" />
-          </g>
+          <path
+            d="M12 11.9V8"
+            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 45%, transparent)"
+            strokeWidth="0.7"
+          />
           <circle
             cx="12"
-            cy="12"
-            r="2"
-            fill="none"
-            stroke="color-mix(in oklab, var(--accent-vermilion-ink) 45%, transparent)"
-            strokeWidth="0.8"
+            cy="9"
+            r="0.75"
+            fill="color-mix(in oklab, var(--accent-vermilion-ink) 45%, transparent)"
           />
-        </>
+        </g>
       )}
       {active && (
         <circle
@@ -234,6 +231,8 @@ export function ReviewSilkCanvas({
   const graph = useMemo(() => buildGraph(workGroups), [workGroups]);
   const cols = useSyncExternalStore(subscribeLayout, getColumns, () => 3);
   const [manualOrder, setOrder] = useState<readonly string[]>([]);
+  /** Free placement in canvas units (0–1000); a moved mark keeps where the pointer left it. */
+  const [freePositions, setFreePositions] = useState<Record<string, { x: number; y: number }>>({});
   const ids = useMemo(() => {
     const known = new Set(manualOrder);
     return [
@@ -242,8 +241,14 @@ export function ReviewSilkCanvas({
     ];
   }, [manualOrder, graph]);
   const points = useMemo(
-    () => new Map(ids.map((id, i) => [id, { ...pointFor(i, cols, ids.length), slot: i }])),
-    [ids, cols],
+    () =>
+      new Map(
+        ids.map((id, i) => [
+          id,
+          { ...pointFor(i, cols, ids.length), ...freePositions[id], slot: i },
+        ]),
+      ),
+    [ids, cols, freePositions],
   );
   const [selection, setSelection] = useState<readonly string[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -365,18 +370,9 @@ export function ReviewSilkCanvas({
     if (!d.moved && Math.hypot(dx, dy) < 6) return;
     d.moved = true;
     setPicked(null);
-    const x = d.start.x + (1000 * dx) / d.rect.width,
-      y = d.start.y + (1000 * dy) / d.rect.height;
-    let target = d.id,
-      cost = Infinity;
-    for (const [id, p] of points) {
-      const dist = ((p.x - x) * d.rect.width) ** 2 + ((p.y - y) * d.rect.height) ** 2;
-      if (dist < cost) {
-        cost = dist;
-        target = id;
-      }
-    }
-    swap(d.id, target);
+    const x = Math.min(970, Math.max(30, d.start.x + (1000 * dx) / d.rect.width)),
+      y = Math.min(970, Math.max(30, d.start.y + (1000 * dy) / d.rect.height));
+    setFreePositions((previous) => ({ ...previous, [d.id]: { x, y } }));
   }
   function endDrag(e: PointerEvent<HTMLButtonElement>) {
     const d = drag.current;
@@ -616,20 +612,28 @@ export function ReviewSilkCanvas({
                   aria-label={copy.title}
                   className="pointer-events-none absolute inset-0 h-full w-full"
                 >
-                  <g aria-hidden="true" fill="none" stroke="var(--ink-primary)">
-                    <ellipse
-                      cx="500"
-                      cy="500"
-                      rx="435"
-                      ry="416"
-                      strokeOpacity="0.08"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <path
-                      d="M65 500H935 M500 84V916"
-                      strokeOpacity="0.12"
-                      vectorEffect="non-scaling-stroke"
-                    />
+                  {/* Faint world map watermark replaces the old double ellipse. */}
+                  <g
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="var(--ink-primary)"
+                    strokeOpacity="0.12"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  >
+                    <g transform="translate(0 150)">
+                      <path d="M95 265 140 235 200 230 235 205 300 215 300 250 270 268 255 300 225 315 215 350 190 372 170 345 150 318 118 305Z" />
+                      <path d="M330 175 390 168 410 200 375 228 340 215Z" />
+                      <path d="M262 392 300 378 330 395 322 440 300 480 285 530 268 556 255 520 250 470 245 430Z" />
+                      <path d="M455 255 500 240 540 248 556 272 530 292 500 286 470 292 452 278Z" />
+                      <path d="M470 320 520 305 556 320 566 360 548 410 525 455 500 478 482 440 470 395 460 355Z" />
+                      <path d="M556 240 620 215 700 225 780 240 820 270 800 300 760 300 720 320 690 350 650 340 620 310 580 300 556 275Z" />
+                      <path d="M650 350 676 344 688 372 668 392 652 374Z" />
+                      <path d="M740 352 780 348 800 368 770 382 742 368Z" />
+                      <path d="M790 440 840 428 872 450 866 486 830 500 796 486 782 458Z" />
+                      <path d="M886 510 900 500 906 520 892 530Z" />
+                      <path d="M826 300 842 292 848 308 832 318Z" />
+                    </g>
                   </g>
                   {visibleEdges.map((edge) => {
                     const ref = edge.review.reviewRef,

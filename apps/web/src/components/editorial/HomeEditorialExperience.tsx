@@ -194,7 +194,7 @@ export function HomeEditorialExperience({
                             /
                           </span>
                         ) : null}
-                        {kw}
+                        {p3.coverKeywordAliases[kw] ?? kw}
                       </span>
                     ))}
                   </span>
