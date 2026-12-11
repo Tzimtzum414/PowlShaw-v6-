@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { cacheLife, cacheTag } from "next/cache";
-import { CACHE_TAGS, FOUNDED_YEAR } from "@powlshaw/contracts";
+import { CACHE_TAGS, EVENT_ACTIVITY_META, FOUNDED_YEAR } from "@powlshaw/contracts";
 import {
   HomeEditorialExperience,
   type MainChronicleYearRow,
@@ -74,6 +74,11 @@ function resolveChronicleYear(input: {
   readonly parsedYear: number;
   readonly currentYear: number;
 }): number {
+  // Activities whose real run year is known explicitly win over any heuristic
+  // (folder names carry the season year, not the run year).
+  const activityMeta = EVENT_ACTIVITY_META[input.slug];
+  if (activityMeta !== undefined) return activityMeta.year;
+
   const edition =
     input.editionNumber !== null && input.editionNumber >= 1 && input.editionNumber <= 10
       ? input.editionNumber
@@ -185,6 +190,9 @@ async function getChronicleRowsCached(): Promise<{
       });
       mainByYear.set(year, editions);
     } else if (category === "special_event") {
+      // Archived friendship events stay reachable by direct URL but no longer
+      // appear in the home chronicle (25).
+      if (/-friendship$/u.test(slug)) continue;
       const activities = specialByYear.get(year) ?? [];
       activities.push({
         slug,

@@ -4,6 +4,7 @@ import { cacheLife, cacheTag } from "next/cache";
 import { connection } from "next/server";
 import {
   CACHE_TAGS,
+  EVENT_ACTIVITY_META,
   toAskboxItemDto,
   type AskboxItemDto,
   type AskboxItemRow,
@@ -57,6 +58,9 @@ const SEASON_GLYPHS = [
 ] as const;
 
 function extractSeasonGlyph(row: EventCatalogEntry): string {
+  const meta = EVENT_ACTIVITY_META[row.slug];
+  if (meta !== undefined) return meta.season;
+
   const theme = `${row.title} ${row.slug}`;
   const matched = SEASON_GLYPHS.find(([pattern]) => pattern.test(theme));
   if (matched) return matched[1];
@@ -68,6 +72,9 @@ function extractSeasonGlyph(row: EventCatalogEntry): string {
 }
 
 function extractTwoDigitYear(row: EventCatalogEntry): string | undefined {
+  const meta = EVENT_ACTIVITY_META[row.slug];
+  if (meta !== undefined) return String(meta.year).slice(2);
+
   // Migrated legacy rows share an import timestamp, not a historical event date.
   if (/^legacy-\d+(?:-|$)/.test(row.slug)) return undefined;
   const fromSlug = /(20\d{2})/.exec(row.slug);
@@ -117,6 +124,8 @@ function buildCategoryWheelItems(
       id: row.slug,
       label: glyph,
       ...(sup === undefined ? {} : { sup }),
+      title: row.title,
+      ...(row.editionNumber === null ? {} : { editionNumber: row.editionNumber }),
       href: `/events/${encodeURIComponent(row.slug)}`,
       ariaLabel: `${row.title}（${sup === undefined ? glyph : `${glyph} 20${sup}`}）`,
     };

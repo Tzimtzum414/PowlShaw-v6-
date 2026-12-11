@@ -2,6 +2,7 @@ export * from "./constants.ts";
 export * from "./cache-tags.ts";
 export * from "./site-copy-schema.ts";
 export * from "./site-settings.ts";
+export * from "./event-activity-meta.ts";
 export * from "./entities/table-names.ts";
 export type { TableRow, TableRows } from "./entities/table-rows.ts";
 export * from "./entities/platform.ts";
