@@ -83,17 +83,17 @@ function slotTypographyClass(offset: number, mode: "edition" | "season"): string
   if (mode === "season") {
     switch (offset) {
       case 0:
-        return "text-[92px] leading-[0.94] font-semibold text-[var(--accent-vermilion)]";
+        return "text-[108px] leading-[0.88] font-semibold text-[var(--accent-vermilion)]";
       case -1:
       case 1:
-        return "text-[32px] leading-[1.12] font-normal text-[var(--ink-secondary)]";
+        return "text-[36px] leading-[1.08] font-light text-[var(--ink-secondary)]";
       case -2:
       case 2:
-        return "text-[22px] leading-[1.18] font-normal text-[var(--ink-muted)]";
+        return "text-[24px] leading-[1.14] font-light text-[var(--ink-muted)]";
       case 3:
-        return "text-[18px] leading-[1.22] font-normal text-[var(--ink-muted)]";
+        return "text-[18px] leading-[1.2] font-normal text-[var(--ink-muted)]";
       default:
-        return "text-[14px] leading-[1.25] font-normal text-[var(--ink-muted)]";
+        return "text-[14px] leading-[1.22] font-normal text-[var(--ink-muted)]";
     }
   }
 

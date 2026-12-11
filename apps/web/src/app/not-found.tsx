@@ -24,7 +24,7 @@ export default function NotFound() {
           </div>
 
           <h1 className="m-0 font-[family-name:var(--font-display-serif)] text-[clamp(1.5rem,3vw,2.05rem)] leading-[1.35] font-normal tracking-[0.04em] text-[var(--ink-primary)]">
-            {errors.notFoundTitle}
+            {errors.forbiddenTitle}
           </h1>
         </div>
 

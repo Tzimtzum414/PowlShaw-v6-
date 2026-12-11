@@ -221,7 +221,7 @@ export function EventVolumeClient({
   const stages = groupStages(sections, isMain, event.editionNumber);
 
   return (
-    <div data-zone="core" className="flex min-w-0 flex-col gap-6">
+    <div data-zone="core" className="mx-auto flex w-full min-w-0 max-w-[1120px] flex-col gap-6">
       <RouteHeadingFocus targetId="event-volume-heading" />
 
       <BreadcrumbBar
