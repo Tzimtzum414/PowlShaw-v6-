@@ -11,6 +11,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { EventCategory, EventStatus, SiteCopyCatalog } from "@powlshaw/contracts";
+import { getOriginalWorkSlugs } from "@powlshaw/contracts";
 import type { EventPublicAskboxEntry } from "@/app/(editorial)/_lib/events-data";
 import { WashiAskbox, type WashiAskboxWorkOption } from "@/components/askbox/WashiAskbox";
 import { BreadcrumbBar } from "@/components/editorial/BreadcrumbBar";
@@ -29,7 +30,7 @@ import {
 } from "@/components/primitives";
 import { formatSiteCopy, P4_UI_COPY, SITE_COPY } from "@/config/site-copy";
 import { useBinderyBasket } from "@/lib/ui/bindery-basket";
-import type { EventVolumeViewDto } from "@powlshaw/contracts";
+import type { EventVolumeViewDto, WorkIndexListEntryDto } from "@powlshaw/contracts";
 
 export interface EventVolumeClientProps {
   readonly category: EventCategory;
@@ -160,6 +161,48 @@ function ActivityDirectory({
   );
 }
 
+interface VolumeEntryGroup {
+  readonly key: string;
+  readonly label: string | null;
+  readonly entries: readonly WorkIndexListEntryDto[];
+  readonly startIndex: number;
+  readonly renumber: boolean;
+}
+
+/**
+ * Exchange-writing volumes keep one track but two lists: the handed-over
+ * originals first (numbered continuously), then the activity drafts.
+ */
+function splitVolumeGroups(
+  entries: readonly WorkIndexListEntryDto[],
+  originalSlugs: ReadonlySet<string>,
+  labels: { readonly originals: string; readonly drafts: string },
+): readonly VolumeEntryGroup[] {
+  if (originalSlugs.size === 0)
+    return [{ key: "all", label: null, entries, startIndex: 0, renumber: false }];
+  const originals = entries.filter((entry) => !("kind" in entry) && originalSlugs.has(entry.slug));
+  const drafts = entries.filter((entry) => "kind" in entry || !originalSlugs.has(entry.slug));
+  if (originals.length === 0 || drafts.length === 0) {
+    return [{ key: "all", label: null, entries, startIndex: 0, renumber: false }];
+  }
+  return [
+    {
+      key: "originals",
+      label: labels.originals,
+      entries: originals,
+      startIndex: 0,
+      renumber: true,
+    },
+    {
+      key: "drafts",
+      label: labels.drafts,
+      entries: drafts,
+      startIndex: originals.length,
+      renumber: true,
+    },
+  ];
+}
+
 function renderManifestoParagraphs(markdown: string): readonly string[] {
   return markdown
     .replace(/\r\n?/g, "\n")
@@ -219,6 +262,13 @@ export function EventVolumeClient({
   };
 
   const stages = groupStages(sections, isMain, event.editionNumber);
+
+  const originalSlugSet = new Set(getOriginalWorkSlugs(event.slug));
+  const splitEntries = (entries: readonly WorkIndexListEntryDto[]) =>
+    splitVolumeGroups(entries, originalSlugSet, {
+      originals: p4Copy.groupOriginalsLabel,
+      drafts: p4Copy.groupDraftsLabel,
+    });
 
   return (
     <div data-zone="core" className="mx-auto flex w-full min-w-0 max-w-[1120px] flex-col gap-6">
@@ -422,79 +472,99 @@ export function EventVolumeClient({
                           </div>
                         )}
 
-                        <div className="flex flex-col">
-                          {section.entries.map((entry, idx) => {
-                            if ("kind" in entry) {
-                              return (
-                                <div
-                                  key={`internal-${section.sectionKey}-${idx}`}
-                                  className="flex min-h-[46px] items-center border-b border-[var(--border-hair)] px-3 py-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] last:border-b-0"
-                                >
-                                  {entry.label}
-                                </div>
-                              );
-                            }
-
-                            const bylineText =
-                              entry.bylines.kind === "signed"
-                                ? entry.bylines.authors.map((a) => a.displayName).join(" · ")
-                                : entry.bylines.stageAliasCode;
-                            const inBasket = basket.has(entry.slug);
-
-                            return (
-                              <div
-                                key={entry.slug}
-                                className="flex flex-col sm:flex-row sm:items-center sm:gap-2"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <WorkIndexRow
-                                    indexLabel={entry.indexLabel}
-                                    href={`/works/${encodeURIComponent(entry.slug)}`}
-                                    title={entry.title}
-                                    subtitleHook={entry.subtitleHook}
-                                    trackVariant={entry.trackVariant}
-                                    motifTag={entry.motifTag || null}
-                                    authorLabel={bylineText}
-                                    wordCount={entry.wordCount}
-                                    publishedDateLabel={entry.publishedDateLabel}
-                                    stampBadge={entry.stampBadge}
-                                    isFinalist={entry.isFinalist}
-                                    totalRowsInBlock={section.entries.length}
-                                    isLast={idx === section.entries.length - 1}
-                                  />
-                                </div>
-
-                                <div className="mb-2 flex shrink-0 items-center gap-2 pl-3 sm:mb-0 sm:pl-0">
-                                  {entry.reviewsHref ? (
-                                    <Link
-                                      href={entry.reviewsHref}
-                                      className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:underline"
-                                    >
-                                      {p4Copy.workReviewLink}
-                                    </Link>
-                                  ) : null}
-                                  <button
-                                    type="button"
-                                    aria-pressed={inBasket}
-                                    onClick={() => basket.toggle(entry.slug)}
-                                    className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
-                                      inBasket
-                                        ? "text-[var(--accent-vermilion-ink)] underline"
-                                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
-                                    }`}
-                                  >
-                                    <Icon name="bookmark" size={12} />
-                                    <span>
-                                      {inBasket
-                                        ? siteCopy.pages.search.removeFromBasket
-                                        : workCopy.addToBasketAction}
-                                    </span>
-                                  </button>
-                                </div>
+                        {splitEntries(section.entries).map((group) => (
+                          <div key={group.key} className="min-w-0 not-first:mt-6">
+                            {group.label ? (
+                              <div className="flex items-baseline gap-2 pb-1 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)]">
+                                <h3 className="m-0 font-[family-name:var(--font-display-serif)] text-[15px] font-normal tracking-[0.04em]">
+                                  {group.label}
+                                </h3>
+                                <span>
+                                  {formatSiteCopy(p4Copy.sectionCountTemplate, {
+                                    count: group.entries.length,
+                                  })}
+                                </span>
                               </div>
-                            );
-                          })}
-                        </div>
+                            ) : null}
+                            <div className="flex flex-col">
+                              {group.entries.map((entry, idx) => {
+                                if ("kind" in entry) {
+                                  return (
+                                    <div
+                                      key={`internal-${section.sectionKey}-${idx}`}
+                                      className="flex min-h-[46px] items-center border-b border-[var(--border-hair)] px-3 py-2 font-[family-name:var(--font-ui)] text-[12.5px] font-medium text-[var(--ink-muted)] last:border-b-0"
+                                    >
+                                      {entry.label}
+                                    </div>
+                                  );
+                                }
+
+                                const bylineText =
+                                  entry.bylines.kind === "signed"
+                                    ? entry.bylines.authors.map((a) => a.displayName).join(" · ")
+                                    : entry.bylines.stageAliasCode;
+                                const inBasket = basket.has(entry.slug);
+
+                                return (
+                                  <div
+                                    key={entry.slug}
+                                    className="flex flex-col sm:flex-row sm:items-center sm:gap-2"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <WorkIndexRow
+                                        indexLabel={
+                                          group.renumber
+                                            ? String(group.startIndex + idx + 1)
+                                            : entry.indexLabel
+                                        }
+                                        href={`/works/${encodeURIComponent(entry.slug)}`}
+                                        title={entry.title}
+                                        subtitleHook={entry.subtitleHook}
+                                        trackVariant={entry.trackVariant}
+                                        motifTag={entry.motifTag || null}
+                                        authorLabel={bylineText}
+                                        wordCount={entry.wordCount}
+                                        publishedDateLabel={entry.publishedDateLabel}
+                                        stampBadge={entry.stampBadge}
+                                        isFinalist={entry.isFinalist}
+                                        totalRowsInBlock={group.entries.length}
+                                        isLast={idx === group.entries.length - 1}
+                                      />
+                                    </div>
+
+                                    <div className="mb-2 flex shrink-0 items-center gap-2 pl-3 sm:mb-0 sm:pl-0">
+                                      {entry.reviewsHref ? (
+                                        <Link
+                                          href={entry.reviewsHref}
+                                          className="inline-flex min-h-[44px] items-center px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline transition-colors duration-[140ms] hover:text-[var(--accent-vermilion-ink)] hover:underline"
+                                        >
+                                          {p4Copy.workReviewLink}
+                                        </Link>
+                                      ) : null}
+                                      <button
+                                        type="button"
+                                        aria-pressed={inBasket}
+                                        onClick={() => basket.toggle(entry.slug)}
+                                        className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 font-[family-name:var(--font-ui)] text-[12px] font-medium ${
+                                          inBasket
+                                            ? "text-[var(--accent-vermilion-ink)] underline"
+                                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
+                                        }`}
+                                      >
+                                        <Icon name="bookmark" size={12} />
+                                        <span>
+                                          {inBasket
+                                            ? siteCopy.pages.search.removeFromBasket
+                                            : workCopy.addToBasketAction}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     ))}
                   </section>

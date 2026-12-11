@@ -1319,6 +1319,8 @@ export const P3_UI_COPY = Object.freeze({
 export const P4_UI_COPY = Object.freeze({
   events: {
     volumeMetaTemplate: "共 {works} 篇作品 · {reviews} 则评议",
+    groupOriginalsLabel: "原稿",
+    groupDraftsLabel: "活动稿",
     volumeAddedToBasketTemplate: "已将本卷 {count} 篇公开作品加入订书机。",
     volumeBasketEmptyNotice: "当前卷册暂无可加入订书机的公开作品。",
     workReviewLink: "评议 ↗",
