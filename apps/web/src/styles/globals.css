@@ -1392,11 +1392,13 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
 @media (min-width: 1024px) {
   .ps-home-spire-scope {
     /*
-     * 75.4% of the 1152px track = 869px. The plate is top-anchored, so growing it
-     * pushes the octagonal deck (t = 0.5705) down to the midpoint between the
-     * clock hairline and the 2px rule at 1440 (58 + 0.5705 x 925.6 = 586).
+     * 81.8% of the 1149px track = 940px at 1440 (the historical 4x-master size).
+     * The plate is top-anchored, so the extra height pushes the octagonal deck
+     * (t = 0.5705) down by 0.6095 x Δwidth; `--spire-deck-extra` re-inflates the
+     * clock band by exactly that amount, so the deck keeps its 57px distance to
+     * both pierced lines and the 2px gap stays aligned with the silhouette.
      */
-    --tower-width: clamp(760px, 75.4%, 920px);
+    --tower-width: clamp(760px, 81.8%, 940px);
     /*
      * Right bleed: 127.5px at 1440 (right edge 1414.5, 10px inside the viewport),
      * 55px at 1280, 16px at 1024 — it shrinks with the viewport so no horizontal
@@ -1410,6 +1412,8 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
     --spire-clearance: calc(var(--tower-width) * 0.093);
     --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
     --track-mr: max(290px, calc(var(--spire-x-right) + var(--spire-clearance) + 1.5rem));
+    /* Deck travel caused by the wider plate: 0.5705 x (1940/1816) = 0.6095. */
+    --spire-deck-extra: calc(max(0px, var(--tower-width) - 866.34px) * 0.6095);
   }
   .ps-home-spire-scope,
   .ps-home-spire-scope > div:has(> figure) {
@@ -1423,6 +1427,10 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
   }
   .ps-home-track {
     width: calc(100% - var(--track-mr));
+  }
+  /* Keeps the octagonal deck centred between the hairline and the 2px rule. */
+  .ps-home-clock-band {
+    padding-bottom: calc(1.25rem + var(--spire-deck-extra));
   }
   .ps-home-clock-track {
     width: calc(100% - var(--track-mr) - 1.5rem);

@@ -133,7 +133,7 @@ export function HomeEditorialExperience({
             <img
               src={PRIMARY_TOWER_PLATE.daySrc}
               srcSet={`${PRIMARY_TOWER_PLATE.daySrc1x} 908w, ${PRIMARY_TOWER_PLATE.daySrc} 1816w, ${PRIMARY_TOWER_PLATE.daySrc3x} 2724w, ${PRIMARY_TOWER_PLATE.daySrc4x} 3632w`}
-              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(920px, 75.4vw)"
+              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(940px, 66vw)"
               width={PRIMARY_TOWER_PLATE.width}
               height={PRIMARY_TOWER_PLATE.height}
               alt="破晓倒悬东京塔"
@@ -145,7 +145,7 @@ export function HomeEditorialExperience({
             <img
               src={PRIMARY_TOWER_PLATE.nightSrc}
               srcSet={`${PRIMARY_TOWER_PLATE.nightSrc1x} 908w, ${PRIMARY_TOWER_PLATE.nightSrc} 1816w, ${PRIMARY_TOWER_PLATE.nightSrc3x} 2724w, ${PRIMARY_TOWER_PLATE.nightSrc4x} 3632w`}
-              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(920px, 75.4vw)"
+              sizes="(max-width: 639px) 70.2vw, (max-width: 1023px) 60.2vw, min(940px, 66vw)"
               width={PRIMARY_TOWER_PLATE.width}
               height={PRIMARY_TOWER_PLATE.height}
               alt="破晓倒悬东京塔（夜间窑红版）"
