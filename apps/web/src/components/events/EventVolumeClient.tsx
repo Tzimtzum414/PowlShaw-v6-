@@ -126,7 +126,7 @@ function ActivityDirectory({
   }
   if (!editions.size) return null;
   return (
-    <details className="mt-5 pt-1">
+    <details className="mt-3 pt-1">
       <summary className="w-fit cursor-pointer py-3 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] [@media(pointer:coarse)]:min-h-[44px]">
         {P4_UI_COPY.events.activitiesByEdition}
       </summary>
@@ -441,7 +441,7 @@ export function EventVolumeClient({
 
           {!isMain && <ActivityDirectory items={wheelItems} activeId={activeWheelId} />}
           {/* Continuous anthology; no tabs or repeated stage headings. */}
-          <div className="mt-8 flex flex-col gap-10">
+          <div className={`${isMain ? "mt-[80px]" : "mt-3"} flex flex-col gap-10`}>
             {!hasAnyEntries ? (
               <EmptyState message={siteCopy.empty.eventTrackSubmissions} />
             ) : (
