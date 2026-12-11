@@ -68,7 +68,24 @@ export const EVENT_ACTIVITY_META: Readonly<Record<string, EventActivityMeta>> = 
     season: "夏",
   },
 
-  "legacy-6-winter-2023": { title: "第6届破晓 · 交换写作", year: 2022, season: "冬" },
+  "legacy-6-winter-2023": {
+    title: "第6届破晓 · 交换写作",
+    year: 2022,
+    season: "冬",
+    // Nine handed-over originals. 《幻梦之吻痕》and《第二次死亡》exist in both the
+    // draft folder and 冬活原稿 with identical names, so they stay with the drafts.
+    originalWorkSlugs: Object.freeze([
+      "legacy-5-c07ae039", // 猫咪帝国（原稿侧，slug 沿用旧前缀）
+      "legacy-6-416b087b", // 贪鄂号上的一餐
+      "legacy-6-edb07235", // 安蒂洛号嘉年华之旅
+      "legacy-6-d19b3ba6", // 漂浮的城市之光
+      "legacy-6-f7dbd9dc", // 贝加纳的命运
+      "legacy-6-0969d182", // 逆流而上
+      "legacy-6-bd8e0951", // 飞入深渊
+      "legacy-6-0d83ad52", // 飱餮之笼
+      "legacy-6-cd1622d7", // 鳄鱼的午夜
+    ]),
+  },
   "legacy-6-summer-2023": { title: "第6届破晓 · 夏季活动", year: 2023, season: "夏" },
   "legacy-6-mid-autumn": { title: "第6届破晓·中秋活动·合写", year: 2023, season: "秋" },
 
