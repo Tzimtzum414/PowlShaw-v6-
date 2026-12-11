@@ -34,7 +34,29 @@ export const EVENT_ACTIVITY_META: Readonly<Record<string, EventActivityMeta>> = 
   "legacy-3-winter-2020": { title: "第3届破晓 · 交换写作", year: 2019, season: "冬" },
 
   "legacy-4-human-moon": { title: "第4届破晓·危机合约1期·人月计划", year: 2021, season: "夏" },
-  "legacy-4-winter-2021": { title: "第4届破晓 · 交换写作", year: 2020, season: "冬" },
+  "legacy-4-winter-2021": {
+    title: "第4届破晓 · 交换写作",
+    year: 2020,
+    season: "冬",
+    // 15 handed-over originals from `冬活原稿（交换稿）/`.
+    originalWorkSlugs: Object.freeze([
+      "legacy-4-9760d7ab", // 伞下的马基雅维利（2021冬活版）
+      "legacy-4-1d6269e4", // 余烬年代
+      "legacy-4-59dd71c4", // 关于我给本文取了一个轻小说一样的长标题这件事（2021冬活版）
+      "legacy-4-e25106c3", // 卡西尼
+      "legacy-4-1f6e5682", // 回车键
+      "legacy-4-49cdb1f1", // 圣枪
+      "legacy-4-b08fae06", // 弦歌
+      "legacy-4-d4a8d2da", // 志愿活动
+      "legacy-4-4cdb1297", // 星河滚烫
+      "legacy-4-ec68ecfb", // 梦
+      "legacy-4-5d9607c8", // 注定坠落
+      "legacy-4-8ec74054", // 海
+      "legacy-4-b71c6683", // 牙
+      "legacy-4-b0b2ea3d", // 白蚁是一种雨季
+      "legacy-4-76205b6e", // 逃逸
+    ]),
+  },
   "legacy-4-summer-2021": { title: "第4届破晓 · 二段渐进作战", year: 2021, season: "夏" },
   "legacy-4-summer-2020": { title: "第4届破晓 · 夏季活动", year: 2020, season: "夏" },
 
@@ -50,7 +72,36 @@ export const EVENT_ACTIVITY_META: Readonly<Record<string, EventActivityMeta>> = 
   "legacy-6-summer-2023": { title: "第6届破晓 · 夏季活动", year: 2023, season: "夏" },
   "legacy-6-mid-autumn": { title: "第6届破晓·中秋活动·合写", year: 2023, season: "秋" },
 
-  "legacy-7-winter-2024": { title: "第7届破晓 · 交换写作", year: 2023, season: "冬" },
+  "legacy-7-winter-2024": {
+    title: "第7届破晓 · 交换写作",
+    year: 2023,
+    season: "冬",
+    // 22 files in `2024冬活原稿/` map to 21 works: 《海米妮的生日礼物》and its（短篇）
+    // variant are the same submission.
+    originalWorkSlugs: Object.freeze([
+      "legacy-7-9d532296", // 云端的城市
+      "legacy-7-89085b9b", // 从星星说起
+      "legacy-7-82b801e4", // 列文克洛丝号幽灵船
+      "legacy-7-ab2bf3f6", // 思凡
+      "legacy-7-b176cfa4", // 情人节记
+      "legacy-7-2a12c206", // 手
+      "legacy-7-fec292d8", // 文明蜕下的皮
+      "legacy-7-605daa51", // 最强的野兽与最弱的少女
+      "legacy-7-1d6d5341", // 梦螨（2024冬活版）
+      "legacy-7-e04cafaf", // 海米妮的生日礼物
+      "legacy-7-b26d6ec6", // 潘多丽塔（2024冬活版）
+      "legacy-7-19dfeb4f", // 狗的愿望
+      "legacy-7-c5153b69", // 琨玉秋霜
+      "legacy-7-32a48c7d", // 病
+      "legacy-7-821a66e2", // 神迹
+      "legacy-7-f3d2a04b", // 绝赞省流！原稿阅读体验
+      "legacy-7-e1bbcf20", // 罗马尼亚之殇
+      "legacy-7-68597d13", // 花海
+      "legacy-7-5937a8c7", // 蔚蓝色夜空
+      "legacy-7-84feb128", // 跨越
+      "legacy-7-75ec2e43", // 高砂
+    ]),
+  },
   "legacy-7-summer-2024": { title: "第7届破晓 · 沙盒写作", year: 2024, season: "夏" },
 
   "legacy-8-winter-2025": {
