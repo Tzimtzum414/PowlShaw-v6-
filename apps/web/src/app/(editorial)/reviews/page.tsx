@@ -77,9 +77,11 @@ function ArchiveGroup({
 }: Readonly<{ title: string; items: readonly ReviewsIndexItem[] }>) {
   if (items.length === 0) return null;
   return (
-    <section className="border border-[var(--border-hair)] bg-[var(--bg-sheet)]">
-      <div className="border-b border-[var(--border-hair)] bg-[var(--bg-panel)] px-4 py-2.5 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.1em] text-[var(--ink-muted)]">
-        {title}
+    <section className="min-w-0">
+      <div className="border-b border-[var(--border-hair)] pb-2">
+        <h2 className="m-0 font-[family-name:var(--font-display-serif)] text-[22px] font-normal tracking-[0.06em] text-[var(--ink-primary)]">
+          {title}
+        </h2>
       </div>
       <ReviewsCatalogList items={items} />
     </section>
@@ -138,18 +140,10 @@ export default async function ReviewsOverviewPage() {
               aria-label={P4_UI_COPY.reviews.currentReviewsLabel}
               className="scroll-mt-[calc(var(--shell-total-h)+1.5rem)]"
             >
-              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
+              <div className="mb-3 border-b border-[var(--border-hair)] pb-2">
                 <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
                   {P4_UI_COPY.reviews.currentReviewsLabel}
                 </h2>
-                {hasPast ? (
-                  <Link
-                    href="#past-reviews"
-                    className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
-                  >
-                    {P4_UI_COPY.reviews.pastReviewsLabel} ↓
-                  </Link>
-                ) : null}
               </div>
 
               <article className="flex flex-col gap-4 border border-[var(--border-hair)] border-t-2 border-t-[var(--accent-vermilion)] bg-[var(--bg-sheet)] px-5 py-6 shadow-[var(--shadow-sheet-subtle)] transition-colors duration-[140ms] hover:border-[var(--border-subtle-strong)] sm:px-7">
@@ -195,18 +189,10 @@ export default async function ReviewsOverviewPage() {
               aria-label={P4_UI_COPY.reviews.pastReviewsLabel}
               className="flex scroll-mt-[calc(var(--shell-total-h)+1.5rem)] flex-col gap-4"
             >
-              <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hair)] pb-2">
+              <div className="border-b border-[var(--border-hair)] pb-2">
                 <h2 className="m-0 font-[family-name:var(--font-ui)] text-[12px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
                   {P4_UI_COPY.reviews.pastReviewsLabel}
                 </h2>
-                {featured ? (
-                  <Link
-                    href="#current-reviews"
-                    className="font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:text-[var(--ink-primary)] hover:underline"
-                  >
-                    {P4_UI_COPY.reviews.currentReviewsLabel} ↑
-                  </Link>
-                ) : null}
               </div>
 
               <ArchiveGroup title={copy.groupMainEvents} items={pastMain} />

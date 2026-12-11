@@ -390,7 +390,7 @@ export const SITE_COPY = {
       wheelAriaLabel: "正赛届次循环转轮",
       ruleGen1To3: "第一至三届：随机分组双败淘汰",
       ruleGen4: "第四届：三段制分组，一胜进入决赛",
-      ruleGen5Plus: "第五至九届：评委投票与策划人复核入围",
+      ruleGen5Plus: "第五至九届：评委投票一票入围",
       ruleGen10Plus: "\u200B",
       enterReviewsLink: "当期评议 ↗",
       enterAskboxLink: "当期提问箱",

@@ -126,7 +126,7 @@ function ActivityDirectory({
   }
   if (!editions.size) return null;
   return (
-    <details className="mt-5 border-t border-[var(--border-hair)] pt-1">
+    <details className="mt-5 pt-1">
       <summary className="w-fit cursor-pointer py-3 font-[family-name:var(--font-ui)] text-[13px] font-medium text-[var(--ink-secondary)] [@media(pointer:coarse)]:min-h-[44px]">
         {P4_UI_COPY.events.activitiesByEdition}
       </summary>
@@ -348,11 +348,14 @@ export function EventVolumeClient({
               {event.title}
             </h1>
 
-            {ruleNote ? (
-              <p className="mt-2.5 mb-0 font-[family-name:var(--font-marginalia)] text-[0.94rem] leading-[1.7] text-[var(--ink-secondary)]">
-                {ruleNote}
-              </p>
-            ) : null}
+            {/* Always rendered so the vertical rhythm matches the main edition, whose
+                rule note may be a zero-width space. */}
+            <p
+              aria-hidden={ruleNote ? undefined : true}
+              className="mt-2.5 mb-0 font-[family-name:var(--font-marginalia)] text-[0.94rem] leading-[1.7] text-[var(--ink-secondary)]"
+            >
+              {ruleNote ?? "\u200B"}
+            </p>
 
             <p className="mt-2 mb-0 font-[family-name:var(--font-ui)] text-[12px] font-medium text-[var(--ink-muted)]">
               {formatSiteCopy(p4Copy.volumeMetaTemplate, {

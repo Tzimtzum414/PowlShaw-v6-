@@ -1406,7 +1406,8 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
     --tower-right: clamp(-130px, calc(585px - 50vw), -16px);
     /* Top-anchored: a downward offset would expose the plate's flat upper edge. */
     --tower-top: 0px;
-    --spire-clearance: clamp(28px, 2.6vw, 42px);
+    /* The gap must cover the girder silhouette where the 2px rule crosses it. */
+    --spire-clearance: calc(var(--tower-width) * 0.093);
     --spire-x-right: calc(var(--tower-right) + var(--tower-width) * 0.3992);
     --track-mr: max(290px, calc(var(--spire-x-right) + var(--spire-clearance) + 1.5rem));
   }
@@ -1428,15 +1429,7 @@ html[data-bindery-dock-open="true"] .ps-back-to-top {
   }
   .ps-pierced-hairline-1px {
     height: 1px;
-    background: linear-gradient(
-      to left,
-      var(--border-hair) 0,
-      var(--border-hair) max(0px, calc(var(--spire-x-right) - var(--spire-clearance))),
-      transparent max(0px, calc(var(--spire-x-right) - var(--spire-clearance))),
-      transparent calc(var(--spire-x-right) + var(--spire-clearance)),
-      var(--border-hair) calc(var(--spire-x-right) + var(--spire-clearance)),
-      var(--border-hair) 100%
-    );
+    background: var(--border-hair);
   }
   .ps-pierced-rule-2px {
     height: 2px;
